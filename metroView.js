@@ -5,8 +5,16 @@
 // borders and hover/click info. No external library.
 
 import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
+import { capsuleSpacingFactor } from './schemeGeometry.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+// Capsule and waypoint groups use the same 15° turn steps as the editor's
+// rotation controls. Builder geometry can lean a few degrees; snap the whole
+// group axis so the capsule sits on a clean step and lines stay on its markers.
+const CAPSULE_ANGLE_STEP = 15 * Math.PI / 180;
+function quantizeCapsuleAngle(a) {
+  return Math.round(a / CAPSULE_ANGLE_STEP) * CAPSULE_ANGLE_STEP;
+}
 
 function escapeText(v) {
   return v === undefined || v === null ? '' : String(v);
@@ -309,15 +317,18 @@ export function renderMetro(container, geojson, options = {}) {
   }
   for (const [sid, n] of nodeNormals) {
     const len = Math.hypot(n.nx, n.ny) || 1;
-    n.nx /= len;
-    n.ny /= len;
+    const angle = quantizeCapsuleAngle(Math.atan2(n.ny / len, n.nx / len));
+    n.nx = Math.cos(angle);
+    n.ny = Math.sin(angle);
   }
   const nodePorts = new Map();
   for (const [nodeId, laneMap] of nodeLanes) {
     const axis = nodeNormals.get(nodeId) || { nx: 0, ny: 1 };
+    const spacingFactor = capsuleSpacingFactor(Math.atan2(axis.ny, axis.nx) * 180 / Math.PI);
     const ports = new Map();
     for (const [rid, lane] of laneMap) {
-      ports.set(rid, { x: axis.nx * lane, y: axis.ny * lane, lane });
+      const scaledLane = lane * spacingFactor;
+      ports.set(rid, { x: axis.nx * scaledLane, y: axis.ny * scaledLane, lane: scaledLane });
     }
     nodePorts.set(nodeId, ports);
   }
@@ -658,17 +669,18 @@ export function renderMetro(container, geojson, options = {}) {
     const axis = nodeNormals.get(id);
     const lineInfo = stopLineAngles.get(id);
     const baseAngle = lineInfo ? lineInfo.angle : 0;
-    const rot = axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2;
+    const rot = quantizeCapsuleAngle(axis ? Math.atan2(axis.ny, axis.nx) : baseAngle + Math.PI / 2);
     const ax = Math.cos(rot), ay = Math.sin(rot);
     const offMap = stopRouteOffsets.get(id);
     sortByOffset(items, offMap, ax, ay);
     const slots = slotsFor(items, id);
+    const spacing = slotSpacingPx * capsuleSpacingFactor(rot * 180 / Math.PI);
     if (p.waypoint) {
       const xs = items.map((it, i) => {
         const o = offMap ? offMap.get(it.rid) : null;
-        return o ? o.x * ax + o.y * ay : (slots[i] - (items.length - 1) / 2) * slotSpacingPx;
+        return o ? o.x * ax + o.y * ay : (slots[i] - (items.length - 1) / 2) * spacing;
       });
-      waypointLayouts.set(pt, { items, rot, xs, slots, count: items.length });
+      waypointLayouts.set(pt, { items, rot, xs, slots, count: items.length, spacing });
       continue;
     }
     const routeEnd = items.some((it) => isEndForRoute(p, it.rid));
@@ -691,7 +703,7 @@ export function renderMetro(container, geojson, options = {}) {
     const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
     const rx = endShape ? 2.2 : hh;
     capsuleLayouts.set(pt, {
-      coord, items, dotR, th, hh, endShape, rot, rx, xs, slots, len, centerX, hw,
+      coord, items, dotR, th, hh, endShape, rot, rx, xs, slots, len, centerX, hw, spacing,
       cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
     });
   }
@@ -715,13 +727,17 @@ export function renderMetro(container, geojson, options = {}) {
     let markerExtent = null;
     let isCapsuleMarker = false;
     let slotAxis = 0;
+    let slotSpacing = slotSpacingPx;
     let slotCount = 0;
     if (waypoint) {
       // Waypoints are editor-only geometry handles. They show one colored
       // route marker per route, on the same slot axis as the lines, so route
       // markers can be reordered and the group can be rotated like a stop.
-      const { items, rot, xs, slots, count } = waypointLayouts.get(pt);
+      const { items, rot, xs, slots, count, spacing } = waypointLayouts.get(pt);
       const rotDeg = rot * 180 / Math.PI;
+      slotAxis = rot;
+      slotSpacing = spacing;
+      slotCount = count;
       glyph = document.createElementNS(SVG_NS, 'g');
       glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${rotDeg.toFixed(2)})`);
       glyph.classList.add('metro-stop');
@@ -729,9 +745,6 @@ export function renderMetro(container, geojson, options = {}) {
       glyph.classList.add('scheme-editor-only');
       glyph.setAttribute('data-waypoint', '1');
       glyph.setAttribute('data-editor-only', '1');
-      glyph.setAttribute('data-slot-axis', rotDeg.toFixed(3));
-      glyph.setAttribute('data-slot-spacing', String(slotSpacingPx));
-      glyph.setAttribute('data-slot-count', String(count));
       const halo = document.createElementNS(SVG_NS, 'rect');
       halo.setAttribute('x', '-6');
       halo.setAttribute('y', '-6');
@@ -772,6 +785,7 @@ export function renderMetro(container, geojson, options = {}) {
       if (capsule) {
         isCapsuleMarker = true;
         slotAxis = capsule.rot;
+        slotSpacing = capsule.spacing;
         slotCount = capsule.items.length;
         const { dotR, th, hh, endShape, rot, xs, slots, len, centerX, hw } = capsule;
         glyph = document.createElementNS(SVG_NS, 'g');
@@ -867,6 +881,7 @@ export function renderMetro(container, geojson, options = {}) {
         const offMap = stopRouteOffsets.get(id);
         const np = nodeNormals.get(id);
         slotAxis = np ? Math.atan2(np.ny, np.nx) : 0;
+        slotSpacing = slotSpacingPx * capsuleSpacingFactor(slotAxis * 180 / Math.PI);
         slotCount = items.length;
         const slotMap = nodeSlotIndices.get(id);
         glyph = document.createElementNS(SVG_NS, 'g');
@@ -913,11 +928,10 @@ export function renderMetro(container, geojson, options = {}) {
         }
       }
     }
-    if (!waypoint) {
-      glyph.setAttribute('data-slot-axis', (slotAxis * 180 / Math.PI).toFixed(3));
-      glyph.setAttribute('data-slot-spacing', String(slotSpacingPx));
-      glyph.setAttribute('data-slot-count', String(slotCount));
-    }
+    glyph.setAttribute('data-slot-axis', (slotAxis * 180 / Math.PI).toFixed(3));
+    glyph.setAttribute('data-slot-spacing', String(slotSpacing));
+    glyph.setAttribute('data-slot-base-spacing', String(slotSpacingPx));
+    glyph.setAttribute('data-slot-count', String(slotCount));
     glyph.dataset.stopId = id;
     glyph.setAttribute('data-stop-id', id);
     glyph.addEventListener('mouseenter', (evt) => { if (!pinned) { tooltip.dataset.pinned = ''; showTip(html, evt); } });

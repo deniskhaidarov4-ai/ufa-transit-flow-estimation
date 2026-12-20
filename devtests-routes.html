@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Route Settings — line sequence editor harness</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+    body { font: 13px/1.5 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: #8b95a5; margin-bottom: 16px; max-width: 900px; }
+    .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+    .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+    .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+    .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 20px; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+    th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+    .pass { color: #6ee7a8; }
+    .fail { color: #ff9b9b; font-weight: 600; }
+    code { color: #9ecbff; font-size: 12px; }
+    #map { position: absolute; left: -9999px; width: 600px; height: 300px; }
+    .rs-seq-row { border: 1px solid #2a2f3a; border-radius: 4px; padding: 6px; margin-bottom: 6px; }
+    .rs-seq-head { display: flex; gap: 4px; align-items: center; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+<h1>Route Settings — line sequence editor</h1>
+<div class="sub">Loads the real <code>routes.js</code> on a fabricated tram workspace with three tram lines and one bus line.
+Proves the Route Settings line sequence editor renders the stored sequence, offers only lines of the route mode, reports
+the switch state between neighbouring lines, reorders and removes rows in the draft, stages a stop snap with
+"Move to line", writes the applied sequence and stop positions on Apply, and discards the draft on Cancel.</div>
+<div id="summary" class="summary wait">Loading…</div>
+<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+
+<!-- The real map chain is imported by routes.js (map.js -> leaflet.js). It needs #map and global L. -->
+<div id="map"></div>
+
+<!-- The Route Settings markup from index.html, copied so the page under test is the real one. -->
+<div id="routeSettingsModal" class="modal-overlay">
+    <div class="modal-content">
+        <h3>Route Settings</h3>
+        <div><label>Number of route</label><input type="text" id="rs_name"></div>
+        <div><label>Name of route (optional)</label><input type="text" id="rs_label"></div>
+        <div><label>Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small"></div></div>
+        <div id="rs_line_row">
+            <label>Custom lines (track geometry)</label>
+            <div id="rs_line_sequence"></div>
+            <button type="button" id="rs_add_line" class="cancel-btn">+ Add line</button>
+            <div id="rs_line_hint" class="hint small"></div>
+            <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
+        </div>
+        <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
+        <div><label>Operator</label><select id="rs_operator"></select></div>
+        <div><label>Color</label><input type="color" id="rs_color"></div>
+        <div class="modal-actions">
+            <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
+            <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>
+        </div>
+    </div>
+</div>
+
+<script>
+// Classic script before the module: a link-time failure never runs module code, so the error trap
+// has to be installed first.
+(function () {
+    var boot = window.__harnessBoot = { stage: "module has not started", started: Date.now() };
+    var shown = false;
+
+    function paint(kind, text, detail) {
+        var el = document.getElementById("summary");
+        if (!el) return;
+        el.className = "summary " + kind;
+        el.textContent = text;
+        if (detail) {
+            var pre = document.createElement("pre");
+            pre.style.cssText = "margin:8px 0 0;font-size:11px;white-space:pre-wrap;font-weight:400;";
+            pre.textContent = detail;
+            el.appendChild(pre);
+        }
+        shown = true;
+    }
+
+    function report(label, err) {
+        // Page infrastructure (the hosted preview shell, favicon) can raise a late error after
+        // the harness has already recorded its result. Do not paint over a finished run.
+        if (window.__RESULT && window.__RESULT.mode === "harness") return;
+        var detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err || "");
+        paint("bad", "Harness stopped before it could run: " + label + " (" + boot.stage + ")", detail);
+        window.__RESULT = window.__RESULT || { mode: "boot-error", stage: boot.stage, error: label, detail: detail };
+    }
+
+    window.addEventListener("error", function (e) {
+        var where = e.target && e.target.tagName === "SCRIPT"
+            ? ("script failed to load: " + (e.target.src || "inline"))
+            : (e.message || "error");
+        report(where, e.error || (e.filename ? (e.filename + ":" + e.lineno) : null));
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) { report("unhandled promise rejection", e.reason); });
+
+    setInterval(function () {
+        if (shown || window.__RESULT) return;
+        var secs = Math.round((Date.now() - boot.started) / 1000);
+        paint("wait", "Still working: " + boot.stage + " — " + secs + "s elapsed.",
+            "If this does not move, the browser console (F12) will say why.");
+    }, 5000);
+
+    window.__harnessPaint = paint;
+})();
+</script>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script type="module">
+import { state } from './state.js';
+import { defaultCurveRules } from './trackModel.js';
+import { applyRouteSettingsLineDraft } from './routes.js';
+
+window.__harnessBoot && (window.__harnessBoot.stage = 'imports done');
+
+const rows = document.getElementById('rows');
+const results = [];
+
+function record(name, fn) {
+    let ok = true;
+    let note = '';
+    try {
+        const value = fn();
+        if (value !== undefined && value !== null) note = String(value);
+    } catch (e) {
+        ok = false;
+        note = (e && e.message ? e.message : String(e));
+    }
+    results.push({ name, ok, note });
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td>' + name + '</td><td class="' + (ok ? 'pass' : 'fail') + '">' + (ok ? 'pass' : 'FAIL') + '</td><td>' + note + '</td>';
+    rows.appendChild(tr);
+    return ok;
+}
+
+function assert(condition, message) {
+    if (!condition) throw new Error(message || 'assertion failed');
+}
+
+// ── Fixture: three tram lines, one bus line, four stops, one legacy tram route ──────────────
+const LAT0 = 54.75, LON0 = 55.95;
+const M_PER_LAT = 111320, M_PER_LON = 111320 * Math.cos(LAT0 * Math.PI / 180);
+const pt = (x, y) => ({ lat: LAT0 + y / M_PER_LAT, lon: LON0 + x / M_PER_LON });
+const node = (x, y, id, connection) => ({ id, ...pt(x, y), ...(connection ? { connection } : {}) });
+const straight = (from, to, id) => ({ id, kind: 'straight', from, to });
+
+function makeFixture() {
+    // LA runs west to east along y = 0; LB starts at the end of LA and runs north along x = 1000.
+    // The switch link lives on LB's first node and points back to LA. LC crosses y = 500 and is
+    // not connected to either line.
+    const lineA = {
+        id: 'LA', name: 'Line A', mode: 'tram',
+        nodes: [node(0, 0, 'a1'), node(1000, 0, 'a2')],
+        segments: [straight('a1', 'a2', 'as')]
+    };
+    const lineB = {
+        id: 'LB', name: 'Line B', mode: 'tram',
+        nodes: [node(1000, 0, 'b1', { lineId: 'LA', at: 'end', chainageM: 1000 }), node(1000, 1000, 'b2')],
+        segments: [straight('b1', 'b2', 'bs')]
+    };
+    const lineC = {
+        id: 'LC', name: 'Line C', mode: 'tram',
+        nodes: [node(0, 500, 'c1'), node(1000, 500, 'c2')],
+        segments: [straight('c1', 'c2', 'cs')]
+    };
+    const busLine = {
+        id: 'LD', name: 'Bus link', mode: 'bus',
+        nodes: [node(0, 0, 'd1'), node(500, 0, 'd2')],
+        segments: [straight('d1', 'd2', 'ds')]
+    };
+    state.trackLines = [lineA, lineB, lineC, busLine];
+    state.curveRules = defaultCurveRules();
+    state.stopDatabase = {
+        s1: { id: 's1', name: 'Stop 1', ...pt(200, 0) },    // on LA
+        s2: { id: 's2', name: 'Stop 2', ...pt(1000, 300) }, // on LB
+        s3: { id: 's3', name: 'Stop 3', ...pt(900, 700) },  // 100 m from LB, 700 m from LA
+        far: { id: 'far', name: 'Far stop', ...pt(500, 500) } // 500 m from every line
+    };
+    state.operators = {
+        Op: {
+            routes: {
+                T1: {
+                    number: 'T1', name: '', mode: 'tram', category: 'current', color: '0d6efd',
+                    lineId: 'LA', stopChainage: { s1: 200 },
+                    stopRefs: [{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 'far' }]
+                }
+            }
+        }
+    };
+    state.isViewingShared = false;
+    state.isWorkspaceLocked = false;
+    state.activeOperatorName = 'Op';
+    state.activeRouteName = 'T1';
+}
+
+const q = (sel, root = document) => root.querySelector(sel);
+const qa = (sel, root = document) => [...root.querySelectorAll(sel)];
+const modal = () => document.getElementById('routeSettingsModal');
+const seqRows = () => qa('#rs_line_sequence .rs-seq-row');
+const selectsOf = (row) => ({
+    line: row.querySelector('[data-rs-seq="line"]'),
+    enter: row.querySelector('[data-rs-seq="enterNodeId"]'),
+    exit: row.querySelector('[data-rs-seq="exitNodeId"]')
+});
+const switchStatus = (row) => row.querySelector('.hint.small');
+const setSelect = (select, value) => {
+    assert(select, 'expected a select control');
+    assert(!select.disabled, 'select must be enabled before it is changed');
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+};
+const openSettings = () => {
+    window.clearRouteSettingsDraft();
+    window.openRouteSettings('Op', 'T1');
+    assert(modal().classList.contains('show'), 'Route Settings must open');
+};
+
+function run() {
+    window.__harnessBoot && (window.__harnessBoot.stage = 'fixtures ready');
+
+    record('a legacy single-line route opens as a one-line sequence and offers only lines of the route mode', () => {
+        makeFixture();
+        openSettings();
+        let rowsNow = seqRows();
+        assert(rowsNow.length === 1, `a legacy route must open with 1 line row, got ${rowsNow.length}`);
+        const sel = selectsOf(rowsNow[0]).line;
+        assert(sel.value === 'LA', `the stored lineId must be selected, got "${sel.value}"`);
+        const values = [...sel.options].map(o => o.value).filter(Boolean);
+        assert(JSON.stringify(values) === '["LA","LB","LC"]', `only tram lines must be offered, got ${JSON.stringify(values)}`);
+        assert(q('#rs_line_row').style.display === '', 'the line block must be visible for a tram route');
+        return 'legacy lineId -> one row; bus line hidden; tram lines LA, LB, LC offered';
+    });
+
+    record('Add line, reorder and remove act on the draft, and Cancel leaves the stored route alone', () => {
+        makeFixture();
+        openSettings();
+        q('#rs_add_line').click();
+        let rowsNow = seqRows();
+        assert(rowsNow.length === 2, `Add line must add a second row, got ${rowsNow.length}`);
+        assert(selectsOf(rowsNow[1]).line.value === '', 'the new row must start with no line');
+        assert(selectsOf(rowsNow[0]).line.value === 'LA', 'the first row keeps its line');
+        // Up on the first row is disabled; down on the last row is disabled.
+        assert(rowsNow[0].querySelector('button[title="Move this line earlier"]').disabled === true, 'first row cannot move up');
+        assert(rowsNow[1].querySelector('button[title="Move this line later"]').disabled === true, 'last row cannot move down');
+        // Remove the second row.
+        rowsNow[1].querySelector('button[title="Remove this line from the route"]').click();
+        assert(seqRows().length === 1, 'Remove must drop the row');
+        // Route must still hold the old single-line data: nothing is written before Apply.
+        const route = state.operators.Op.routes.T1;
+        assert(route.lineId === 'LA' && route.stopChainage && route.stopChainage.s1 === 200,
+            'the route keeps its legacy fields while the edit is a draft');
+        assert(!('lines' in route) && !('stopPositions' in route), 'no new fields are written before Apply');
+        // Cancel clears the draft; reopening shows the stored one-line sequence again.
+        window.clearRouteSettingsDraft();
+        openSettings();
+        assert(seqRows().length === 1 && selectsOf(seqRows()[0]).line.value === 'LA', 'reopen restores the stored sequence');
+        return 'add -> 2 rows; remove -> 1 row; route untouched and legacy fields kept; cancel discards the draft';
+    });
+
+    record('the switch status names a missing switch point, then a connected switch, and node labels name the connection', () => {
+        makeFixture();
+        openSettings();
+        q('#rs_add_line').click();
+        setSelect(selectsOf(seqRows()[1]).line, 'LB');
+        let rowsNow = seqRows();
+        assert(rowsNow.length === 2, 'two rows after picking the second line');
+        let status = switchStatus(rowsNow[0]);
+        assert(status && /Name the exit point/.test(status.innerText),
+            `without node IDs the switch must say so, got "${status && status.innerText}"`);
+        assert(/not valid|Name the exit point/.test(status.innerText), 'the status must describe the switch problem');
+        // Node choices of the first line include the end node with its connection label.
+        const exitOptions = [...selectsOf(rowsNow[0]).exit.options].map(o => o.textContent);
+        assert(exitOptions.some(t => /Point 2 — end/.test(t)), `the end node must be named, got ${JSON.stringify(exitOptions)}`);
+        const enterOptions = [...selectsOf(rowsNow[1]).enter.options].map(o => o.textContent);
+        assert(enterOptions.some(t => /connects to Line A/.test(t)), `the connected node must name Line A, got ${JSON.stringify(enterOptions)}`);
+        // Pick the exit of line 1 only: still a missing switch point.
+        setSelect(selectsOf(seqRows()[0]).exit, 'a2');
+        status = switchStatus(seqRows()[0]);
+        assert(/Name the exit point/.test(status.innerText), `only the exit picked must still be reported, got "${status.innerText}"`);
+        // Pick the entry of line 2: the switch is now connected.
+        setSelect(selectsOf(seqRows()[1]).enter, 'b1');
+        status = switchStatus(seqRows()[0]);
+        assert(/connected/.test(status.innerText) && !/not connected|Name the exit point/.test(status.innerText),
+            `a valid switch must read connected, got "${status.innerText}"`);
+        // Picking a line that is not connected turns the status red again.
+        setSelect(selectsOf(seqRows()[1]).line, 'LC');
+        setSelect(selectsOf(seqRows()[0]).exit, 'a2');
+        setSelect(selectsOf(seqRows()[1]).enter, 'c1');
+        status = switchStatus(seqRows()[0]);
+        assert(/not connected/.test(status.innerText), `an unlinked switch must be named, got "${status.innerText}"`);
+        assert(/rgb\(201, 42, 42\)|#c92a2a/i.test(status.style.color), `the problem status must be red, got ${status.style.color}`);
+        return 'missing nodes -> red text; exit + entry picked -> connected; unlinked Line C -> not connected';
+    });
+
+    record('move later, move earlier and remove update the sequence order and the switch check with it', () => {
+        makeFixture();
+        openSettings();
+        q('#rs_add_line').click();
+        setSelect(selectsOf(seqRows()[1]).line, 'LB');
+        setSelect(selectsOf(seqRows()[0]).exit, 'a2');
+        setSelect(selectsOf(seqRows()[1]).enter, 'b1');
+        assert(/connected/.test(switchStatus(seqRows()[0]).innerText), 'LB starts connected after LA');
+        // Move line 1 later: LB, LA — the old node IDs stay with their lines, so the new boundary
+        // (LB exit -> LA entry) has no node IDs and must be reported.
+        seqRows()[0].querySelector('button[title="Move this line later"]').click();
+        let rowsNow = seqRows();
+        assert(selectsOf(rowsNow[0]).line.value === 'LB' && selectsOf(rowsNow[1]).line.value === 'LA',
+            `down must swap the rows, got ${selectsOf(rowsNow[0]).line.value}, ${selectsOf(rowsNow[1]).line.value}`);
+        assert(selectsOf(rowsNow[0]).enter.value === 'b1' && selectsOf(rowsNow[1]).exit.value === 'a2',
+            'the chosen node IDs must travel with their lines');
+        const status = switchStatus(rowsNow[0]);
+        assert(/Name the exit point/.test(status.innerText),
+            `reversing a connected pair must report the missing switch nodes, got "${status && status.innerText}"`);
+        // Move line 2 earlier: back to LA, LB and connected again.
+        rowsNow[1].querySelector('button[title="Move this line earlier"]').click();
+        rowsNow = seqRows();
+        assert(selectsOf(rowsNow[0]).line.value === 'LA' && selectsOf(rowsNow[1]).line.value === 'LB', 'up must swap them back');
+        assert(/connected/.test(switchStatus(rowsNow[0]).innerText), 'the restored order is connected again');
+        // Remove the second row: a single line has no switch status.
+        rowsNow[1].querySelector('button[title="Remove this line from the route"]').click();
+        const only = seqRows();
+        assert(only.length === 1 && !switchStatus(only[0]), 'a single line must show no switch status');
+        return 'LB, LA reversed reports missing switch nodes; back to LA, LB is connected; remove leaves one row without status';
+    });
+
+    record('Move to line stages the stop in the draft, and Apply writes the sequence and stop positions', () => {
+        makeFixture();
+        const route = state.operators.Op.routes.T1;
+        const s3Before = { lat: state.stopDatabase.s3.lat, lon: state.stopDatabase.s3.lon };
+        openSettings();
+        // The legacy chainage is shown on line A.
+        assert(/Stop 1 — Line A, chainage 200 m/.test(q('#rs_line_stops').innerText),
+            `legacy stop position must show on Line A, got "${q('#rs_line_stops').innerText}"`);
+        // Add line B and pick its switch nodes.
+        q('#rs_add_line').click();
+        setSelect(selectsOf(seqRows()[1]).line, 'LB');
+        setSelect(selectsOf(seqRows()[0]).exit, 'a2');
+        setSelect(selectsOf(seqRows()[1]).enter, 'b1');
+        assert(/connected/.test(switchStatus(seqRows()[0]).innerText), 'the two-line sequence is connected');
+        // Stop 3 is 100 m from line B: Move to line is offered and stages the snap.
+        const btn = q('#rs_line_stops [data-rs-snap-stop="s3"]');
+        assert(btn, `Stop 3 must offer Move to line, got "${q('#rs_line_stops').innerText}"`);
+        btn.click();
+        assert(!q('#rs_line_stops [data-rs-snap-stop="s3"]'), 'a staged stop must lose its Move to line button');
+        const stopsText = q('#rs_line_stops').innerText;
+        assert(/Stop 3 — Line B, chainage 700 m/.test(stopsText), `staged stop must read Line B, 700 m, got "${stopsText}"`);
+        assert(state.stopDatabase.s3.lat === s3Before.lat && state.stopDatabase.s3.lon === s3Before.lon,
+            'the stop must stay on the map until Apply');
+        assert(!('lines' in route) && !('stopPositions' in route), 'nothing is written to the route before Apply');
+        // Apply the draft the way app.js does.
+        applyRouteSettingsLineDraft('Op', 'T1', route, 'tram', 'tram');
+        assert(JSON.stringify(route.lines) === JSON.stringify([
+            { lineId: 'LA', exitNodeId: 'a2' },
+            { lineId: 'LB', enterNodeId: 'b1' }
+        ]), `applied sequence: ${JSON.stringify(route.lines)}`);
+        const pos = route.stopPositions || {};
+        assert(pos.s1 && pos.s1.lineId === 'LA' && Math.abs(pos.s1.chainageM - 200) < 1,
+            `Stop 1 keeps its legacy chainage on Line A: ${JSON.stringify(pos.s1)}`);
+        assert(pos.s2 && pos.s2.lineId === 'LB' && Math.abs(pos.s2.chainageM - 300) < 2,
+            `Stop 2 is placed on Line B at 300 m: ${JSON.stringify(pos.s2)}`);
+        assert(pos.s3 && pos.s3.lineId === 'LB' && Math.abs(pos.s3.chainageM - 700) < 2,
+            `Stop 3 is stored on Line B at 700 m: ${JSON.stringify(pos.s3)}`);
+        assert(!('far' in pos), 'a stop 500 m from every line stays off-line');
+        const s3After = state.stopDatabase.s3;
+        assert(Math.abs(s3After.lat - pt(1000, 700).lat) < 1 / M_PER_LAT && Math.abs(s3After.lon - pt(1000, 700).lon) < 1 / M_PER_LON,
+            `Stop 3 moves to the snapped point, got ${s3After.lat}, ${s3After.lon}`);
+        assert(!('lineId' in route) && !('stopChainage' in route), 'Apply removes the legacy fields');
+        // Reopen: the editor shows the applied sequence, so the draft was cleared and rebuilt from the route.
+        window.openRouteSettings('Op', 'T1');
+        const rowsNow = seqRows();
+        assert(rowsNow.length === 2, `reopened editor must show 2 lines, got ${rowsNow.length}`);
+        assert(selectsOf(rowsNow[0]).line.value === 'LA' && selectsOf(rowsNow[0]).exit.value === 'a2',
+            'reopened row 1 keeps line A and its exit node');
+        assert(selectsOf(rowsNow[1]).line.value === 'LB' && selectsOf(rowsNow[1]).enter.value === 'b1',
+            'reopened row 2 keeps line B and its entry node');
+        assert(/connected/.test(switchStatus(rowsNow[0]).innerText), 'the applied switch still reads connected');
+        return 'Move to line staged Line B 700 m; Apply wrote LA exit a2 -> LB enter b1; Stop 1 promoted, Stop 2 placed, far stop off-line; legacy keys removed';
+    });
+
+    record('Cancel discards a staged sequence change after a two-line route was applied', () => {
+        makeFixture();
+        const route = state.operators.Op.routes.T1;
+        openSettings();
+        q('#rs_add_line').click();
+        setSelect(selectsOf(seqRows()[1]).line, 'LB');
+        setSelect(selectsOf(seqRows()[0]).exit, 'a2');
+        setSelect(selectsOf(seqRows()[1]).enter, 'b1');
+        applyRouteSettingsLineDraft('Op', 'T1', route, 'tram', 'tram');
+        window.openRouteSettings('Op', 'T1');
+        assert(seqRows().length === 2, 'two applied lines open');
+        // Remove line 2 in the draft, then Cancel.
+        seqRows()[1].querySelector('button[title="Remove this line from the route"]').click();
+        assert(seqRows().length === 1, 'the draft shows one line');
+        window.clearRouteSettingsDraft();
+        assert(route.lines.length === 2 && route.lines[0].lineId === 'LA' && route.lines[1].lineId === 'LB',
+            'Cancel must not change the stored sequence');
+        window.openRouteSettings('Op', 'T1');
+        assert(seqRows().length === 2, 'reopen shows both stored lines after Cancel');
+        return 'remove in draft + Cancel keeps both stored lines; reopen shows 2 rows';
+    });
+
+    const failed = results.filter(r => !r.ok);
+    const text = `${results.length - failed.length}/${results.length} checks passed`
+        + (failed.length ? ' — ' + failed.map(r => r.name).join('; ') : ' — the Route Settings line sequence editor works as a draft editor.');
+    window.__RESULT = { mode: 'harness', total: results.length, failed: failed.length, results };
+    if (window.__harnessPaint) window.__harnessPaint(failed.length ? 'bad' : 'ok', text);
+    else document.getElementById('summary').textContent = text;
+}
+
+try {
+    run();
+} catch (error) {
+    window.__harnessPaint && window.__harnessPaint('bad', 'Harness threw: ' + (error && error.message ? error.message : error),
+        error && error.stack ? error.stack : String(error));
+    window.__RESULT = { mode: 'harness-error', error: String(error), stack: error && error.stack };
+}
+</script>
+</body>
+</html>

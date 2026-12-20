@@ -20,8 +20,8 @@ import { buildRoutePath } from './busKinematics.js';
 import { getSegmentGeometry } from './api.js';
 import { segmentMinutes, countOverrides, setSegmentTime, roundSegmentMinutes, segmentTimeFor, segmentKey } from './segmentTimes.js';
 import { getDistance } from './geo.js';
-import { normalizeMode } from './transitModes.js';
-import { routeCurveCapKmH } from './trackCurves.js';
+import { normalizeMode, isCustomGeometryMode } from './transitModes.js';
+import { routeCurveCapKmH, customRoutePathResolver } from './trackCurves.js';
 
 // The speed to fall back on for links without a typed time. Per-route speed ships EMPTY by
 // default and falls back to the global 18 km/h (AGENTS.md, 2.4 data-owed list), and the UI
@@ -52,13 +52,20 @@ export function buildRouteProfile(route) {
     const speedKmH = curveCapKmH != null ? Math.min(baseSpeed.speedKmH, curveCapKmH) : baseSpeed.speedKmH;
     const sourced = baseSpeed.sourced;
     const mode = route && route.mode;
+    const customMode = isCustomGeometryMode(mode);
+    const custom = customMode
+        ? customRoutePathResolver(route, state.stopDatabase, state.trackLines, state.curveRules, baseSpeed.speedKmH)
+        : null;
+    const getPath = customMode
+        ? (a, b) => (custom ? custom.pathBetween(a, b) : null)
+        : (a, b) => getSegmentGeometry(a, b);
     const ids = (Array.isArray(route && route.stopRefs) ? route.stopRefs : []).map(r => r && r.id).filter(Boolean);
     const overrides = state.segmentTimes || {};
 
     const path = buildRoutePath(
         ids,
         id => state.stopDatabase?.[id] || null,
-        (a, b) => getSegmentGeometry(a, b),
+        getPath,
         // The default for each link is length ÷ speed, computed here because this is the only
         // layer that knows both the geometry and the speed.
         (fromId, toId, km) => segmentMinutes(overrides, fromId, toId, roundSegmentMinutes((km / speedKmH) * 60), mode)
@@ -102,7 +109,7 @@ export function segmentRows(route) {
                 manualMinutes: Number.isFinite(typed) && typed > 0 ? typed : null,
                 minutes: link.minutes,
                 isManual: link.isManual,
-                straight: link.km > 0 && !hasGeometry(link.fromStopId, link.toStopId)
+                straight: link.km > 0 && !hasGeometry(link.fromStopId, link.toStopId, route)
             };
         })
     };
@@ -112,7 +119,12 @@ function stopName(id) {
     return state.stopDatabase?.[id]?.name || id;
 }
 
-function hasGeometry(fromId, toId) {
+function hasGeometry(fromId, toId, route) {
+    if (isCustomGeometryMode(route && route.mode)) {
+        const speed = routeSpeed(route).speedKmH;
+        const custom = customRoutePathResolver(route, state.stopDatabase, state.trackLines, state.curveRules, speed);
+        return Boolean(custom && custom.pathBetween(fromId, toId));
+    }
     return Boolean(getSegmentGeometry(fromId, toId));
 }
 

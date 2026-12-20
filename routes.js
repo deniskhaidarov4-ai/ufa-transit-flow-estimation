@@ -5,9 +5,8 @@ import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { openTrackEditor, fillLineSelect, lineStopsReport } from './trackEditor.js';
-import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH } from './trackModel.js';
-import { projectStopOnLine } from './trackCurves.js';
+import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions } from './trackModel.js';
+import { projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems } from './trackCurves.js';
 
 function fillModeSelect(select, selected) {
     if (!select) return;
@@ -82,106 +81,382 @@ window.openRouteSettings = function(op, rte) {
         ? t('ui.routeSettings.modeLocked')
         : t('ui.routeSettings.modeOpen');
     const opSelect = document.getElementById('rs_operator'); opSelect.innerHTML = ""; for (let o in state.operators) { const opt = document.createElement('option'); opt.value = o; opt.innerText = o; if (o === op) opt.selected = true; opSelect.appendChild(opt); }
+    routeSettingsDraft = null;
     if (modeSelect) modeSelect.onchange = () => renderRouteLinePanel(op, rte, modeSelect.value);
     renderRouteLinePanel(op, rte);
     document.getElementById('routeSettingsModal').classList.add('show'); window.currentSettingsContext = { op, rte };
 };
 
-// Step 11/12: the line picker and the stops-on-line list inside Route Settings.
-// A route picks a line of its own mode; "Create custom line…" opens the track editor.
+// Step 11/12: the line sequence and stop-position list inside Route Settings.
+// A route runs along an ordered sequence of lines of its own mode. A switch between two lines
+// names the exit point of the previous line and the entry point of the next line. Edits stay in
+// a draft until Apply.
+let routeSettingsDraft = null;
+
+function lineOptionsForMode(mode) {
+    const wanted = normalizeMode(mode);
+    return (Array.isArray(state.trackLines) ? state.trackLines : []).filter(l => l && normalizeMode(l.mode) === wanted);
+}
+
+function findLineById(lineId) {
+    return (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === lineId) || null;
+}
+
+function nodeOptionLabel(line, node, index) {
+    const parts = [`Point ${index + 1}`];
+    if (index === 0) parts.push('start');
+    else if (index === line.nodes.length - 1) parts.push('end');
+    const target = node.connection ? findLineById(node.connection.lineId) : null;
+    if (target) parts.push('connects to ' + (target.name || target.id));
+    return parts.join(' — ');
+}
+
+function switchProblemText(code) {
+    if (code === 'switch-line-unusable') return 'Pick an existing line for each entry.';
+    if (code === 'switch-node-missing') return 'Name the exit point of the previous line and the entry point of the next line.';
+    if (code === 'switch-not-connected') return 'The two switch points are not connected. Connect them in the Geometry editor.';
+    if (code === 'switch-gap') return 'The two switch points are more than 0.5 m apart.';
+    return 'The switch is not valid.';
+}
+
+function renderRouteSequenceEditor() {
+    const host = document.getElementById('rs_line_sequence');
+    const addBtn = document.getElementById('rs_add_line');
+    const draft = routeSettingsDraft;
+    if (!host || !draft) return;
+    const mode = draft.mode;
+    const lines = lineOptionsForMode(mode);
+    host.innerHTML = '';
+    if (!draft.lines.length) {
+        const empty = document.createElement('span');
+        empty.className = 'hint small';
+        empty.innerText = 'No custom line selected. Stops stay where they are on the map.';
+        host.appendChild(empty);
+    }
+    if (addBtn) {
+        addBtn.onclick = () => {
+            draft.lines.push({ lineId: '' });
+            renderRouteLinePanel(draft.op, draft.rte, mode);
+        };
+    }
+    draft.lines.forEach((item, index) => {
+        const row = document.createElement('div');
+        row.className = 'rs-seq-row';
+
+        const head = document.createElement('div');
+        head.className = 'rs-seq-head';
+        const label = document.createElement('span');
+        label.className = 'rs-seq-index';
+        label.innerText = `Line ${index + 1}`;
+        head.appendChild(label);
+        const up = document.createElement('button');
+        up.type = 'button'; up.className = 'cancel-btn rs-seq-btn'; up.innerText = '↑';
+        up.title = 'Move this line earlier'; up.disabled = index === 0;
+        up.onclick = () => {
+            if (index === 0) return;
+            const prev = draft.lines[index - 1];
+            draft.lines[index - 1] = draft.lines[index];
+            draft.lines[index] = prev;
+            renderRouteLinePanel(draft.op, draft.rte, mode);
+        };
+        const down = document.createElement('button');
+        down.type = 'button'; down.className = 'cancel-btn rs-seq-btn'; down.innerText = '↓';
+        down.title = 'Move this line later'; down.disabled = index === draft.lines.length - 1;
+        down.onclick = () => {
+            if (index === draft.lines.length - 1) return;
+            const next = draft.lines[index + 1];
+            draft.lines[index + 1] = draft.lines[index];
+            draft.lines[index] = next;
+            renderRouteLinePanel(draft.op, draft.rte, mode);
+        };
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'cancel-btn rs-seq-btn'; remove.innerText = '✕';
+        remove.title = 'Remove this line from the route';
+        remove.onclick = () => {
+            draft.lines.splice(index, 1);
+            renderRouteLinePanel(draft.op, draft.rte, mode);
+        };
+        head.append(up, down, remove);
+        row.appendChild(head);
+
+        const lineSelect = document.createElement('select');
+        lineSelect.dataset.rsSeq = 'line';
+        const placeholder = document.createElement('option');
+        placeholder.value = ''; placeholder.innerText = 'Select line';
+        lineSelect.appendChild(placeholder);
+        for (const line of lines) {
+            const opt = document.createElement('option');
+            opt.value = line.id;
+            opt.innerText = `${line.name || line.id} (${(line.nodes || []).length} points)`;
+            lineSelect.appendChild(opt);
+        }
+        lineSelect.value = lines.some(l => l.id === item.lineId) ? item.lineId : '';
+        lineSelect.onchange = () => {
+            draft.lines[index] = { lineId: lineSelect.value };
+            renderRouteLinePanel(draft.op, draft.rte, mode);
+        };
+        row.appendChild(lineSelect);
+
+        const line = lines.find(l => l.id === item.lineId) || null;
+        const nodeSelect = (field, emptyText) => {
+            const sel = document.createElement('select');
+            sel.dataset.rsSeq = field;
+            const none = document.createElement('option');
+            none.value = ''; none.innerText = emptyText;
+            sel.appendChild(none);
+            const nodes = line && Array.isArray(line.nodes) ? line.nodes : [];
+            nodes.forEach((node, ni) => {
+                const opt = document.createElement('option');
+                opt.value = node.id;
+                opt.innerText = nodeOptionLabel(line, node, ni);
+                sel.appendChild(opt);
+            });
+            const current = item[field] || '';
+            sel.value = nodes.some(n => n && n.id === current) ? current : '';
+            sel.disabled = !line || !nodes.length;
+            sel.onchange = () => {
+                const entry = { ...draft.lines[index], lineId: item.lineId };
+                if (sel.value) entry[field] = sel.value; else delete entry[field];
+                draft.lines[index] = entry;
+                renderRouteLinePanel(draft.op, draft.rte, mode);
+            };
+            return sel;
+        };
+        const nodesRow = document.createElement('div');
+        nodesRow.className = 'rs-seq-nodes';
+        const enterWrap = document.createElement('label');
+        enterWrap.className = 'rs-seq-node';
+        enterWrap.innerText = 'Enter';
+        enterWrap.appendChild(nodeSelect('enterNodeId', 'Start of line'));
+        const exitWrap = document.createElement('label');
+        exitWrap.className = 'rs-seq-node';
+        exitWrap.innerText = 'Exit';
+        exitWrap.appendChild(nodeSelect('exitNodeId', 'End of line'));
+        nodesRow.append(enterWrap, exitWrap);
+        row.appendChild(nodesRow);
+
+        if (index + 1 < draft.lines.length) {
+            const nextItem = draft.lines[index + 1];
+            const problem = !item.lineId || !nextItem.lineId
+                ? { code: 'switch-line-unusable' }
+                : (routeSwitchProblems({ mode, lines: [item, nextItem] }, state.trackLines)[0] || null);
+            const status = document.createElement('div');
+            status.className = 'hint small';
+            status.style.marginTop = '2px';
+            if (problem) {
+                status.style.color = '#c92a2a';
+                status.innerText = `Switch to line ${index + 2}: ${switchProblemText(problem.code)}`;
+            } else {
+                status.style.color = '#2b8a3e';
+                status.innerText = `Switch to line ${index + 2}: connected.`;
+            }
+            row.appendChild(status);
+        }
+        host.appendChild(row);
+    });
+}
+
+function renderRouteStopsReport() {
+    const stopsHost = document.getElementById('rs_line_stops');
+    const draft = routeSettingsDraft;
+    if (!stopsHost || !draft) return;
+    const route = state.operators?.[draft.op]?.routes?.[draft.rte];
+    if (!route) { stopsHost.innerHTML = ''; return; }
+    const mode = draft.mode;
+    const sequence = draft.lines.filter(entry => entry && entry.lineId);
+    stopsHost.innerHTML = '';
+    if (!sequence.length) {
+        const empty = document.createElement('span');
+        empty.className = 'hint small';
+        empty.innerText = 'Add a line to place stops on the route geometry.';
+        stopsHost.appendChild(empty);
+        return;
+    }
+    const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
+    const speed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
+    const lineIds = new Set(sequence.map(entry => entry.lineId));
+    const stopRow = (id, name, text, showButton) => {
+        const div = document.createElement('div');
+        div.style.marginBottom = '3px';
+        div.appendChild(document.createTextNode('• '));
+        const bold = document.createElement('b');
+        bold.innerText = name;
+        div.appendChild(bold);
+        div.appendChild(document.createTextNode(' ' + text + ' '));
+        if (showButton) {
+            const btn = document.createElement('button');
+            btn.type = 'button'; btn.className = 'cancel-btn'; btn.innerText = 'Move to line';
+            btn.style.padding = '1px 7px'; btn.style.marginLeft = '4px';
+            btn.dataset.rsSnapStop = id;
+            div.appendChild(btn);
+        }
+        return div;
+    };
+    for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+        const stop = ref && state.stopDatabase[ref.id];
+        if (!stop) continue;
+        const stored = draft.stopPositions && draft.stopPositions[ref.id];
+        if (stored && lineIds.has(stored.lineId)) {
+            const line = findLineById(stored.lineId);
+            const lineName = line ? (line.name || line.id) : stored.lineId;
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, `— ${lineName}, chainage ${Math.round(stored.chainageM)} m`, false));
+            continue;
+        }
+        const coord = draft.stopCoords && draft.stopCoords[ref.id] ? draft.stopCoords[ref.id] : stop;
+        let best = null;
+        for (const entry of sequence) {
+            const line = findLineById(entry.lineId);
+            if (!line) continue;
+            const snap = projectStopOnLine(line, rule, coord.lat, coord.lon, speed);
+            if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
+        }
+        if (!best) {
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, '— the selected lines have no valid shape', false));
+        } else {
+            const text = best.snap.distanceM <= 40
+                ? `— off the line (${Math.round(best.snap.distanceM)} m away)`
+                : `— ${Math.round(best.snap.distanceM)} m from the nearest route line`;
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, text, true));
+        }
+    }
+    if (!stopsHost.childNodes.length) {
+        const empty = document.createElement('span');
+        empty.className = 'hint small';
+        empty.innerText = 'This route has no stops yet.';
+        stopsHost.appendChild(empty);
+    }
+}
+
 function renderRouteLinePanel(op, rte, modeOverride) {
     const route = state.operators?.[op]?.routes?.[rte];
     if (!route) return;
     const mode = normalizeMode(modeOverride || route.mode);
     const row = document.getElementById('rs_line_row');
-    const select = document.getElementById('rs_line');
-    const editBtn = document.getElementById('rs_edit_line');
     const hint = document.getElementById('rs_line_hint');
-    const stopsHost = document.getElementById('rs_line_stops');
-    if (!row || !select) return;
+    if (!row) return;
     const isTrack = TRACK_MODES.includes(mode);
     row.style.display = isTrack ? '' : 'none';
-    if (!isTrack) return;
-    const currentRouteSelection = mode === normalizeMode(route.mode) ? (route.lineId || '') : '';
-    fillLineSelect(select, mode, currentRouteSelection);
+    if (!isTrack) {
+        routeSettingsDraft = null;
+        return;
+    }
+    if (!routeSettingsDraft || routeSettingsDraft.op !== op || routeSettingsDraft.rte !== rte) {
+        routeSettingsDraft = {
+            op, rte,
+            mode: normalizeMode(route.mode),
+            lines: routeLineSequenceOf(route).map(entry => ({ ...entry })),
+            stopPositions: routeStopPositionsOf(route),
+            stopCoords: {}
+        };
+    }
+    const draft = routeSettingsDraft;
+    if (draft.mode !== mode) {
+        draft.mode = mode;
+        draft.lines = [];
+        draft.stopPositions = {};
+        draft.stopCoords = {};
+    }
     const modeChanged = mode !== normalizeMode(route.mode);
     if (hint) hint.innerText = modeChanged
-        ? t('ui.routeSettings.lineOtherMode')
-        : t('ui.routeSettings.lineShared');
+        ? t('ui.routeSettings.lineOtherModeMulti')
+        : t('ui.routeSettings.lineSharedMulti');
+    renderRouteSequenceEditor();
 
-    const refreshStops = () => {
-        if (!stopsHost) return;
-        const selectedId = select.value && select.value !== '__create__' ? select.value : '';
-        if (!selectedId) {
-            stopsHost.innerHTML = `<span class="hint small">${t('ui.routeSettings.noLine')}</span>`;
-            return;
-        }
-        const report = lineStopsReport(route, selectedId);
-        if (!report.ok) { stopsHost.innerHTML = `<span style="color:#c92a2a;">${report.reason}</span>`; return; }
-        if (!report.stops.length) {
-            stopsHost.innerHTML = `<span class="hint small">${t('ui.routeSettings.noStops')}</span>`;
-            return;
-        }
-        const rows = report.stops.map(s => {
-            if (s.error) return `<div>• ${s.name}: ${s.error}</div>`;
-            if (s.offLine) {
-                return `<div style="margin-bottom:3px;">• <b>${s.name}</b> ${t('ui.routeSettings.offLine', { m: Math.round(s.distanceM) })} <button type="button" class="cancel-btn" data-rs-snap-stop="${s.id}" style="padding:1px 7px; margin-left:4px;">${t('ui.routeSettings.moveToLine')}</button></div>`;
+    const stopsHost = document.getElementById('rs_line_stops');
+    if (stopsHost) {
+        stopsHost.onclick = (ev) => {
+            const btn = ev.target.closest && ev.target.closest('[data-rs-snap-stop]');
+            if (!btn || !routeSettingsDraft) return;
+            const stopId = btn.getAttribute('data-rs-snap-stop');
+            const stop = state.stopDatabase[stopId];
+            if (!stop) return;
+            const current = routeSettingsDraft;
+            const coord = current.stopCoords && current.stopCoords[stopId] ? current.stopCoords[stopId] : stop;
+            const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
+            const speed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
+            let best = null;
+            for (const entry of current.lines) {
+                const line = entry && findLineById(entry.lineId);
+                if (!line) continue;
+                const snap = projectStopOnLine(line, rule, coord.lat, coord.lon, speed);
+                if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
             }
-            return `<div style="margin-bottom:3px;">• ${s.name} ${t('ui.routeSettings.onLine', { m: Math.round(s.chainageM) })}</div>`;
-        }).join('');
-        const warn = report.orderMismatch
-            ? `<div style="color:#e67700; margin-bottom:4px;">${t('ui.routeSettings.orderMismatch')}</div>`
-            : '';
-        stopsHost.innerHTML = warn + rows;
-    };
-
-    select.onchange = () => {
-        if (select.value === '__create__') {
-            const previous = currentRouteSelection;
-            openTrackEditor(mode, {
-                onSaved: (newId) => {
-                    fillLineSelect(select, mode, newId);
-                    refreshStops();
-                }
-            });
-            // The select returns to the stored line while the editor is open; a save selects the new line.
-            select.value = previous;
-            return;
-        }
-        refreshStops();
-    };
-    if (editBtn) editBtn.onclick = () => {
-        const chosen = select.value;
-        if (chosen === '__create__') { select.onchange(); return; }
-        openTrackEditor(mode, {
-            lineId: chosen,
-            onSaved: (newId) => { fillLineSelect(select, mode, newId); refreshStops(); }
-        });
-    };
-    stopsHost.onclick = (ev) => {
-        const btn = ev.target.closest && ev.target.closest('[data-rs-snap-stop]');
-        if (!btn) return;
-        const stopId = btn.getAttribute('data-rs-snap-stop');
-        const selectedId = select.value;
-        const line = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === selectedId);
-        const stop = state.stopDatabase[stopId];
-        if (!line || !stop) return;
-        const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
-        const ownSpeed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
-        const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, ownSpeed);
-        if (!snap.ok) return alert(snap.reason || t('ui.alert.lineNoShape'));
-        stop.lat = snap.lat; stop.lon = snap.lon;
-        route.stopChainage = route.stopChainage || {};
-        route.stopChainage[stopId] = snap.chainageM;
-        // Moving a stop to the line also selects that line for the route.
-        if (route.lineId !== selectedId) route.lineId = selectedId;
-        saveState();
-        window.updateUI && window.updateUI();
-        refreshStops();
-    };
-    refreshStops();
+            if (!best) return alert(t('ui.alert.selectedLinesNoShape'));
+            current.stopCoords = current.stopCoords || {};
+            current.stopCoords[stopId] = { lat: best.snap.lat, lon: best.snap.lon };
+            current.stopPositions = current.stopPositions || {};
+            current.stopPositions[stopId] = { lineId: best.line.id, chainageM: best.snap.chainageM };
+            renderRouteLinePanel(current.op, current.rte, mode);
+        };
+    }
+    renderRouteStopsReport();
 }
 window.renderRouteLinePanel = renderRouteLinePanel;
+window.clearRouteSettingsDraft = () => { routeSettingsDraft = null; };
+
+// Write the Route Settings line draft to the route at Apply. A stop gets its position by the
+// drafted row, else by projecting it onto the nearest line of the sequence within 40 m.
+export function applyRouteSettingsLineDraft(op, rte, route, requestedMode, previousMode = null) {
+    const mode = normalizeMode(requestedMode);
+    const draft = routeSettingsDraft && routeSettingsDraft.op === op && routeSettingsDraft.rte === rte
+        && routeSettingsDraft.mode === mode ? routeSettingsDraft : null;
+    const isTrack = TRACK_MODES.includes(mode);
+    let lines = [];
+    let sourcePositions = {};
+    let stopCoords = null;
+    if (isTrack) {
+        if (draft) {
+            lines = normalizeRouteLineSequence(draft.lines);
+            sourcePositions = normalizeRouteStopPositions(draft.stopPositions);
+            stopCoords = draft.stopCoords || null;
+        } else if (normalizeMode(previousMode || route.mode) === mode) {
+            lines = normalizeRouteLineSequence(routeLineSequenceOf(route));
+            sourcePositions = normalizeRouteStopPositions(routeStopPositionsOf(route));
+        }
+    }
+    const lineIds = new Set(lines.map(entry => entry.lineId));
+    const positions = {};
+    for (const stopId of Object.keys(sourcePositions)) {
+        if (lineIds.has(sourcePositions[stopId].lineId)) positions[stopId] = sourcePositions[stopId];
+    }
+    const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
+    const speed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
+    const lineFor = (id) => (Array.isArray(state.trackLines) ? state.trackLines : [])
+        .find(l => l && l.id === id && normalizeMode(l.mode) === mode) || null;
+    const nearestLine = (lat, lon) => {
+        let best = null;
+        for (const entry of lines) {
+            const line = lineFor(entry.lineId);
+            if (!line) continue;
+            const snap = projectStopOnLine(line, rule, lat, lon, speed);
+            if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
+        }
+        return best;
+    };
+    for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+        const stopId = ref && ref.id;
+        if (!stopId) continue;
+        const stop = state.stopDatabase[stopId];
+        if (!stop) continue;
+        const move = stopCoords && positions[stopId] && stopCoords[stopId];
+        if (move && Number.isFinite(Number(move.lat)) && Number.isFinite(Number(move.lon))) {
+            stop.lat = Number(move.lat);
+            stop.lon = Number(move.lon);
+        }
+        if (positions[stopId] || !lines.length) continue;
+        const best = nearestLine(stop.lat, stop.lon);
+        if (!best || best.snap.distanceM > 40) continue;
+        stop.lat = best.snap.lat;
+        stop.lon = best.snap.lon;
+        positions[stopId] = { lineId: best.line.id, chainageM: best.snap.chainageM };
+    }
+    if (lines.length) route.lines = lines; else delete route.lines;
+    if (Object.keys(positions).length) route.stopPositions = positions; else delete route.stopPositions;
+    delete route.lineId;
+    delete route.stopChainage;
+    routeSettingsDraft = null;
+    return { lines, stopPositions: positions };
+}
 
 window.forkRoute = function(op, rte) {
     if (state.isViewingShared) return alert(t('ui.alert.readOnly'));

@@ -21,6 +21,7 @@ import { getInteractionMode } from './interactionMode.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { busColourForLevel } from './busStyle.js';
 import { findWaypointPathTargets } from './waypointPaths.js';
+import { stopFitsRoute } from './transitModes.js';
 
 export { map };
 
@@ -41,6 +42,8 @@ const inventoryMarkerLayer = L.layerGroup().addTo(map);
 let drawingLayer = L.layerGroup().addTo(map);
 let drawingMarkers = [];
 let previewPolyline = null;
+let _stopDragActive = false;
+let _moveStopViewportTimer = null;
 
 let activeGridLayerInstance = null;
 let activeGridDataUrl = null;
@@ -615,11 +618,34 @@ function drawDemandZoneLayer(layerType) {
     }
 }
 
-const busSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/></svg>`;
-const tramSvg = `<svg viewBox="0 0 24 24" width="24" height="24" fill="#0d6efd" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"><path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>`;
+// Stop marker colour and artwork by stop kind. Bus and trolleybus share the bus marker.
+const STOP_MARKER_COLORS = {
+    bus: '#0d6efd',
+    tram: '#dc3545',
+    subway: '#198754',
+    railroad: '#fd7e14',
+    ferry: '#0aa2c0'
+};
+const STOP_MARKER_ART = {
+    bus: '<path d="M4 16c0 .88.39 1.67 1 2.22V20c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h8v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1.78c.61-.55 1-1.34 1-2.22V6c0-3.5-3.58-4-8-4s-8 .5-8 4v10zm3.5 1c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm1.5-6H6V6h12v5z"/>',
+    tram: '<path d="M19 16.94V8.5c0-2.79-2.61-3.4-6.01-3.49l.76-1.51H17V2H7v1.5h4.75l-.76 1.52C7.86 5.11 5 5.73 5 8.5v8.44c0 1.45 1.19 2.66 2.59 2.97L6 21.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 20h-.08c1.4-.31 2.58-1.52 2.58-2.97zm-7-3.94c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm-4.5-6h9v4h-9v-4zm-1.5 9.88c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm9 0c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>',
+    subway: '<circle cx="15.5" cy="16" r="1"/><circle cx="8.5" cy="16" r="1"/><path d="M7.01 9h10v5h-10zM17.8 2.8C16 2.09 13.86 2 12 2c-1.86 0-4 .09-5.8.8C3.53 3.84 2 6.05 2 8.86V22h20V8.86c0-2.81-1.53-5.02-4.2-6.06zm.2 13.08c0 1.45-1.18 2.62-2.63 2.62l1.13 1.12V20H15l-1.5-1.5h-2.83L9.17 20H7.5v-.38l1.12-1.12C7.18 18.5 6 17.32 6 15.88V9c0-2.63 3-3 6-3 3.32 0 6 .38 6 3v6.88z"/>',
+    railroad: '<path d="M12 2c-4 0-8 .5-8 4v9.5C4 17.43 5.57 19 7.5 19L6 20.5v.5h2.23l2-2H14l2 2h2v-.5L16.5 19c1.93 0 3.5-1.57 3.5-3.5V6c0-3.5-3.58-4-8-4zM7.5 17c-.83 0-1.5-.67-1.5-1.5S6.67 14 7.5 14s1.5.67 1.5 1.5S8.33 17 7.5 17zm3.5-7H6V6h5v4zm2 0V6h5v4h-5zm3.5 7c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>',
+    ferry: '<path d="M20 21c-1.39 0-2.78-.47-4-1.32-2.44 1.71-5.56 1.71-8 0C6.78 20.53 5.39 21 4 21H2v2h2c1.38 0 2.74-.35 4-.99 2.52 1.29 5.48 1.29 8 0 1.26.65 2.62.99 4 .99h2v-2h-2zM3.95 19H4c1.6 0 3.02-.88 4-2 .98 1.12 2.4 2 4 2s3.02-.88 4-2c.98 1.12 2.4 2 4 2h.05l1.89-6.68c.08-.26.06-.54-.06-.78s-.34-.42-.6-.5L20 10.62V6c0-1.1-.9-2-2-2h-3V1H9v3H6c-1.1 0-2 .9-2 2v4.62l-1.29.42c-.26.08-.48.26-.6.5s-.15.52-.06.78L3.95 19zM6 6h12v3.97L12 8 6 9.97V6z"/>'
+};
 
-const busIcon = L.divIcon({ className: 'custom-stop-icon', html: busSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
-const tramIcon = L.divIcon({ className: 'custom-stop-icon', html: tramSvg, iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
+function stopMarkerKind(stopType) {
+    return Object.prototype.hasOwnProperty.call(STOP_MARKER_ART, stopType) ? stopType : 'bus';
+}
+
+function stopMarkerSvg(kind) {
+    return `<svg viewBox="0 0 24 24" width="24" height="24" fill="${STOP_MARKER_COLORS[kind]}" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round">${STOP_MARKER_ART[kind]}</svg>`;
+}
+
+const stopMarkerIcons = {};
+for (const kind of Object.keys(STOP_MARKER_ART)) {
+    stopMarkerIcons[kind] = L.divIcon({ className: 'custom-stop-icon', html: stopMarkerSvg(kind), iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -24] });
+}
 export const waypointIcon = L.divIcon({ className: 'custom-waypoint', html: '<div class="custom-waypoint-icon"></div>', iconSize: [12, 12], iconAnchor: [6, 6] });
 
 // The bulk path draws on ONE canvas (774dae9, for the 2,400-stop lag), and it used to draw a plain
@@ -639,17 +665,15 @@ const stopGlyphSrc = (svg) => 'data:image/svg+xml;charset=utf-8,'
 // glyphs must be absent rather than fatal there. The browser always has Image; the canvas path is
 // the only consumer.
 const canRasteriseGlyphs = typeof Image === 'function';
-const stopGlyphs = {
-    bus: canRasteriseGlyphs ? new Image() : null,
-    tram: canRasteriseGlyphs ? new Image() : null
-};
-if (canRasteriseGlyphs) {
-    stopGlyphs.bus.src = stopGlyphSrc(busSvg);
-    stopGlyphs.tram.src = stopGlyphSrc(tramSvg);
-    Object.values(stopGlyphs).forEach((img) => {
-        img.onload = () => { if (inventoryRenderer && typeof inventoryRenderer._redraw === 'function') inventoryRenderer._redraw(); };
-    });
+const stopGlyphs = {};
+for (const kind of Object.keys(STOP_MARKER_ART)) {
+    const img = canRasteriseGlyphs ? new Image() : null;
+    if (img) img.src = stopGlyphSrc(stopMarkerSvg(kind));
+    stopGlyphs[kind] = img;
 }
+Object.values(stopGlyphs).forEach((img) => {
+    if (img) img.onload = () => { if (inventoryRenderer && typeof inventoryRenderer._redraw === 'function') inventoryRenderer._redraw(); };
+});
 
 // A CircleMarker is still the cheapest canvas shape, but its geometry is replaced by the glyph. The
 // radius stays 12 px so hit-testing, popups and dragging behave exactly as the 24 px divIcon did.
@@ -668,7 +692,7 @@ const StopGlyphMarker = L.CircleMarker.extend({
         }
         ctx.beginPath();
         ctx.arc(p.x, p.y, 7, 0, Math.PI * 2);
-        ctx.fillStyle = '#0d6efd';
+        ctx.fillStyle = this.options.color || '#0d6efd';
         ctx.fill();
         ctx.lineWidth = 2;
         ctx.strokeStyle = '#ffffff';
@@ -958,8 +982,17 @@ export function drawAllRoutes() {
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
     // Move Stop mode needs a DOM marker with a drag handler. The canvas bulk path has no
     // dragging, so in this mode every visible stop is drawn as a normal, draggable marker.
-    const moveStopMode = getInteractionMode() === 'moveStop';
-    const bulkInventory = state.inventoryMode && !moveStopMode && Object.keys(state.stopDatabase).length > CANVAS_MARKER_LIMIT;
+    // The geometry editor is a separate level above the main interaction mode toggles.
+    const moveStopMode = state._geometryEditorOpen
+        ? !!state._geometryEditorMoveStops
+        : getInteractionMode() === 'moveStop';
+    // A large inventory stays on the canvas, except stops in the Move a stop viewport and the
+    // active route stops. Those need a DOM marker to be draggable; building thousands of DOM
+    // markers for the whole inventory froze the map for many seconds.
+    const stopCount = Object.keys(state.stopDatabase).length;
+    const bulkInventory = state.inventoryMode && stopCount > CANVAS_MARKER_LIMIT;
+    const moveStopViewport = bulkInventory && moveStopMode && typeof map.getBounds === 'function'
+        ? map.getBounds().pad(0.1) : null;
     if (shouldRenderMarkers) {
         const activeRefs = (state.activeOperatorName && state.activeRouteName)
             ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs || [])
@@ -975,6 +1008,9 @@ export function drawAllRoutes() {
         // Trade-off, accepted: with inventory off a stop of a neighbouring route can no
         // longer be dragged without selecting that route first.
         const activeStopIdSet = new Set(activeRefs.map(r => r && r.id).filter(Boolean));
+        const activeRoute = (state.activeOperatorName && state.activeRouteName)
+            ? (state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName] || null)
+            : null;
         // Building a route can reuse waypoint geometry from another route. Keep those target
         // stops on the map even with inventory off, so the planner can open their popup and add
         // them through the shared chain.
@@ -1006,19 +1042,22 @@ export function drawAllRoutes() {
                     isUsedByActive = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs?.some(r => r.id === id) || false;
                 }
                 const orphan = !usedStopIds.has(id);
+                const inMoveStopViewport = !moveStopViewport
+                    || moveStopViewport.contains([Number(s.lat), Number(s.lon)]);
                 let marker;
                 if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
-                else if (bulkInventory && !isUsedByActive) {
+                else if (bulkInventory && !isUsedByActive && !(moveStopMode && inMoveStopViewport)) {
                     // Bulk path: the same bus/tram glyph painted on one canvas instead of a DOM
                     // element per stop. Not draggable (route stops keep their draggable icons),
                     // but it opens the same popup with the same actions and looks like a stop,
                     // not like a waypoint (owner, 2026-02-20).
-                    const glyph = s.stopType === 'tram' ? stopGlyphs.tram : stopGlyphs.bus;
+                    const kind = stopMarkerKind(s.stopType);
                     marker = new StopGlyphMarker([s.lat, s.lon], {
-                        radius: 12, renderer: inventoryRenderer, glyph
+                        radius: 12, renderer: inventoryRenderer, glyph: stopGlyphs[kind],
+                        color: STOP_MARKER_COLORS[kind]
                     }).addTo(inventoryMarkerLayer);
                 }
-                else { const icon = s.stopType === "tram" ? tramIcon : busIcon; marker = L.marker([s.lat, s.lon], { icon: icon }).addTo(globalMarkerLayer); }
+                else { marker = L.marker([s.lat, s.lon], { icon: stopMarkerIcons[stopMarkerKind(s.stopType)] }).addTo(globalMarkerLayer); }
 
                 // MOVING A STOP IS A MODE (owner, 2026-12-03). Dragging used to be live whenever the
                 // workspace was editable, so a zoomed-out map moved a stop whenever the pointer
@@ -1027,10 +1066,12 @@ export function drawAllRoutes() {
                 // leaving the mode cannot leave a half-wired marker behind.
                 if (canEditGlobally) {
                     if (marker.dragging) {
-                        if (getInteractionMode() === 'moveStop') marker.dragging.enable();
+                        if (moveStopMode) marker.dragging.enable();
                         else marker.dragging.disable();
                     }
+                    marker.on('dragstart', function() { _stopDragActive = true; });
                     marker.on('dragend', function(e) {
+                        _stopDragActive = false;
                         const newLatLng = e.target.getLatLng();
                         const stop = state.stopDatabase[id];
                         if (!stop) return;
@@ -1108,14 +1149,14 @@ export function drawAllRoutes() {
 
                 if (canEditGlobally) {
                     if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
-                    if (canEditActive && !s.isWaypoint && s.stopType !== 'tram' && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    if (canEditActive && !s.isWaypoint && stopFitsRoute(s, activeRoute) && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
                     // Any editable stop can be made a waypoint, not only a stop of the active route.
                     if (isUsedByActive && canEditActive) {
                         const isInsertAnchor = state._insertAfterStopId === id;
                         popupHTML += `<button class="popup-btn insert-after-btn" data-id="${id}">${isInsertAnchor ? '✓ Adding stops after this stop' : '➕ Add stops after this stop'}</button>`;
                         popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
                     } else {
-                        if (!isUsedByActive && canEditActive && s.stopType !== 'tram') {
+                        if (!isUsedByActive && canEditActive && stopFitsRoute(s, activeRoute)) {
                             const addLabel = insertAnchorName ? `🔗 Add after ${escapeHtml(insertAnchorName)}` : '🔗 Add to Active Route';
                             popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">${addLabel}</button>`;
                         }
@@ -1250,4 +1291,22 @@ export function drawAllRoutes() {
             } catch(e) { console.error("Line error", e); }
         }
     }
+}
+
+// In Move a stop with a large inventory, panning brings new stops into the viewport. Rebuild the
+// markers after the move so the newly visible stops become draggable DOM markers. Skip while a
+// stop is being dragged, because auto-pan can fire moveend during the drag.
+if (map && typeof map.on === 'function') {
+    map.on('moveend', () => {
+        const moveStopMode = state._geometryEditorOpen
+            ? !!state._geometryEditorMoveStops
+            : getInteractionMode() === 'moveStop';
+        if (!moveStopMode || !state.inventoryMode || _stopDragActive) return;
+        if (Object.keys(state.stopDatabase).length <= CANVAS_MARKER_LIMIT) return;
+        if (_moveStopViewportTimer) clearTimeout(_moveStopViewportTimer);
+        _moveStopViewportTimer = setTimeout(() => {
+            _moveStopViewportTimer = null;
+            if (!_stopDragActive) drawAllRoutes();
+        }, 60);
+    });
 }

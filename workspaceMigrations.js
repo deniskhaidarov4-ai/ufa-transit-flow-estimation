@@ -43,7 +43,8 @@ import {
     normalizeTargetLevel
 } from './operatingModel.js';
 import { normalizeMode } from './transitModes.js';
-import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
+import { normalizeCurveRules, normalizeTrackLines, normalizeRouteLineSequence, normalizeRouteStopPositions } from './trackModel.js';
+import { convertCornerLineToSegments } from './trackCurves.js';
 import { MODE_DUTY_RULE_MODES } from './modeDutyRules.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
@@ -547,6 +548,69 @@ const PAYLOAD_MIGRATIONS = {
             else delete payload.dutyRulesByMode;
         }
         return payload;
+    },
+    // v35 -> v36: lines change from corner + radius data to nodes on the final centreline plus
+    // explicit straight/curve segments. Old corners become tangent points and curve segments with
+    // the old radius, turn and spiral length, so the path, curve speed cap and stop chainage keep
+    // their values. A line that cannot be expanded safely becomes a straight chain with
+    // needsReview: true and keeps its points and valid connections.
+    35: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const rules = normalizeCurveRules(payload.curveRules);
+        payload.curveRules = rules;
+        if (!Array.isArray(payload.trackLines)) return payload;
+        const speed = Number(payload.modelConstants && payload.modelConstants.speedKmH);
+        const speedKmH = Number.isFinite(speed) && speed > 0 ? speed : 20;
+        payload.trackLines = payload.trackLines.map(line => {
+            if (!line || typeof line !== 'object') return line;
+            if (Array.isArray(line.nodes) && Array.isArray(line.segments)) return line;
+            if (!Array.isArray(line.corners) || line.corners.length < 2) return line;
+            const mode = normalizeMode(line.mode);
+            const rule = mode === 'ferry' ? null : rules[mode] || null;
+            return convertCornerLineToSegments(line, rule, speedKmH);
+        });
+        return payload;
+    },
+    // v36 -> v37: a route's single line becomes an ordered line sequence, and its stop chainages
+    // become stop positions on named lines. The geometry and every chainage keep their values.
+    // A route with no line gains neither key; old keys are removed.
+    36: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        const operators = payload.operators;
+        if (!operators || typeof operators !== 'object') return payload;
+        for (const opKey of Object.keys(operators)) {
+            const routes = operators[opKey] && operators[opKey].routes;
+            if (!routes || typeof routes !== 'object') continue;
+            for (const routeKey of Object.keys(routes)) {
+                const route = routes[routeKey];
+                if (!route || typeof route !== 'object') continue;
+                const oldLineId = typeof route.lineId === 'string' ? route.lineId.trim() : '';
+                if (Array.isArray(route.lines)) {
+                    const cleanLines = normalizeRouteLineSequence(route.lines);
+                    if (cleanLines.length) route.lines = cleanLines;
+                    else delete route.lines;
+                } else if (oldLineId) {
+                    route.lines = [{ lineId: oldLineId }];
+                }
+                if (route.stopPositions && typeof route.stopPositions === 'object') {
+                    const cleanPositions = normalizeRouteStopPositions(route.stopPositions);
+                    if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                    else delete route.stopPositions;
+                } else if (oldLineId && route.stopChainage && typeof route.stopChainage === 'object') {
+                    const positions = {};
+                    for (const stopId of Object.keys(route.stopChainage)) {
+                        const chainageM = Number(route.stopChainage[stopId]);
+                        if (!stopId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+                        positions[stopId] = { lineId: oldLineId, chainageM };
+                    }
+                    const cleanPositions = normalizeRouteStopPositions(positions);
+                    if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                }
+                delete route.lineId;
+                delete route.stopChainage;
+            }
+        }
+        return payload;
     }
 };
 
@@ -588,6 +652,18 @@ function normalizeRouteOperatingFields(payload) {
             // default). Repaired on every load path, so an old import cannot leave either unset.
             route.number = normalizeRouteNumber(route.number, routeKey);
             route.name = normalizeRouteName(route.name);
+            // v37: route line sequences and stop positions are repaired on every load path.
+            // Absent stays absent.
+            if ('lines' in route) {
+                const cleanLines = normalizeRouteLineSequence(route.lines);
+                if (cleanLines.length) route.lines = cleanLines;
+                else delete route.lines;
+            }
+            if ('stopPositions' in route) {
+                const cleanPositions = normalizeRouteStopPositions(route.stopPositions);
+                if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions;
+                else delete route.stopPositions;
+            }
         }
     }
     // v22: boundaries and run spans are route-relative, so their repair has to see the route. It

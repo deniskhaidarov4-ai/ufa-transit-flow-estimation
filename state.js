@@ -179,7 +179,13 @@ export { POI_CATEGORIES };
 //      get their own shift-rule blocks in `dutyRulesByMode[mode]`; `dutyRules` stays the bus table.
 //      A non-bus mode reads only its own block (or the statutory defaults), never the bus values.
 //      Nothing stored is moved.
-export const SCHEMA_VERSION = 35;
+// v36 = EXPLICIT TRACK SEGMENTS (owner, 2026-12-20). A line stores nodes on the final centreline
+//      and ordered straight/curve segments. Old corner lines are expanded into the same shape at
+//      migration, keeping their radius, path, curve cap, stop chainage and valid connections.
+// v37 = MULTI-LINE ROUTES (owner, 2026-12-20). A route's single line becomes an ordered line
+//      sequence `route.lines` with switch node IDs, and `route.stopChainage` becomes
+//      `route.stopPositions[stopId] = { lineId, chainageM }`. Geometry and chainages do not move.
+export const SCHEMA_VERSION = 37;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -283,6 +289,9 @@ export const state = {
     // saved active route is a route this user created). A route saved by another
     // user must not capture stops this user adds — those stops stay orphans.
     _activeRouteMine: false,
+    // Geometry editor map tools: separate from the main interaction mode while the panel is open.
+    _geometryEditorOpen: false,
+    _geometryEditorMoveStops: false,
     routeLayerGroups: {},  
     allMyWorkspaces: [],
     currentWorkspaceOwnerId: null,
@@ -387,7 +396,7 @@ export const state = {
     stationGroups: [],
     unmergedStops: [],
     // v34: curve rule table per custom track mode (seeded with the defaults) and the stored
-    // geometry lines. A route picks one line of its own mode through `route.lineId`.
+    // geometry lines. A route picks one or more lines of its own mode through `route.lines`.
     curveRules: defaultCurveRules(),
     trackLines: [],
     segmentCacheVersion: 0,

@@ -1,4 +1,5 @@
 import { state, POI_CATEGORIES } from './state.js';
+import { isCustomGeometryMode } from './transitModes.js';
 import { fetchRoadPath, fetchStopDataBatch } from './api.js';
 import { bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
@@ -14,6 +15,7 @@ const pendingRouteQueue = [];   // v2.3.11.1.2 — FIFO queue for multi-route re
 async function doUpdateRoutePaths(op, rte) {
     const route = state.operators[op]?.routes?.[rte];
     if (!route) return;
+    if (isCustomGeometryMode(route.mode)) return;
     let pathsUpdated = false; 
     for (let i = 0; i < route.stopRefs.length - 1; i++) {
         const s1 = state.stopDatabase[route.stopRefs[i].id]; 
@@ -41,6 +43,8 @@ export async function updateRoutePaths(op, rte) {
     if (op === undefined) op = state.activeOperatorName;
     if (rte === undefined) rte = state.activeRouteName;
     if (!op || !rte) return;
+    const route = state.operators[op]?.routes?.[rte];
+    if (!route || isCustomGeometryMode(route.mode)) return;
     if (isUpdatingPaths) {
         pendingRouteQueue.push({ op, rte });
         return;
@@ -63,12 +67,30 @@ export async function updateRoutePaths(op, rte) {
 let isRefreshingSegments = false;
 const pendingDirtyStops = new Set();
 
+function keyUsedByRoadRoute(key) {
+    const parts = String(key || '').split('||');
+    if (parts.length !== 2) return false;
+    for (const opKey of Object.keys(state.operators || {})) {
+        const routes = state.operators[opKey]?.routes || {};
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || isCustomGeometryMode(route.mode)) continue;
+            const refs = Array.isArray(route.stopRefs) ? route.stopRefs : [];
+            for (let i = 1; i < refs.length; i++) {
+                if (refs[i - 1] && refs[i] && refs[i - 1].id === parts[0] && refs[i].id === parts[1]) return true;
+            }
+        }
+    }
+    return false;
+}
+
 async function doRefreshForStop(stopId) {
     if (!state.stopDatabase[stopId]) return;
     const keys = getAffectedSegmentKeys(stopId);
     invalidateSegmentsForStop(stopId);
     let fetched = 0;
     for (const key of keys) {
+        if (!keyUsedByRoadRoute(key)) continue;
         if (state.segmentOverrides[key]) continue;
         if (state.segmentCache[key]) continue;
         const parts = key.split('||');
@@ -88,6 +110,12 @@ async function doRefreshForStop(stopId) {
 
 export async function refreshAffectedSegments(stopId) {
     if (isRefreshingSegments) { pendingDirtyStops.add(stopId); invalidateSegmentsForStop(stopId); return; }
+    const needsRoad = [...getAffectedSegmentKeys(stopId)].some(keyUsedByRoadRoute);
+    if (!needsRoad) {
+        invalidateSegmentsForStop(stopId);
+        drawAllRoutes(); recalculateModel();
+        return;
+    }
     isRefreshingSegments = true;
     state.pendingFetches++;
     setBusyLabel('road', "Fetching road path");

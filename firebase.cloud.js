@@ -124,8 +124,11 @@ let _storageWarningShown = false;
 // The encoded write waiting on the coalescing timer. flushSave() sends it before the page leaves;
 // the rolling local backup was already written synchronously above.
 let _pendingCommit = null;
+// Writes run one after another. An immediate editor save must not race a later save and overwrite
+// the newer payload with the older one when both reach Firestore out of order.
+let _cloudWriteChain = Promise.resolve();
 
-export async function saveState(force = false) {
+export async function saveState(force = false, options = {}) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
     if (!force && !window.canEditWorkspace()) return;
     if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return; }
@@ -166,7 +169,7 @@ export async function saveState(force = false) {
         console.warn('Local backup could not be written (quota?):', e);
     }
 
-    const commit = async () => {
+    const runCommit = async () => {
         if (seq !== _saveSeq) return;
         try { 
             await writeWorkspaceRecord(savedWorkspaceId, encoded, {
@@ -198,7 +201,17 @@ export async function saveState(force = false) {
         }
         finally { setTimeout(() => { state._isSavingDebounced = false; }, 2000); }
     };
+    const commit = () => {
+        const next = _cloudWriteChain.then(runCommit, runCommit);
+        _cloudWriteChain = next.catch(() => {});
+        return next;
+    };
     _pendingCommit = commit;
+    if (options && options.immediate) {
+        _pendingCommit = null;
+        commit();
+        return;
+    }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
         commit();

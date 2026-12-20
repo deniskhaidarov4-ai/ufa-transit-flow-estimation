@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, sanitizeTransferLinks, transferLinkKey, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
@@ -23,7 +23,7 @@ const {
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
     alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
     segmentAngleFromHorizontalDeg,
-    snapOctilinearPositions, graphOctilinearDeviation,
+    snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor,
 } = await import('../../schemeGeometry.js');
 const {
     sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle,
@@ -1048,6 +1048,110 @@ check('scheme editor: capsule shape follows the square end-stop markers inside i
     applyEditsToSvg(toSquare.root, { S: { markerShapes: { R1: 'square' } } });
     assert.equal(toSquare.pill.getAttribute('rx'), '2.20', 'capsule becomes square-ended when a route marker turns into a square');
     assert.ok(toSquare.group.classes.includes('stop-end'), 'end-stop class appears when a route marker turns into a square');
+});
+
+check('scheme editor: tilted capsules spread their markers and pill by the trig factor', () => {
+    assert.equal(capsuleSpacingFactor(0), 1, 'horizontal axis keeps spacing');
+    assert.equal(capsuleSpacingFactor(90), 1, 'vertical axis keeps spacing');
+    assert.ok(Math.abs(capsuleSpacingFactor(45) - Math.SQRT2) < 1e-9, '45° axis grows spacing by sqrt(2)');
+    assert.ok(Math.abs(capsuleSpacingFactor(135) - Math.SQRT2) < 1e-9, '135° axis grows spacing by sqrt(2)');
+
+    const fakeNode = (tag, attrs = {}, classes = []) => ({
+        tagName: tag,
+        attrs: { ...attrs },
+        classList: { contains: (name) => classes.includes(name) },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+    });
+    const group = fakeNode('g', { 'data-stop-id': 'S', transform: 'translate(100 100) rotate(90)', 'data-slot-axis': '90', 'data-slot-spacing': '8', 'data-slot-base-spacing': '8' }, ['metro-stop']);
+    const pill = fakeNode('rect', { x: '-5.1', y: '-5.1', width: '10.2', height: '10.2' }, ['metro-stop-pill']);
+    const dotA = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const dotB = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: '4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    group.children = [pill, dotA, dotB];
+    group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    group.querySelector = (sel) => (sel === 'rect.metro-stop-pill' ? pill : null);
+    const edge = fakeNode('polyline', { points: '100,104 200,100', 'data-from': 'S', 'data-to': 'T' }, ['metro-edge']);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [group];
+            if (sel === 'polyline.metro-edge') return [edge];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root, { S: { rotation: 45 } });
+    const spacing = Number(group.getAttribute('data-slot-spacing'));
+    assert.ok(Math.abs(spacing - 8 * Math.SQRT2) < 0.01, `spacing follows the 45° tilt (${spacing})`);
+    assert.ok(Math.abs(Number(dotA.getAttribute('cx')) + 4 * Math.SQRT2) < 0.05, 'first marker spreads to the left');
+    assert.ok(Math.abs(Number(dotB.getAttribute('cx')) - 4 * Math.SQRT2) < 0.05, 'second marker spreads to the right');
+    const pillWidth = Number(pill.getAttribute('width'));
+    assert.ok(Math.abs(pillWidth - (10.2 + 8 * Math.SQRT2)) < 0.05, 'pill grows to hold the spread markers');
+    assert.ok(Math.abs(Number(pill.getAttribute('x')) + pillWidth / 2) < 0.05, 'pill stays centred on the markers');
+    assert.equal(edge.getAttribute('points'), '96,104 200,100', 'edge endpoint moves to the spread marker');
+
+    // A generated diagonal (45°) capsule plus a 45° slider edit sits vertical
+    // to the grid (90°). Its spacing returns to 8, not the slider's 45° value.
+    const baseSpacing = 8 * Math.SQRT2;
+    const group2 = fakeNode('g', { 'data-stop-id': 'D', transform: 'translate(100 100) rotate(45)', 'data-slot-axis': '45', 'data-slot-spacing': String(baseSpacing), 'data-slot-base-spacing': '8' }, ['metro-stop']);
+    const pill2 = fakeNode('rect', { x: '-5.1', y: '-5.1', width: String(10.2 + baseSpacing), height: '10.2' }, ['metro-stop-pill']);
+    const dotA2 = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: String(-baseSpacing / 2), cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const dotB2 = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: String(baseSpacing / 2), cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    group2.children = [pill2, dotA2, dotB2];
+    group2.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group2.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    group2.querySelector = (sel) => (sel === 'rect.metro-stop-pill' ? pill2 : null);
+    const root2 = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [group2];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root2, { D: { rotation: 45 } });
+    assert.ok(Math.abs(Number(group2.getAttribute('data-slot-spacing')) - 8) < 0.01, 'spacing uses the 90° angle to the grid, not the 45° slider value');
+    assert.ok(Math.abs(Number(dotA2.getAttribute('cx')) + 4) < 0.05, 'first marker returns to the vertical spacing');
+    assert.ok(Math.abs(Number(dotB2.getAttribute('cx')) - 4) < 0.05, 'second marker returns to the vertical spacing');
+
+    // A waypoint group gets the same spacing on rotation, and its edges stay
+    // attached to the spread route markers.
+    const wpGroup = fakeNode('g', { 'data-stop-id': 'W', transform: 'translate(50 50) rotate(90)', 'data-slot-axis': '90', 'data-slot-spacing': '8', 'data-slot-base-spacing': '8' }, ['metro-stop', 'metro-waypoint']);
+    const wpDotA = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    const wpDotB = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: '4', cy: '0', r: '2.3' }, ['metro-stop-dot']);
+    wpGroup.children = [wpDotA, wpDotB];
+    wpGroup.querySelectorAll = (sel) => (sel === '[data-route-id]' ? wpGroup.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    wpGroup.querySelector = () => null;
+    const wpEdge = fakeNode('polyline', { points: '50,54 150,50', 'data-from': 'W', 'data-to': 'T' }, ['metro-edge']);
+    const wpRoot = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [wpGroup];
+            if (sel === 'polyline.metro-edge') return [wpEdge];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(wpRoot, { W: { rotation: 45 } });
+    const wpSpacing = Number(wpGroup.getAttribute('data-slot-spacing'));
+    assert.ok(Math.abs(wpSpacing - 8 * Math.SQRT2) < 0.01, `waypoint spacing follows the 45° tilt (${wpSpacing})`);
+    assert.ok(Math.abs(Number(wpDotA.getAttribute('cx')) + 4 * Math.SQRT2) < 0.05, 'first waypoint marker spreads to the left');
+    assert.ok(Math.abs(Number(wpDotB.getAttribute('cx')) - 4 * Math.SQRT2) < 0.05, 'second waypoint marker spreads to the right');
+    assert.equal(wpEdge.getAttribute('points'), '46,54 150,50', 'waypoint edge endpoint moves to the spread marker');
+});
+
+check('scheme editor: capsule rotation reset snaps the total angle to 15° steps', () => {
+    const tilted = capsuleRotationSnap(90, 7);
+    assert.equal(tilted.snappedDeg, 90, 'a 7° tilt returns to 90°');
+    assert.equal(tilted.editDeg, null, 'no manual rotation remains when the base already sits on the step');
+    assert.equal(tilted.changed, true, 'a tilted capsule reports that reset changes it');
+
+    const aligned = capsuleRotationSnap(90, 15);
+    assert.equal(aligned.snappedDeg, 105, '90° plus a 15° edit stays at 105°');
+    assert.equal(aligned.editDeg, 15, 'the manual edit is kept on the step');
+    assert.equal(aligned.changed, false, 'an already aligned capsule needs no reset');
+
+    const offBase = capsuleRotationSnap(82, 0);
+    assert.equal(offBase.snappedDeg, 75, 'an off-grid base rounds to the nearest 15° step');
+    assert.equal(offBase.editDeg, 353, 'the edit offsets the base onto 75°');
+    assert.equal((offBase.baseDeg + offBase.editDeg) % 360, 75, 'base plus edit lands on the snapped step');
 });
 
 check('scheme geometry: edge vertices become shared waypoint handles and can be deleted or added', () => {

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from '../../state.js';
 import {
     TRANSIT_MODES, DEFAULT_TRANSIT_MODE, MODE_LABELS, MODE_GEOMETRY_GROUP,
-    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked
+    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked, stopTypeForMode
 } from '../../transitModes.js';
 import { migrateWorkspacePayload, migrationVersions } from '../../workspaceMigrations.js';
 import {
@@ -50,6 +50,19 @@ check('the mode list is the six agreed modes, bus first', () => {
         assert.equal(modeGeometryGroup(mode), 'line', `${mode} must use its own line`);
     }
     return 'six modes; bus and trolleybus share the road group; four modes use a line';
+});
+
+check('a new stop takes the route mode, and road routes and orphans stay bus', () => {
+    assert.equal(stopTypeForMode('bus'), 'bus');
+    assert.equal(stopTypeForMode('trolleybus'), 'bus');
+    assert.equal(stopTypeForMode('tram'), 'tram');
+    assert.equal(stopTypeForMode('railroad'), 'railroad');
+    assert.equal(stopTypeForMode('subway'), 'subway');
+    assert.equal(stopTypeForMode('ferry'), 'ferry');
+    assert.equal(stopTypeForMode(null), 'bus', 'no route is an orphan bus stop');
+    assert.equal(stopTypeForMode(undefined), 'bus');
+    assert.equal(stopTypeForMode('junk'), 'bus');
+    return 'rail and water routes keep their own stop kind; road routes and orphans are bus';
 });
 
 check('normalizeMode keeps a valid mode and repairs junk to bus', () => {
@@ -113,10 +126,10 @@ check('a route mode locks once the route has stops or a line', () => {
 });
 
 check('schema v31: every route and vehicle gets mode bus, and nothing else moves', () => {
-    assert.equal(SCHEMA_VERSION, 35, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 37, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     assert.equal(versions[0], 4);
-    assert.equal(versions[versions.length - 1], 34, 'the last migration key must be 34');
+    assert.equal(versions[versions.length - 1], 36, 'the last migration key must be 36');
     for (let i = 1; i < versions.length; i++) {
         assert.equal(versions[i], versions[i - 1] + 1, `gap in the migration history at ${versions[i]}`);
     }

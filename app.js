@@ -1,8 +1,7 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { TRACK_MODES, routeDesignSpeedKmH } from './trackModel.js';
-import { syncStopWithLine } from './trackCurves.js';
+import { openGeometryEditor, closeGeometryEditor } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
@@ -23,7 +22,7 @@ import './voronoi.js';
 import './network.js';
 import './mirrors.js';
 import './gridoffset.js';
-import './routes.js';
+import { applyRouteSettingsLineDraft } from './routes.js';
 import './stops.js';
 import './workspace.js';
 import './scenarios.js';
@@ -396,6 +395,14 @@ document.getElementById('toggleAdvancedBtn')?.addEventListener('click', window.t
 document.getElementById('loadWorkspaceBtn')?.addEventListener('click', window.loadWorkspaceById);
 document.getElementById('shareBtn')?.addEventListener('click', window.copyShareLink);
 document.getElementById('newRouteBtn')?.addEventListener('click', window.createNewRoute);
+document.getElementById('openGeometryEditorBtn')?.addEventListener('click', () => {
+    // The button toggles: with the editor open, a click closes it (like Cancel) instead of
+    // reopening a blank line and wiping the draft that is being worked on.
+    if (state._geometryEditorOpen) { closeGeometryEditor(); return; }
+    if (state.isViewingShared) return alert('Read-only view.');
+    if (state.isWorkspaceLocked) return alert('Workspace is locked.');
+    openGeometryEditor();
+});
 document.getElementById('cancelNewRouteBtn')?.addEventListener('click', window.cancelNewRoute);
 document.getElementById('confirmNewRouteBtn')?.addEventListener('click', window.confirmNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
@@ -427,6 +434,7 @@ document.getElementById('clearBtn')?.addEventListener('click', () => {
 document.getElementById('closeRouteSettingsBtn')?.addEventListener('click', () => {
     document.getElementById('routeSettingsModal').classList.remove('show');
     window.currentSettingsContext = null;
+    window.clearRouteSettingsDraft?.();
 });
 document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () => {
     if (!window.currentSettingsContext) return;
@@ -451,8 +459,9 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         }
     }
     const route = state.operators[op].routes[rte];
+    const previousMode = normalizeMode(route.mode);
     const requestedMode = normalizeMode(document.getElementById('rs_mode')?.value);
-    if (requestedMode !== normalizeMode(route.mode) && routeModeLocked(route)) {
+    if (requestedMode !== previousMode && routeModeLocked(route)) {
         alert(t('ui.alert.routeModeLocked'));
         return;
     }
@@ -460,22 +469,9 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     route.number = newName;
     route.name = newLabel;
     route.category = newCategory; route.color = cleanColor;
-    // v34: the route picks a line of its own mode. A stop on the line stores its chainage; a stop
-    // farther than 40 m from the line stays off-line and is reported, not moved silently.
-    const lineSelect = document.getElementById('rs_line');
-    const chosenLineId = TRACK_MODES.includes(requestedMode) && lineSelect && lineSelect.value !== '__create__' ? lineSelect.value : '';
-    const chosenLine = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === chosenLineId && normalizeMode(l.mode) === requestedMode);
-    if (chosenLine) {
-        route.lineId = chosenLine.id;
-        const speed = routeDesignSpeedKmH(route, state.modelConstants?.speedKmH);
-        for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
-            const stop = ref && state.stopDatabase[ref.id];
-            if (stop) syncStopWithLine(route, stop, state.curveRules, [chosenLine], speed);
-        }
-    } else {
-        delete route.lineId;
-        delete route.stopChainage;
-    }
+    // v37: the route runs along an ordered sequence of lines. Each stop stores its line and
+    // chainage. A stop farther than 40 m from every selected line stays off-line and is reported.
+    applyRouteSettingsLineDraft(op, rte, route, requestedMode, previousMode);
 
     const oldKey = `${op}||${rte}`;
     const newKey = `${newOperator}||${newName}`;
