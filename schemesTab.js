@@ -53,6 +53,7 @@ import {
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    capsuleRotationSnap,
     editorOctilinearPlan,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
     moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
@@ -1662,15 +1663,41 @@ function markerSlotsByStop(edits = S.editedMarkers) {
     return out;
 }
 
+const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
+const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
+
+function stripEditorExportMarks(svg) {
+    for (const node of svg.querySelectorAll(EDITOR_EXPORT_SELECTOR)) node.remove();
+    for (const el of svg.querySelectorAll('*')) {
+        if (!el.classList || !el.classList.length) continue;
+        for (const name of EDITOR_EXPORT_CLASSES) el.classList.remove(name);
+        if (!el.classList.length) el.removeAttribute('class');
+    }
+}
+
+function editorSvgExport() {
+    if (S.activeSubview !== 'editor') return null;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (!root) return null;
+    const bounds = S.editorBounds;
+    const width = bounds && Number(bounds.width) > 0 ? bounds.width : Number(root.getAttribute('width'));
+    const height = bounds && Number(bounds.height) > 0 ? bounds.height : Number(root.getAttribute('height'));
+    if (!(width > 0) || !(height > 0)) return null;
+    // Clone the live editor drawing so labels, geometry, styles, links and
+    // arrows match what the editor shows. Only editor-only handles are removed.
+    const svg = root.cloneNode(true);
+    stripEditorExportMarks(svg);
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    const markup = new XMLSerializer().serializeToString(svg);
+    return { markup, width, height };
+}
+
 function metroSvgExport() {
 
-    let orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
-
-    // Editor-only geometry waypoints and spur removals affect only the Editor
-    // and downloads started there. Build view and other tabs stay untouched.
-    if (S.activeSubview === 'editor') {
-        orderedGeojson = buildEditorGeometry(orderedGeojson, S.geometryEdits).geojson;
-    }
+    const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
@@ -1680,7 +1707,6 @@ function metroSvgExport() {
         markerSlots: markerSlotsByStop(S.editedMarkers),
 
         showMarks: S.showMarks, lineSpacing: S.lineSpacing,
-        editorGeometry: S.activeSubview === 'editor',
         ...lineStyleRenderOptions(),
         maxAggrDist: S.layoutOptions.maxAggrDist, geoPen: S.layoutOptions.geoPen,
 
@@ -1694,8 +1720,7 @@ function metroSvgExport() {
 
     const svg = out.svg.cloneNode(true);
 
-    // Waypoint handles and other editor-only marks never belong in a download.
-    for (const node of svg.querySelectorAll('.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, #schemeEditGrid')) node.remove();
+    stripEditorExportMarks(svg);
 
     svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
 
@@ -1714,7 +1739,7 @@ function exportSvgMarkup(svgText) {
         const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
         const root = doc.documentElement;
         if (root && root.nodeName.toLowerCase() !== 'parsererror') {
-            for (const node of root.querySelectorAll('.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, #schemeEditGrid')) node.remove();
+            stripEditorExportMarks(root);
             applyEditsToSvg(root, S.editedMarkers);
             renderTransferLinks(root, S.transferLinks);
             renderDirectionArrows(root, S.directionArrows || []);
@@ -1732,9 +1757,12 @@ async function downloadSvg() {
 
     let text;
 
-    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
-
-    if (S.mode === 'metro' && S.metroGeojson) {
+    // In the Editor, export the live drawing so the file matches the canvas.
+    const editorOut = editorSvgExport();
+    // Otherwise render the Build scheme.
+    if (editorOut) {
+        text = `<?xml version="1.0" encoding="UTF-8"?>\n${editorOut.markup}`;
+    } else if (S.mode === 'metro' && S.metroGeojson) {
 
         const out = metroSvgExport();
 
@@ -1840,9 +1868,14 @@ async function downloadPng() {
 
     let svgText, width, height;
 
-    // If we have a Metro geojson, render it with renderMetro; otherwise fall back to buildCurrent
-
-    if (S.mode === 'metro' && S.metroGeojson) {
+    // In the Editor, export the live drawing so the PNG matches the canvas.
+    const editorOut = editorSvgExport();
+    // Otherwise render the Build scheme.
+    if (editorOut) {
+        svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${editorOut.markup}`;
+        width = editorOut.width;
+        height = editorOut.height;
+    } else if (S.mode === 'metro' && S.metroGeojson) {
 
         const out = metroSvgExport();
 
@@ -1954,6 +1987,7 @@ function wireEvents() {
         else if (t.id === 'schemeOctilinearBtn') applyOctilinearGeometry({ history: true, render: true });
         else if (t.id === 'schemeDeleteWaypointBtn') deleteWaypointsFromSelection();
         else if (t.id === 'schemeResetMarkersBtn') resetSelectedMarkerSlots();
+        else if (t.id === 'schemeSnapCapsuleBtn') snapSelectedCapsuleRotation();
 
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
 
@@ -3933,6 +3967,29 @@ function resetSelectedEdit() {
     render();
 }
 
+function selectedCapsuleSnap(root, key, edit) {
+    const el = root ? [...root.querySelectorAll('.scheme-stop, .metro-stop')]
+        .find((node) => (node.getAttribute('data-node-key') || node.getAttribute('data-stop-id') || '') === String(key)) : null;
+    const pill = el && typeof el.querySelector === 'function' ? el.querySelector('rect.metro-stop-pill') : null;
+    const baseDeg = el ? Number(el.getAttribute('data-slot-axis')) : NaN;
+    if (!pill || !Number.isFinite(baseDeg)) return null;
+    return capsuleRotationSnap(baseDeg, edit && edit.rotation);
+}
+
+function snapSelectedCapsuleRotation() {
+    const key = S.selectedStop;
+    if (!key) return;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    const snap = selectedCapsuleSnap(root, key, (S.editedMarkers || {})[key] || {});
+    if (!snap) return;
+    if (!snap.changed) {
+        setStatus('Capsule rotation is already on a 15° step.');
+        return;
+    }
+    updateSelectedEdit({ rotation: snap.editDeg });
+    setStatus(`Capsule rotation reset from ${snap.currentDeg.toFixed(1)}° to ${snap.snappedDeg.toFixed(1)}°.`);
+}
+
 function resetSelectedMarkerSlots() {
     const key = S.selectedStop;
     const edit = key ? (S.editedMarkers || {})[key] : null;
@@ -4454,6 +4511,7 @@ function syncEditUi() {
     const fields = document.getElementById('schemeEditMarkerFields');
     const resetStopBtn = document.getElementById('schemeResetStopBtn');
     const resetMarkersBtn = document.getElementById('schemeResetMarkersBtn');
+    const snapCapsuleBtn = document.getElementById('schemeSnapCapsuleBtn');
     const key = S.selectedStop;
     const edit = key ? ((S.editedMarkers || {})[key] || {}) : null;
     if (!fields) return;
@@ -4561,6 +4619,15 @@ function syncEditUi() {
     const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
     if (resetStopBtn) resetStopBtn.disabled = !((edit && Object.keys(edit).length) || hasLabelReset || hasNodeOrder);
     if (resetMarkersBtn) resetMarkersBtn.disabled = !(edit && edit.markerSlots && Object.keys(edit.markerSlots).length);
+    if (snapCapsuleBtn) {
+        const snap = selectedCapsuleSnap(root, key, edit);
+        snapCapsuleBtn.disabled = !snap || !snap.changed;
+        snapCapsuleBtn.title = snap
+            ? (snap.changed
+                ? `Round capsule rotation from ${snap.currentDeg.toFixed(1)}° to ${snap.snappedDeg.toFixed(1)}°`
+                : 'Capsule rotation is already on a 15° step')
+            : 'Select a capsule to reset its rotation';
+    }
 }
 
 export function setSchemesSubview(view) {

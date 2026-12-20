@@ -5,7 +5,7 @@
 // The same functions edit the live preview and a freshly rendered SVG copy
 // (for export), so what the user sees is what they download.
 
-import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions } from './schemeGeometry.js';
+import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions, capsuleSpacingFactor } from './schemeGeometry.js';
 import { sanitizeLineStyleState } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -319,6 +319,36 @@ export function schemeEditsKey(parts = {}) {
         parts.firstNEnabled ? `n${parts.firstN || ''}` : '',
         checked,
     ].join('|');
+}
+
+const CAPSULE_ROTATION_STEP_DEG = 15;
+
+function normalizeRotationDeg(deg) {
+    const n = Number(deg);
+    if (!Number.isFinite(n)) return 0;
+    return ((n % 360) + 360) % 360;
+}
+
+// Round the effective capsule angle (base + edit) to the nearest step, and
+// return the edit rotation that lands the live SVG on that step.
+export function capsuleRotationSnap(baseDeg, editDeg = 0, step = CAPSULE_ROTATION_STEP_DEG) {
+    const safeStep = Number.isFinite(Number(step)) && Number(step) > 0 ? Number(step) : CAPSULE_ROTATION_STEP_DEG;
+    const base = normalizeRotationDeg(baseDeg);
+    const edit = normalizeRotationDeg(editDeg);
+    const currentDeg = normalizeRotationDeg(base + edit);
+    const snappedDeg = normalizeRotationDeg(Math.round(currentDeg / safeStep) * safeStep);
+    let nextEdit = normalizeRotationDeg(snappedDeg - base);
+    nextEdit = Math.round(nextEdit * 1000) / 1000;
+    if (nextEdit >= 359.9995) nextEdit = 0;
+    let diff = Math.abs(snappedDeg - currentDeg);
+    if (diff > 180) diff = 360 - diff;
+    return {
+        baseDeg: base,
+        currentDeg,
+        snappedDeg,
+        editDeg: nextEdit ? nextEdit : null,
+        changed: diff > 1e-6,
+    };
 }
 
 export function sanitizeMarkerEdits(raw) {
@@ -698,6 +728,78 @@ export function syncCapsuleShapes(root) {
     }
 }
 
+function metroShapeLocalCenter(shape) {
+    if (!shape) return { x: 0, y: 0 };
+    const tag = shape.tagName.toLowerCase();
+    if (tag === 'circle') return { x: num(shape.getAttribute('cx')), y: num(shape.getAttribute('cy')) };
+    if (tag === 'rect') {
+        return {
+            x: num(shape.getAttribute('x')) + num(shape.getAttribute('width')) / 2,
+            y: num(shape.getAttribute('y')) + num(shape.getAttribute('height')) / 2,
+        };
+    }
+    const tr = parseTranslate(shape.getAttribute('transform') || '');
+    return { x: tr.x, y: tr.y };
+}
+
+function scaleMetroShape(shape, ratio, bothAxes) {
+    if (!shape || Math.abs(ratio - 1) < 1e-9) return;
+    const tag = shape.tagName.toLowerCase();
+    if (tag === 'circle') {
+        shape.setAttribute('cx', fmt(num(shape.getAttribute('cx')) * ratio));
+        if (bothAxes) shape.setAttribute('cy', fmt(num(shape.getAttribute('cy')) * ratio));
+        return;
+    }
+    if (tag === 'rect') {
+        const w = num(shape.getAttribute('width'));
+        const cx = (num(shape.getAttribute('x')) + w / 2) * ratio;
+        shape.setAttribute('x', fmt(cx - w / 2));
+        if (bothAxes) shape.setAttribute('y', fmt(num(shape.getAttribute('y')) * ratio));
+        return;
+    }
+    const tr = parseTranslate(shape.getAttribute('transform') || '');
+    if (!tr.present) return;
+    const nx = tr.x * ratio;
+    const ny = bothAxes ? tr.y * ratio : tr.y;
+    shape.setAttribute('transform', `translate(${fmt(nx)} ${fmt(ny)})${tr.rest ? ' ' + tr.rest : ''}`);
+}
+
+// Re-space a stop group when an edit rotates it. The spacing factor keeps the
+// marker spread on the 15° turns, and connected line ports follow the markers.
+function applyMetroSpacingEdit(el, editRot) {
+    if (!el || !isMetroEl(el)) return;
+    if (el.classList && el.classList.contains('metro-waypoint')) return;
+    const axisAttr = el.getAttribute('data-slot-axis');
+    if (axisAttr == null || axisAttr === '') return;
+    const baseDeg = Number(axisAttr);
+    if (!Number.isFinite(baseDeg)) return;
+    const rot = num(editRot);
+    const totalDeg = baseDeg + rot;
+    const baseFactor = capsuleSpacingFactor(baseDeg);
+    const totalFactor = capsuleSpacingFactor(totalDeg);
+    const ratio = baseFactor > 0 ? totalFactor / baseFactor : 1;
+    const baseSpacingRaw = Number(el.getAttribute('data-slot-base-spacing'));
+    const renderedSpacing = Number(el.getAttribute('data-slot-spacing'));
+    const baseSpacing = Number.isFinite(baseSpacingRaw) && baseSpacingRaw > 0
+        ? baseSpacingRaw
+        : (Number.isFinite(renderedSpacing) && renderedSpacing > 0 ? renderedSpacing / baseFactor : 8);
+    el.setAttribute('data-slot-spacing', String(Math.round(baseSpacing * totalFactor * 1000) / 1000));
+    if (Math.abs(ratio - 1) < 1e-9) return;
+    const small = !!(el.classList && el.classList.contains('metro-stop-small'));
+    const shapes = typeof el.querySelectorAll === 'function' ? [...el.querySelectorAll('[data-route-id]')] : [];
+    for (const shape of shapes) scaleMetroShape(shape, ratio, small);
+    const pill = typeof el.querySelector === 'function' ? el.querySelector('rect.metro-stop-pill') : null;
+    if (pill && shapes.length) {
+        const xs = shapes.map((shape) => metroShapeLocalCenter(shape).x);
+        const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const th = num(pill.getAttribute('height')) || 10.2;
+        const len = th + (maxX - minX);
+        const centerX = (minX + maxX) / 2;
+        pill.setAttribute('x', fmt(centerX - len / 2));
+        pill.setAttribute('width', fmt(len));
+    }
+}
+
 function applyMarkerEdit(el, edit) {
     const base = markerBaseCenter(el);
     el.setAttribute('data-edit-base-x', fmt(base.x));
@@ -717,6 +819,7 @@ function applyMarkerEdit(el, edit) {
             if (rest) transform += ` ${rest}`;
             el.setAttribute('transform', transform);
         }
+        if (rot) applyMetroSpacingEdit(el, rot);
         if (edit && SHAPES.has(edit.shape)) applyMetroShapeOverride(el, edit.shape);
     } else {
         el.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
@@ -831,8 +934,12 @@ function shiftMetroEdges(root, edits) {
                 const sin = Math.sin(rad);
                 const vx = x - base.x;
                 const vy = y - base.y;
-                x = base.x + vx * cos - vy * sin;
-                y = base.y + vx * sin + vy * cos;
+                const baseDeg = Number(marker.getAttribute('data-slot-axis'));
+                const isWaypoint = !!(marker.classList && marker.classList.contains('metro-waypoint'));
+                const ratio = !isWaypoint && Number.isFinite(baseDeg)
+                    ? capsuleSpacingFactor(baseDeg + rot) / capsuleSpacingFactor(baseDeg) : 1;
+                x = base.x + (vx * cos - vy * sin) * ratio;
+                y = base.y + (vx * sin + vy * cos) * ratio;
             }
         }
         return { x: x + dx, y: y + dy };

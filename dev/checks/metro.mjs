@@ -1084,6 +1084,65 @@ check('renderer: editor lines connect only stops and waypoints, with no extra kn
     }
 });
 
+check('renderer: builder capsule axes snap to 15° steps and stay on their route markers', () => {
+    const tilt = 0.0012; // about 7° from horizontal
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('B', 0.01, tilt, { endByRoute: { R1: true, R2: true } }),
+            lineFeature('A', 'B', [[0, 0], [0.01, tilt]], ROUTE_LINES),
+        ],
+    };
+    const { lines, stops } = renderSvg(gj);
+    for (const id of ['A', 'B']) {
+        const glyph = stops.get(id).glyph;
+        const axisDeg = Number(glyph.getAttribute('data-slot-axis'));
+        assert.ok(Number.isFinite(axisDeg), `${id} capsule exposes its base axis`);
+        assert.ok(Math.abs(axisDeg / 15 - Math.round(axisDeg / 15)) < 1e-3, `${id} capsule axis is a 15° step (${axisDeg})`);
+        const rot = parseTranslateRotate(glyph.getAttribute('transform')).rot * 180 / Math.PI;
+        assert.ok(Math.abs(rot / 15 - Math.round(rot / 15)) < 1e-3, `${id} capsule transform is a 15° step (${rot})`);
+    }
+    for (const l of lines) {
+        for (const [stopId, pt] of [[l.from, l.pts[0]], [l.to, l.pts[l.pts.length - 1]]]) {
+            const stop = stops.get(stopId);
+            const nearest = Math.min(...stop.shapes.map((s) => Math.hypot(s.x - pt[0], s.y - pt[1])));
+            assert.ok(nearest < 0.05, `${l.rid} line endpoint at ${stopId} stays on its snapped marker (off by ${nearest})`);
+        }
+    }
+});
+
+check('renderer: a 45° capsule spreads its markers by 1 / max(cos, sin) and lines stay on them', () => {
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('B', 0.01, 0.01, { endByRoute: { R1: true, R2: true } }),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0.01]], ROUTE_LINES),
+        ],
+    };
+    const out = renderSvg(gj);
+    const expected = 8 * Math.SQRT2;
+    for (const id of ['A', 'B']) {
+        const glyph = out.stops.get(id).glyph;
+        const spacing = Number(glyph.getAttribute('data-slot-spacing'));
+        assert.ok(Math.abs(spacing - expected) < 0.01, `${id} capsule spacing grows to ${expected.toFixed(2)} (got ${spacing})`);
+        const shapes = out.stops.get(id).shapes;
+        const red = shapes.find((s) => s.fill === '#ff0000');
+        const blue = shapes.find((s) => s.fill === '#0000ff');
+        assert.ok(red && blue, `${id} capsule has both route markers`);
+        const gap = Math.hypot(red.x - blue.x, red.y - blue.y);
+        assert.ok(Math.abs(gap - expected) < 0.01, `${id} marker gap follows the tilted spacing (got ${gap.toFixed(2)})`);
+    }
+    for (const l of out.lines) {
+        for (const [stopId, pt] of [[l.from, l.pts[0]], [l.to, l.pts[l.pts.length - 1]]]) {
+            const stop = out.stops.get(stopId);
+            const nearest = Math.min(...stop.shapes.map((s) => Math.hypot(s.x - pt[0], s.y - pt[1])));
+            assert.ok(nearest < 0.05, `${l.rid} line endpoint at ${stopId} stays on its spread marker (off by ${nearest})`);
+        }
+    }
+});
+
 check('renderer: route line styles draw dashed and outline lines, per-segment overrides, and outline markers', () => {
     const one = [ROUTE_LINES[0]];
     const gj = {
