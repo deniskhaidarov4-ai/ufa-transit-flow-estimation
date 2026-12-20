@@ -559,8 +559,31 @@ check('closed geometry: a line must loop back or connect both ends to another li
     assert.equal(lineClosureProblems([open], null).length, 1, 'all lines are checked when no seed is given');
 
     const loop = { ...open, id: 'loop', name: 'Loop line', nodes: [node(0, 0, 'l1'), node(100, 0, 'l2'), node(0, 0.2, 'l3')] };
-    assert.equal(lineIsClosedLoop(loop), true, 'a 0.2 m return to start closes the loop');
+    assert.equal(lineIsClosedLoop(loop), true, 'an older saved loop with the last point on point 1 is still closed');
     assert.equal(lineClosureProblems([loop], ['loop']).length, 0);
+    const ring = {
+        id: 'ring', name: 'Ring line', mode: 'ferry',
+        nodes: [node(0, 0, 'r1'), node(100, 0, 'r2'), node(100, 100, 'r3'), node(0, 100, 'r4')],
+        segments: [straight('r1', 'r2'), straight('r2', 'r3'), straight('r3', 'r4'), straight('r4', 'r1')]
+    };
+    assert.equal(lineIsClosedLoop(ring), true, 'a closing segment back to point 1 closes the loop with no duplicate point');
+    assert.equal(lineClosureProblems([ring], ['ring']).length, 0, 'the closed loop passes the closure check');
+    assert.equal(buildTrackGeometry(ring, null, 20).ok, true, 'the closed loop geometry builds');
+    const normalizedRing = normalizeTrackLines([ring]);
+    assert.equal(normalizedRing.length, 1, 'the normaliser keeps a closed loop');
+    assert.equal(normalizedRing[0].nodes.length, 4, 'the closed loop keeps its 4 unique points');
+    assert.equal(normalizedRing[0].segments.length, 4, 'the closed loop keeps 4 segments, including the closing segment');
+    const ringOpen = { ...ring, segments: ring.segments.slice(0, 3) };
+    assert.equal(lineIsClosedLoop(ringOpen), false, 'a ring without the closing segment is open');
+    assert.deepEqual(lineClosureProblems([ringOpen], ['ring'])[0].openEnds, ['start', 'end']);
+    const movedTarget = node(-50, 100, 'r4m');
+    const movedRing = moveNodeInLine(ring, 3, movedTarget.lat, movedTarget.lon, null, 20);
+    assert.equal(movedRing.ok, true, `dragging a closed-loop point must keep a valid shape: ${movedRing.reason || ''}`);
+    assert.equal(movedRing.line.nodes.length, 4, 'dragging keeps the 4 unique points');
+    assert.equal(movedRing.line.segments.length, 4, 'dragging keeps the closing segment');
+    const movedClosing = movedRing.line.segments[movedRing.line.segments.length - 1];
+    assert.equal(movedClosing.from, movedRing.line.nodes[3].id, 'the closing segment starts at the moved last point');
+    assert.equal(movedClosing.to, movedRing.line.nodes[0].id, 'the closing segment still ends at point 1');
     const gap = { ...open, id: 'gap', name: 'Gap line', nodes: [node(0, 0, 'g1'), node(100, 0, 'g2'), node(0, 2, 'g3')] };
     assert.equal(lineIsClosedLoop(gap), false, 'a 2 m gap is not closed');
     assert.deepEqual(lineClosureProblems([gap], ['gap'])[0].openEnds, ['start', 'end']);
@@ -600,6 +623,40 @@ check('closed geometry: a line must loop back or connect both ends to another li
     assert.deepEqual(lineClosureProblems([selfRef], ['D'])[0].openEnds, ['start', 'end'],
         'a self reference does not close an end');
     return 'loops close within 0.5 m; connected lines need both ends; connected component checked';
+});
+
+check('a line closed by connection points needs no closing segment back to point 1', () => {
+    const conn = (lineId, at) => ({ lineId, at, chainageM: 0 });
+    const host = {
+        id: 'host', name: 'Host loop', mode: 'ferry',
+        nodes: [node(0, 0, 'h1'), node(100, 0, 'h2'), node(100, 100, 'h3'), node(0, 100, 'h4')],
+        segments: [straight('h1', 'h2'), straight('h2', 'h3'), straight('h3', 'h4'), straight('h4', 'h1')]
+    };
+    const spur = {
+        id: 'spur', name: 'Connection-closed line', mode: 'ferry',
+        nodes: [
+            { ...node(200, 20, 's1'), connection: conn('host', 'start') },
+            { ...node(320, 80, 's2'), connection: conn('host', 'end') }
+        ],
+        segments: [straight('s1', 's2')]
+    };
+    assert.notDeepEqual([spur.nodes[0].lat, spur.nodes[0].lon], [spur.nodes[1].lat, spur.nodes[1].lon],
+        'the line starts and ends at different places');
+    assert.equal(lineIsClosedLoop(spur), false, 'the line is not a self-loop');
+    assert.equal(lineClosureProblems([host, spur], ['spur']).length, 0,
+        'both ends connected to a same-mode line closes it without a closing segment');
+    const normalized = normalizeTrackLines([host, spur]);
+    const savedSpur = normalized.find(line => line.id === 'spur');
+    assert.ok(savedSpur, 'the normaliser keeps the connection-closed line');
+    assert.equal(savedSpur.nodes.length, 2, 'the line keeps its 2 points');
+    assert.equal(savedSpur.segments.length, 1, 'the line keeps its 1 open segment, with no closing segment');
+    assert.ok(savedSpur.nodes[0].connection && savedSpur.nodes[1].connection, 'both end connections survive normalization');
+    const spurBroken = { ...spur, nodes: [spur.nodes[0], { ...spur.nodes[1] }] };
+    delete spurBroken.nodes[1].connection;
+    const problem = lineClosureProblems([host, spurBroken], ['spur']);
+    assert.equal(problem.length, 1, 'a free end still fails the closure check');
+    assert.deepEqual(problem[0].openEnds, ['end'], 'the free end is named');
+    return 'both ends connected to another line close it; start and end stay different points';
 });
 
 check('blueprint lines: saved open, skipped by the closure check, usable in a route path', () => {

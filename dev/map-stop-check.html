@@ -317,17 +317,16 @@ async function run() {
     const ringRows = cornerRows();
     clickFirstCornerMarker();
     await wait(60);
-    record('clicking point 1 closes the loop back to the first point', () => {
+    record('clicking point 1 closes the loop with a closing segment back to point 1', () => {
         assert(ringRows === 8, `expected 8 ring points, got ${ringRows}`);
-        assert(cornerRows() === 9, `expected 9 points after closing the loop, got ${cornerRows()}`);
-        const marks = [...document.querySelectorAll('.te-corner-icon')];
-        const a = marks[0] && marks[0].getBoundingClientRect();
-        const b = marks[marks.length - 1] && marks[marks.length - 1].getBoundingClientRect();
-        assert(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1,
-            'the last point must sit on point 1');
+        assert(cornerRows() === 8, `closing the loop must keep 8 points and add no duplicate point, got ${cornerRows()}`);
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `expected 8 segments for a closed 8-point loop, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the last segment must go from point 8 to point 1, got: ${lastSegText}`);
         const statusEl = document.getElementById('te_status');
-        assert(statusEl && /Blueprint OK/.test(statusEl.textContent), `closing click status: ${statusEl && statusEl.textContent}`);
-        return '9th point placed on point 1';
+        assert(statusEl && /Loop closed at point 1/.test(statusEl.textContent), `closing click status: ${statusEl && statusEl.textContent}`);
+        return '8 points, 8 segments, segment 8 → 1';
     });
     document.getElementById('te_cancel')?.click();
     await wait(40);
@@ -349,16 +348,112 @@ async function run() {
         && document.getElementById('map').classList.contains('te-close-ready-cursor');
     dispatchOnMapAt('click', p1x + 20, p1y);
     await wait(60);
-    record('hovering near point 1 highlights it and a nearby click closes the loop', () => {
+    record('hovering near point 1 highlights it and a nearby click closes the loop at point 1', () => {
         assert(nearHoverHighlighted, 'hovering near point 1 must highlight the marker and show the close cursor');
-        assert(cornerRows() === 9, `expected 9 points after near-click close, got ${cornerRows()}`);
-        const marks = [...document.querySelectorAll('.te-corner-icon')];
-        const a = marks[0] && marks[0].getBoundingClientRect();
-        const b = marks[marks.length - 1] && marks[marks.length - 1].getBoundingClientRect();
-        assert(a && b && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1,
-            'the near click must close the loop onto point 1');
-        return 'highlighted near point 1; near click added the closing point on point 1';
+        assert(cornerRows() === 8, `the near click must use point 1, not add a 9th point, got ${cornerRows()} points`);
+        assert(document.querySelectorAll('.te-corner-icon').length === 8, 'the closed loop must keep exactly 8 point markers');
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `expected 8 segments after near-click close, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the near click must close segment 8 → 1, got: ${lastSegText}`);
+        return 'highlighted near point 1; near click closed the loop with segment 8 → 1 and no duplicate point';
     });
+    const statusTextNow = () => (document.getElementById('te_status') || {}).textContent || '';
+    const removePointBtn = document.querySelector('[data-te-remove="2"]');
+    if (removePointBtn) removePointBtn.click();
+    await wait(30);
+    const removedStatus = statusTextNow();
+    const pointsAfterRemoveAttempt = cornerRows();
+    const segCountAfterRemoveAttempt = document.querySelectorAll('#te_segment_table tbody tr').length;
+    let kindRefusalStatus = '';
+    let turnRefusalStatus = '';
+    let radiusRefusalStatus = '';
+    const closingKind = document.querySelector('[data-te-seg-kind="7"]');
+    if (closingKind) {
+        closingKind.value = 'straight';
+        closingKind.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        kindRefusalStatus = statusTextNow();
+    }
+    const closingTurn = document.querySelector('[data-te-seg-turn="7"]');
+    if (closingTurn) {
+        closingTurn.value = closingTurn.value === 'left' ? 'right' : 'left';
+        closingTurn.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        turnRefusalStatus = statusTextNow();
+    }
+    const closingRadius = document.querySelector('[data-te-seg-radius="7"]');
+    if (closingRadius) {
+        closingRadius.value = String(Number(closingRadius.value) + 10);
+        closingRadius.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(25);
+        radiusRefusalStatus = statusTextNow();
+    }
+    record('closed loop point removal and closing-segment edits are refused clearly', () => {
+        assert(pointsAfterRemoveAttempt === 8, `a refused removal must keep 8 points, got ${pointsAfterRemoveAttempt}`);
+        assert(segCountAfterRemoveAttempt === 8, `a refused removal must keep 8 segments, got ${segCountAfterRemoveAttempt}`);
+        assert(/Point not removed:.*closed at point 1/.test(removedStatus), `removal message: ${removedStatus}`);
+        assert(closingKind && /Cannot change the closing segment back to point 1/.test(kindRefusalStatus), `kind message: ${kindRefusalStatus}`);
+        assert(closingTurn && /Cannot change the closing curve back to point 1/.test(turnRefusalStatus), `turn message: ${turnRefusalStatus}`);
+        assert(closingRadius && /Cannot change the radius of the closing curve back to point 1/.test(radiusRefusalStatus), `radius message: ${radiusRefusalStatus}`);
+        return 'removal, kind, turn and radius edits refused with clear messages';
+    });
+    const point3Lat = document.querySelector('[data-te-lat="2"]');
+    const point3Lon = document.querySelector('[data-te-lon="2"]');
+    const dragStart = { lat: Number(point3Lat.value), lon: Number(point3Lon.value) };
+    let closedMarkerLayer = null;
+    map.eachLayer(layer => {
+        if (closedMarkerLayer || !layer || typeof layer.getLatLng !== 'function' || !layer.options || !layer.options.draggable) return;
+        const p = layer.getLatLng();
+        if (Math.abs(p.lat - dragStart.lat) < 1e-4 && Math.abs(p.lng - dragStart.lon) < 1e-4) closedMarkerLayer = layer;
+    });
+    const dragStartPoint = map.latLngToContainerPoint([dragStart.lat, dragStart.lon]);
+    const dragTarget = map.containerPointToLatLng([dragStartPoint.x + 14, dragStartPoint.y - 8]);
+    if (closedMarkerLayer) {
+        closedMarkerLayer.setLatLng(dragTarget);
+        closedMarkerLayer.fire('dragstart', { target: closedMarkerLayer });
+        closedMarkerLayer.fire('drag', { target: closedMarkerLayer });
+        closedMarkerLayer.fire('dragend', { target: closedMarkerLayer });
+    }
+    await wait(80);
+    record('dragging a point on a closed loop keeps the loop closed at point 1', () => {
+        const dragStatus = statusTextNow();
+        assert(closedMarkerLayer, 'expected a draggable marker for point 3');
+        assert(/Point 3 moved/.test(dragStatus), `closed-loop drag status: ${dragStatus}`);
+        assert(cornerRows() === 8, `dragging must keep 8 points, got ${cornerRows()}`);
+        const segRows = [...document.querySelectorAll('#te_segment_table tbody tr')];
+        assert(segRows.length === 8, `dragging must keep 8 segments, got ${segRows.length}`);
+        const lastSegText = segRows[7] ? segRows[7].textContent : '';
+        assert(/8\s*→\s*1/.test(lastSegText), `the closing segment must still be 8 → 1, got: ${lastSegText}`);
+        const movedLat = Number(document.querySelector('[data-te-lat="2"]').value);
+        const movedLon = Number(document.querySelector('[data-te-lon="2"]').value);
+        assert(Number.isFinite(movedLat) && Number.isFinite(movedLon), 'point 3 must keep valid coordinates');
+        assert(Math.abs(movedLat - dragStart.lat) > 1e-6 || Math.abs(movedLon - dragStart.lon) > 1e-6,
+            `point 3 must move from the drag start, still at ${movedLat}, ${movedLon}`);
+        return `point 3 moved; 8 points, 8 segments, closing segment 8 → 1`;
+    });
+    const linesBeforeClosedSave = state.trackLines.length;
+    const closedName = document.getElementById('te_name');
+    if (closedName) {
+        closedName.value = 'Closed loop check';
+        closedName.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    document.getElementById('te_save')?.click();
+    await wait(80);
+    const savedClosed = state.trackLines[state.trackLines.length - 1];
+    record('a closed loop saves with its closing segment and no duplicate point', () => {
+        assert(state.trackLines.length === linesBeforeClosedSave + 1, 'the closed loop regular save must add one line');
+        assert(savedClosed && savedClosed.nodes.length === 8, `saved loop must have 8 points, got ${savedClosed && savedClosed.nodes.length}`);
+        assert(savedClosed && savedClosed.segments.length === 8, `saved loop must have 8 segments, got ${savedClosed && savedClosed.segments.length}`);
+        const firstId = savedClosed.nodes[0].id;
+        const lastNode = savedClosed.nodes[savedClosed.nodes.length - 1];
+        const closingSeg = savedClosed.segments[savedClosed.segments.length - 1];
+        assert(lastNode.id !== firstId, 'the saved loop must not repeat point 1 as a new point');
+        assert(closingSeg.from === lastNode.id && closingSeg.to === firstId,
+            'the saved last segment must connect the last point back to point 1');
+        return 'saved 8 points and 8 segments; closing segment 8 → 1';
+    });
+    if (state.trackLines.length > linesBeforeClosedSave) state.trackLines.pop();
     document.getElementById('te_cancel')?.click();
     await wait(40);
     openGeometryEditor({ mode: 'railroad' });

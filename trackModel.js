@@ -225,13 +225,16 @@ export function normalizeTrackLines(raw) {
         const byNode = new Map(nodes.map(n => [n.id, n]));
         const segments = [];
         const rawSegments = Array.isArray(source.segments) ? source.segments : [];
-        let broken = rawSegments.length !== nodes.length - 1;
+        // A closed loop has one segment per point: the last segment returns to point 1.
+        const loop = rawSegments.length === nodes.length;
+        let broken = !loop && rawSegments.length !== nodes.length - 1;
         for (let i = 0; !broken && i < rawSegments.length; i++) {
             const s = rawSegments[i];
             if (!s || typeof s !== 'object') { broken = true; break; }
             const from = typeof s.from === 'string' ? s.from.trim() : '';
             const to = typeof s.to === 'string' ? s.to.trim() : '';
-            if (from !== nodes[i].id || to !== nodes[i + 1].id || !byNode.has(from) || !byNode.has(to)) {
+            const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+            if (from !== nodes[i].id || to !== nodes[toIndex].id || !byNode.has(from) || !byNode.has(to)) {
                 broken = true; break;
             }
             if (s.kind !== 'straight' && s.kind !== 'curve') { broken = true; break; }
@@ -257,7 +260,7 @@ export function normalizeTrackLines(raw) {
                 segments.push(curve);
             }
         }
-        if (broken || segments.length !== nodes.length - 1) continue;
+        if (broken || segments.length !== (loop ? nodes.length : nodes.length - 1)) continue;
         let id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : newTrackLineId();
         while (usedIds.has(id)) id = newTrackLineId();
         usedIds.add(id);

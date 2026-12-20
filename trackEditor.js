@@ -27,6 +27,7 @@ import {
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
+    isLoopGeometry,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
     profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM,
     MAX_CURVE_RADIUS_M, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems,
@@ -57,6 +58,10 @@ function isPointToolActive() {
 
 // A click near point 1 counts as a click on point 1. The radius is screen-space so it stays the
 // same target size at every zoom level.
+function isEditorLoopClosed() {
+    return !!(editor && isLoopGeometry({ nodes: editor.nodes, segments: editor.segments }));
+}
+
 function isNearFirstPoint(latlng) {
     if (!editor || !Array.isArray(editor.nodes) || editor.nodes.length < 2) return false;
     if (!latlng || !map || typeof map.latLngToContainerPoint !== 'function') return false;
@@ -73,7 +78,7 @@ function isNearFirstPoint(latlng) {
 }
 
 function setPoint1Hover(active) {
-    point1HoverActive = !!(active && isPointToolActive() && editor.nodes.length >= 2);
+    point1HoverActive = !!(active && isPointToolActive() && editor.nodes.length >= 2 && !isEditorLoopClosed());
     const marker = nodeMarkers[0];
     const markerEl = marker && typeof marker.getElement === 'function' ? marker.getElement() : null;
     if (markerEl) markerEl.classList.toggle('te-close-ready', point1HoverActive);
@@ -597,12 +602,27 @@ function addPointOnLine(latlng) {
     return { ok: true };
 }
 
+function isClosingSegment(index) {
+    return isEditorLoopClosed() && index === editor.segments.length - 1;
+}
+
+function refuseClosingSegmentEdit(message) {
+    renderTables();
+    refreshPreview();
+    setStatusText(message, '#c92a2a');
+    return false;
+}
+
 // Change one segment between straight and curve. The start tangent stays fixed; the suffix is
 // rotated around the segment end to keep every later joint smooth. Refuse if no valid shape fits.
 function changeSegmentKind(index, kind) {
-    if (!editor || !editor.segments[index] || !editor.nodes[index] || !editor.nodes[index + 1]) return false;
+    if (!editor || !editor.segments[index] || !editor.nodes[index]) return false;
     const oldSeg = editor.segments[index];
     if (oldSeg.kind === kind) return true;
+    if (isClosingSegment(index)) {
+        return refuseClosingSegmentEdit('Cannot change the closing segment back to point 1. Drag a point or edit another segment instead.');
+    }
+    if (!editor.nodes[index + 1]) return false;
     const before = lineSnapshot();
     const geometry = geometryNow();
     if (!geometry.ok) {
@@ -677,11 +697,15 @@ function changeSegmentKind(index, kind) {
 // Flip a curve between left and right. The start tangent and total turn stay fixed; the end
 // point and the suffix rotate to the other side.
 function changeSegmentTurn(index, value) {
-    if (!editor || !editor.segments[index] || !editor.nodes[index] || !editor.nodes[index + 1]) return false;
+    if (!editor || !editor.segments[index] || !editor.nodes[index]) return false;
     const seg = editor.segments[index];
     if (!seg || seg.kind !== 'curve') return false;
     const turn = value === 'right' ? 'right' : 'left';
     if (seg.turn === turn) return true;
+    if (isClosingSegment(index)) {
+        return refuseClosingSegmentEdit('Cannot change the closing curve back to point 1. Drag a point or edit another segment instead.');
+    }
+    if (!editor.nodes[index + 1]) return false;
     const before = lineSnapshot();
     const geometry = geometryNow();
     if (!geometry.ok) {
@@ -728,9 +752,13 @@ function changeSegmentTurn(index, value) {
 }
 
 function changeSegmentRadius(index, value) {
-    if (!editor || !editor.segments[index] || !editor.nodes[index] || !editor.nodes[index + 1]) return false;
+    if (!editor || !editor.segments[index] || !editor.nodes[index]) return false;
     const seg = editor.segments[index];
     if (!seg || seg.kind !== 'curve') return false;
+    if (isClosingSegment(index)) {
+        return refuseClosingSegmentEdit('Cannot change the radius of the closing curve back to point 1. Drag a point or edit another segment instead.');
+    }
+    if (!editor.nodes[index + 1]) return false;
     const radiusM = Number(value);
     const rule = currentRule();
     const before = lineSnapshot();
@@ -805,6 +833,10 @@ function changeSegmentRadius(index, value) {
 function removeNodeAt(index) {
     if (!editor || !Number.isInteger(index) || index < 0 || index >= editor.nodes.length) return;
     if (editor.nodes.length <= 1) return;
+    if (isEditorLoopClosed()) {
+        setStatusText('Point not removed: the loop is closed at point 1. Drag a point to change the shape, or click the line to add a point.', '#c92a2a');
+        return;
+    }
     const before = lineSnapshot();
     const isLast = index === editor.nodes.length - 1;
     if (index === 0) {
@@ -1147,7 +1179,7 @@ function renderMapPreview(geometry, options = {}) {
         });
         // Point editing (select, drag, double-click remove) belongs to the "Add a point" tool.
         // In the stop tools the points stay visible as a reference but let map clicks through.
-        const canCloseLoop = pointTool && i === 0 && editor.nodes.length >= 2;
+        const canCloseLoop = pointTool && i === 0 && editor.nodes.length >= 2 && !isEditorLoopClosed();
         const marker = L.marker([lat, lon], {
             pane: VERTEX_PANE, icon, keyboard: false, interactive: pointTool, bubblingMouseEvents: false,
             draggable: pointTool, autoPan: true,
@@ -1275,8 +1307,9 @@ function renderNodeTable() {
         </div>`;
         return;
     }
+    const loopClosed = isEditorLoopClosed();
     const rows = editor.nodes.map((node, i) => {
-        const isEnd = i === 0 || i === editor.nodes.length - 1;
+        const isEnd = i === 0 || (!loopClosed && i === editor.nodes.length - 1);
         let note = '';
         if (node.connection) {
             const target = findTrackLine(node.connection.lineId);
@@ -1306,8 +1339,10 @@ function renderSegmentTable() {
         return;
     }
     const minRadius = editor.rules ? Math.max(1, Number(editor.rules.minRadiusM) || 1) : 1;
+    const loopClosed = isEditorLoopClosed();
     const rows = editor.segments.map((seg, i) => {
         const isCurve = seg.kind === 'curve';
+        const toLabel = loopClosed && i === editor.segments.length - 1 ? 1 : i + 2;
         const radius = isCurve
             ? `<input type="number" data-te-seg-radius="${i}" min="${minRadius}" step="1" value="${esc(Number(seg.radiusM).toFixed(1))}" title="Curve radius in metres">`
             : '<span class="hint small">—</span>';
@@ -1319,7 +1354,7 @@ function renderSegmentTable() {
             : '<span class="hint small">—</span>';
         return `<tr class="${editor.selectedSegment === i ? 'selected' : ''}">
             <td style="font-weight:bold;">${i + 1}</td>
-            <td>${i + 1} → ${i + 2}</td>
+            <td>${i + 1} → ${toLabel}</td>
             <td><select data-te-seg-kind="${i}">
                 <option value="straight"${!isCurve ? ' selected' : ''}>Straight</option>
                 <option value="curve"${isCurve ? ' selected' : ''}>Curve</option>
@@ -1589,14 +1624,18 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
 
-    // A marker or near click on point 1 closes the loop at point 1 without line snap. This gives
-    // the last node the same coordinates as the first node and wins over adding a point on a line.
+    // A marker or near click on point 1 closes the loop at point 1 without line snap. The
+    // closing segment runs from the last point back to point 1, so no duplicate point is added.
     const forcedClose = options.closeLoop === true && editor.nodes.length >= 2;
     let closesLoop = false;
     if (forcedClose || isNearFirstPoint(L.latLng(lat, lon))) {
         const first = editor.nodes[0];
         lat = Number(first.lat); lon = Number(first.lon);
         closesLoop = true;
+    }
+    if (isEditorLoopClosed()) {
+        setStatusText('The loop is already closed at point 1. Drag a point or click the line to add a point.', '#856404');
+        return { action: closesLoop ? 'close-loop' : 'corner', alreadyClosed: true };
     }
     const snapped = (forcedClose || closesLoop) ? null : findLineSnap(lat, lon);
     const connection = snapped ? snapped.connection : null;
@@ -1682,6 +1721,61 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
     const nextSegments = clone(editor.segments);
     const proposedConnection = connection || null;
     const straightLine = perp * perp < Math.max(0.25, along * along * Math.tan((0.75 * Math.PI) / 180) ** 2);
+    if (closesLoop) {
+        const firstNode = editor.nodes[0];
+        const segId = newTrackSegmentId();
+        const buildWithClosing = (seg) => buildTrackGeometry({
+            nodes: nextNodes, segments: nextSegments.concat([seg])
+        }, rule, editor.speedKmH);
+        let closingSeg = null;
+        let built = null;
+        if (editor.mode === 'ferry') {
+            closingSeg = { id: segId, kind: 'straight', from: lastNode.id, to: firstNode.id };
+            built = buildWithClosing(closingSeg);
+        } else {
+            // Prefer a straight closing segment when it joins smoothly; otherwise solve a curve
+            // from the last heading to point 1.
+            const straightSeg = { id: segId, kind: 'straight', from: lastNode.id, to: firstNode.id };
+            const straightBuilt = buildWithClosing(straightSeg);
+            if (straightLine && straightBuilt.ok) {
+                closingSeg = straightSeg;
+                built = straightBuilt;
+            } else {
+                const spiralM = defaultSpiralM(rule, editor.speedKmH);
+                const solved = solveCurveRadiusForTangentPoint(A, endHeading, targetM, spiralM);
+                if (!solved.ok) {
+                    if (straightLine && straightBuilt.errors) {
+                        return rejectPlacement(straightBuilt.errors.map(e => e.message).join(' '), 'build');
+                    }
+                    return rejectPlacement(`${solved.reason}. ${closeHint}`, 'curve-solve');
+                }
+                if (rule && Number(rule.minRadiusM) > 0 && solved.radiusM < Number(rule.minRadiusM) - 1e-9) {
+                    return rejectPlacement(`this turn needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m. ${closeHint}`, 'min-radius');
+                }
+                const curveSeg = {
+                    id: segId, kind: 'curve', from: lastNode.id, to: firstNode.id,
+                    radiusM: solved.radiusM, turn: solved.turn, spiralM
+                };
+                const curveBuilt = buildWithClosing(curveSeg);
+                if (!curveBuilt.ok) {
+                    return rejectPlacement(curveBuilt.errors.map(e => e.message).join(' '), 'build');
+                }
+                closingSeg = curveSeg;
+                built = curveBuilt;
+            }
+        }
+        if (!closingSeg || !built || !built.ok) {
+            return rejectPlacement(built ? built.errors.map(e => e.message).join(' ') : 'the closing segment cannot be built.', 'build');
+        }
+        pushUndo(lineSnapshot());
+        editor.segments = nextSegments.concat([closingSeg]);
+        editor.selectedNode = 0;
+        editor.selectedSegment = editor.segments.length - 1;
+        renderTables();
+        refreshPreview();
+        setStatusText(`Loop closed at point 1. ${nextNodes.length} points, ${editor.segments.length} segments.`, '#2b8a3e');
+        return { action: 'close-loop', closed: true };
+    }
     let newNodeLat = lat, newNodeLon = lon;
     if (editor.mode === 'ferry') {
         // Ferry is schematic: sharp corners are allowed, so a click simply adds a straight.
@@ -1854,8 +1948,9 @@ function saveTrackEditor(options = {}) {
         }
         cleanRule = checked.rule;
     }
-    if (editor.nodes.length < 2 || editor.segments.length !== editor.nodes.length - 1) {
-        setStatusText('A line needs at least two points and one segment between each pair.', '#c92a2a');
+    const editorLoop = isLoopGeometry({ nodes: editor.nodes, segments: editor.segments });
+    if (editor.nodes.length < 2 || (editor.segments.length !== editor.nodes.length - 1 && !editorLoop)) {
+        setStatusText('A line needs at least two points and one segment between each neighbouring pair.', '#c92a2a');
         return { ok: false, reason: 'A line needs at least two points.' };
     }
     // A connected node takes its point from the other line's current geometry and stores the

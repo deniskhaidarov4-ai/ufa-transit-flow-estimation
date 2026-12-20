@@ -19,6 +19,18 @@ const JOIN_DEDUPE_M = 0.05;
 // becomes one instead.
 export const MAX_CURVE_RADIUS_M = 100000;
 
+// A closed loop has one segment per point: the last segment goes from the last point
+// back to point 1. The points stay unique, so no duplicate point sits on point 1.
+export function isLoopGeometry(line) {
+    const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
+    const segments = Array.isArray(line && line.segments) ? line.segments : [];
+    if (nodes.length < 2 || segments.length !== nodes.length) return false;
+    const first = nodes[0];
+    const lastNode = nodes[nodes.length - 1];
+    const closing = segments[segments.length - 1];
+    return !!(first && lastNode && closing && closing.from === lastNode.id && closing.to === first.id);
+}
+
 // Use the first node as the projection origin. Adding a node at the end must not change the
 // scale for earlier segments: the old average latitude did that and made the whole line rebuild.
 function makeProjection(points) {
@@ -474,13 +486,16 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
             errors.push({ code: 'bad-node', nodeIndex: i, message: `Point ${i + 1} has no valid position.` });
         }
     }
-    if (segments.length !== nodes.length - 1) {
-        errors.push({ code: 'broken-chain', message: 'Every pair of neighbouring points needs one segment.' });
+    const loop = isLoopGeometry(line);
+    if (segments.length !== nodes.length - 1 && !loop) {
+        errors.push({ code: 'broken-chain', message: 'Every pair of neighbouring points needs one segment, and a closed loop needs a closing segment back to point 1.' });
     }
     for (let i = 0; i < segments.length; i++) {
         const s = segments[i];
-        if (!s || s.from !== nodes[i].id || s.to !== nodes[i + 1].id) {
-            errors.push({ code: 'broken-chain', message: `Segment ${i + 1} does not connect points ${i + 1} and ${i + 2}.` });
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+        const next = nodes[toIndex];
+        if (!s || !next || s.from !== nodes[i].id || s.to !== next.id) {
+            errors.push({ code: 'broken-chain', message: `Segment ${i + 1} does not connect points ${i + 1} and ${toIndex + 1}.` });
         }
     }
     if (errors.length) {
@@ -493,7 +508,8 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
     const built = [];
     const allPoints = [P[0]];
     for (let i = 0; i < segments.length; i++) {
-        const part = buildSegmentGeometry(P[i], P[i + 1], segments[i], rule);
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
+        const part = buildSegmentGeometry(P[i], P[toIndex], segments[i], rule);
         if (!part.ok) {
             const e = part.error || { code: 'bad-segment', message: `Segment ${i + 1} cannot be built.` };
             errors.push({ ...e, segmentIndex: i });
@@ -533,12 +549,13 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
         const part = built[i];
         const seg = segments[i];
         lengthM += part.lengthM;
+        const toIndex = loop && i === nodes.length - 1 ? 0 : i + 1;
         const entry = {
             index: i,
             id: seg.id,
             kind: part.kind,
             from: nodes[i].id,
-            to: nodes[i + 1].id,
+            to: nodes[toIndex].id,
             startChainageM: chainageM,
             endChainageM: chainageM + part.lengthM,
             lengthM: part.lengthM,
@@ -637,6 +654,29 @@ export function moveNodeInLine(line, nodeIndex, lat, lon, curveRule, routeSpeedK
         const moved = add(newEndM, { x: rel.x * cos - rel.y * sin, y: rel.x * sin + rel.y * cos });
         const [la, lo] = proj.toLatLon(moved);
         next.nodes[j] = { ...next.nodes[j], lat: la, lon: lo };
+    }
+    // A closed loop keeps its last segment back to point 1. The last point turned with the
+    // suffix, so solve the closing segment again from its new start heading.
+    if (isLoopGeometry(next)) {
+        const closeIdx = next.segments.length - 1;
+        const closeSeg = next.segments[closeIdx];
+        const closeInfo = before.segments[closeIdx];
+        const closeStart = next.nodes[next.nodes.length - 1];
+        const closeEnd = next.nodes[0];
+        const closeStartM = proj.toM(closeStart.lat, closeStart.lon);
+        const closeEndM = proj.toM(closeEnd.lat, closeEnd.lon);
+        const closeHeading = normAngle(closeInfo.startHeadingRad + deltaAngle);
+        if (closeSeg.kind === 'curve') {
+            delete closeSeg.profile;
+            delete closeSeg.startHeadingRad;
+            const solved = solveCurveRadiusForTangentPoint(closeStartM, closeHeading, closeEndM, Number(closeSeg.spiralM) || 0);
+            if (!solved.ok) return { ok: false, reason: solved.reason || 'no curve fits the closing segment' };
+            if (curveRule && Number(curveRule.minRadiusM) > 0 && solved.radiusM < Number(curveRule.minRadiusM) - 1e-9) {
+                return { ok: false, reason: `the closing curve needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(curveRule.minRadiusM)} m` };
+            }
+            closeSeg.radiusM = solved.radiusM;
+            closeSeg.turn = solved.turn;
+        }
     }
     const geometry = buildTrackGeometry(next, curveRule, routeSpeedKmH);
     return {
@@ -1231,7 +1271,8 @@ export function validateDependentLines(hostLine, lines, curveRule, routeSpeedKmH
 }
 
 // A line is closed when its two ends are not free. An end is closed when the line itself loops
-// back to its first point, or when the end node has a connection to another line of the same mode.
+// back to its first point (a closing segment to point 1, or an older saved loop whose last point
+// sits on point 1), or when the end node has a connection to another line of the same mode.
 // A connected network is closed when every line in its connected component passes this test.
 export const CLOSED_LOOP_TOLERANCE_M = 0.5;
 
@@ -1243,6 +1284,7 @@ function latLonDistanceM(a, b) {
 }
 
 export function lineIsClosedLoop(line) {
+    if (isLoopGeometry(line)) return true;
     const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
     if (nodes.length < 2) return false;
     const a = nodes[0], b = nodes[nodes.length - 1];
