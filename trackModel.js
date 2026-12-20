@@ -5,7 +5,12 @@
 // A segment is an explicit straight or curve between two neighbouring nodes:
 //   straight: { id, kind: 'straight', from, to }
 //   curve:    { id, kind: 'curve', from, to, radiusM, turn: 'left'|'right', spiralM }
-// Routes pick a line of their own mode (route.lineId), and several routes may share one line.
+// A route stores an ordered line sequence in `route.lines`. Each entry is
+// { lineId, enterNodeId?, exitNodeId? }. A switch between neighbouring entries names the exit
+// node of the previous line and the entry node of the next line; those nodes must share an
+// explicit connection. A stop on a route stores its position on one line in
+// `route.stopPositions[stopId] = { lineId, chainageM }`. Old single-line route fields
+// (route.lineId / route.stopChainage) are migrated to this shape at schema 37.
 // The curve rules per custom mode say the hard minimum radius, the transition (spiral) time and
 // the speed allowed by radius. Trolleybus and bus are not track modes: they share road geometry.
 //
@@ -147,6 +152,41 @@ export function newTrackNodeId() {
 
 export function newTrackSegmentId() {
     return `seg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// Ordered line sequence of a route. Invalid entries are dropped; absent stays absent.
+export function normalizeRouteLineSequence(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const lineId = typeof item.lineId === 'string' ? item.lineId.trim() : '';
+        if (!lineId) continue;
+        const entry = { lineId };
+        const enterNodeId = typeof item.enterNodeId === 'string' && item.enterNodeId.trim() ? item.enterNodeId.trim() : null;
+        const exitNodeId = typeof item.exitNodeId === 'string' && item.exitNodeId.trim() ? item.exitNodeId.trim() : null;
+        if (enterNodeId) entry.enterNodeId = enterNodeId;
+        if (exitNodeId) entry.exitNodeId = exitNodeId;
+        out.push(entry);
+    }
+    return out;
+}
+
+// Stop positions on a route: stopId -> { lineId, chainageM }. A chainage is metres from the
+// first node of that line. Invalid rows are dropped.
+export function normalizeRouteStopPositions(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const stopId of Object.keys(raw)) {
+        if (!stopId) continue;
+        const row = raw[stopId];
+        if (!row || typeof row !== 'object') continue;
+        const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+        const chainageM = Number(row.chainageM);
+        if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+        out[stopId] = { lineId, chainageM };
+    }
+    return out;
 }
 
 export function normalizeTrackLines(raw) {

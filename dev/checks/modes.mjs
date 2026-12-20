@@ -126,10 +126,10 @@ check('a route mode locks once the route has stops or a line', () => {
 });
 
 check('schema v31: every route and vehicle gets mode bus, and nothing else moves', () => {
-    assert.equal(SCHEMA_VERSION, 36, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 37, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     assert.equal(versions[0], 4);
-    assert.equal(versions[versions.length - 1], 35, 'the last migration key must be 35');
+    assert.equal(versions[versions.length - 1], 36, 'the last migration key must be 36');
     for (let i = 1; i < versions.length; i++) {
         assert.equal(versions[i], versions[i - 1] + 1, `gap in the migration history at ${versions[i]}`);
     }

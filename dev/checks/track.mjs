@@ -9,13 +9,15 @@ import { dutyRulesForMode } from '../../modeDutyRules.js';
 import { dutyReport } from '../../duties.js';
 import {
     defaultCurveRules, normalizeCurveRules, validateCurveRule, normalizeTrackLines,
+    normalizeRouteLineSequence, normalizeRouteStopPositions,
     TRACK_MODES, RULE_MODES
 } from '../../trackModel.js';
 import {
     buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, pointAtChainage,
     validateDependentLines, moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint,
     defaultSpiralM, convertCornerLineToSegments, curveProfileRadiusM, MAX_CURVE_RADIUS_M,
-    lineClosureProblems, lineIsClosedLoop
+    lineClosureProblems, lineIsClosedLoop, customRoutePathResolver,
+    routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems, syncStopWithLine
 } from '../../trackCurves.js';
 import { segmentMinutes, setSegmentTime, normalizeSegmentTimes, segmentKey } from '../../segmentTimes.js';
 import { getValidSegments } from '../../allocation.js';
@@ -693,9 +695,9 @@ check('adding a segment at the end keeps every earlier segment geometry unchange
 });
 
 check('schema v36: old corner lines migrate to explicit nodes and segments, absent stays absent', () => {
-    assert.equal(SCHEMA_VERSION, 36, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 37, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
-    assert.equal(versions[versions.length - 1], 35, 'the last migration key must be 35');
+    assert.equal(versions[versions.length - 1], 36, 'the last migration key must be 36');
     const before = {
         schemaVersion: 35,
         modelConstants: { speedKmH: 20 },
@@ -843,6 +845,283 @@ check('step 8: trolleybus duty rules stay separate from bus duty rules', () => {
     const tbRoute = { mode: 'trolleybus', fareCollection: 'flat', stopRefs: [] };
     assert.notEqual(busRoute.fareCollection, tbRoute.fareCollection);
     return 'bus 480 vs trolleybus 600; bus edits do not leak; v35 stores by-mode blocks';
+});
+
+check('schema v37: single-line route data becomes a line sequence and stop positions', () => {
+    assert.equal(SCHEMA_VERSION, 37, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    const before = {
+        schemaVersion: 36,
+        modelConstants: { speedKmH: 20 },
+        vehicleLibrary: [],
+        stopDatabase: {},
+        operators: { op: { routes: {
+            tram1: {
+                mode: 'tram', lineId: 'L1', stopRefs: [{ id: 's1' }, { id: 's2' }],
+                stopChainage: { s1: 100.5, s2: 900 }
+            },
+            plain: { mode: 'bus', stopRefs: [{ id: 's1' }] },
+            junk: { mode: 'tram', lineId: '  ', stopChainage: { s1: 10 } }
+        } } }
+    };
+    const after = migrateWorkspacePayload(cloneJson(before));
+    assert.equal(after.schemaVersion, SCHEMA_VERSION);
+    const tram1 = after.operators.op.routes.tram1;
+    assert.deepEqual(tram1.lines, [{ lineId: 'L1' }], 'the old line becomes a one-line sequence');
+    assert.deepEqual(tram1.stopPositions, {
+        s1: { lineId: 'L1', chainageM: 100.5 },
+        s2: { lineId: 'L1', chainageM: 900 }
+    }, 'stop chainages become stop positions on that line');
+    assert.ok(!('lineId' in tram1), 'the old line field is removed');
+    assert.ok(!('stopChainage' in tram1), 'the old stop chainage map is removed');
+    const plain = after.operators.op.routes.plain;
+    assert.ok(!('lines' in plain) && !('stopPositions' in plain), 'a route with no line gains no line keys');
+    const junk = after.operators.op.routes.junk;
+    assert.ok(!('lines' in junk) && !('stopPositions' in junk) && !('lineId' in junk) && !('stopChainage' in junk),
+        'a blank line reference leaves no empty sequence or position map');
+    const twice = migrateWorkspacePayload(cloneJson(after));
+    assert.equal(JSON.stringify(twice), JSON.stringify(after), 'a second pass changes nothing');
+    const seq = normalizeRouteLineSequence([
+        null, { lineId: '' }, { lineId: '  A  ', enterNodeId: ' n1 ', exitNodeId: 'n2' }
+    ]);
+    assert.deepEqual(seq, [{ lineId: 'A', enterNodeId: 'n1', exitNodeId: 'n2' }]);
+    const positions = normalizeRouteStopPositions({
+        s1: { lineId: 'A', chainageM: 4 }, s2: { lineId: '', chainageM: 4 },
+        s3: { lineId: 'A', chainageM: -1 }, s4: { lineId: 'A', chainageM: 'x' }
+    });
+    assert.deepEqual(positions, { s1: { lineId: 'A', chainageM: 4 } });
+    return 'lineId -> lines, stopChainage -> stopPositions; absent stays absent; idempotent';
+});
+
+check('multi-line route: a sequence joins lines at a connected switch and removes the shared point', () => {
+    const rules = defaultCurveRules();
+    const lineA = {
+        id: 'A', name: 'Line A', mode: 'tram',
+        nodes: [node(0, 0, 'a1'), node(1000, 0, 'a2')],
+        segments: [straight('a1', 'a2', 'as')]
+    };
+    const connection = { lineId: 'A', at: 'end', chainageM: 1000 };
+    const lineB = {
+        id: 'B', name: 'Line B', mode: 'tram',
+        nodes: [{ ...node(1000, 0, 'b1'), connection }, node(1000, 1000, 'b2')],
+        segments: [straight('b1', 'b2', 'bs')]
+    };
+    const p1 = node(200, 0), p2 = node(1000, 300), p3 = node(1000, 800), cornerPoint = node(1000, 0);
+    const stopDb = {
+        s1: { id: 's1', ...p1 }, s2: { id: 's2', ...p2 }, s3: { id: 's3', ...p3 }
+    };
+    const route = {
+        mode: 'tram',
+        lines: [
+            { lineId: 'A', exitNodeId: 'a2' },
+            { lineId: 'B', enterNodeId: 'b1' }
+        ],
+        stopPositions: {
+            s1: { lineId: 'A', chainageM: 200 },
+            s2: { lineId: 'B', chainageM: 300 },
+            s3: { lineId: 'B', chainageM: 800 }
+        }
+    };
+    const pathLengthM = (points) => {
+        let total = 0;
+        for (let i = 1; i < points.length; i++) {
+            total += Math.hypot(
+                (points[i][0] - points[i - 1][0]) * M_PER_LAT,
+                (points[i][1] - points[i - 1][1]) * M_PER_LON
+            );
+        }
+        return total;
+    };
+    const cornerCount = (points) => points.filter(([lat, lon]) =>
+        Math.hypot((lat - cornerPoint.lat) * M_PER_LAT, (lon - cornerPoint.lon) * M_PER_LON) < 1).length;
+    const resolver = customRoutePathResolver(route, stopDb, [lineA, lineB], { tram: rules }, 50);
+    assert.ok(resolver, 'the two-line sequence resolves');
+    assert.deepEqual(resolver.warnings, [], `no warnings: ${JSON.stringify(resolver.warnings)}`);
+    const p12 = resolver.pathBetween('s1', 's2');
+    assert.ok(Array.isArray(p12) && p12.length > 2, 'the path crosses the switch');
+    assert.ok(Math.abs(p12[0][0] - p1.lat) < 1e-6 && Math.abs(p12[0][1] - p1.lon) < 1e-6, 'path starts at s1');
+    assert.ok(Math.abs(p12[p12.length - 1][0] - p2.lat) < 1e-6
+        && Math.abs(p12[p12.length - 1][1] - p2.lon) < 1e-6, 'path ends at s2');
+    assert.ok(Math.abs(pathLengthM(p12) - 1100) < 2, `joined length ${pathLengthM(p12)} m`);
+    assert.equal(cornerCount(p12), 1, 'the shared switch point appears once');
+    const p21 = resolver.pathBetween('s2', 's1');
+    assert.ok(Array.isArray(p21) && p21.length > 2, 'the reverse path crosses the switch back');
+    assert.ok(Math.abs(p21[0][0] - p2.lat) < 1e-6 && Math.abs(p21[0][1] - p2.lon) < 1e-6, 'reverse starts at s2');
+    assert.ok(Math.abs(pathLengthM(p21) - 1100) < 2, `reverse joined length ${pathLengthM(p21)} m`);
+    assert.equal(cornerCount(p21), 1, 'the shared point appears once in reverse');
+    const p23 = resolver.pathBetween('s2', 's3');
+    assert.ok(Math.abs(pathLengthM(p23) - 500) < 2, `same-line length ${pathLengthM(p23)} m`);
+
+    const unlinked = cloneJson([lineA, lineB]);
+    delete unlinked[1].nodes[0].connection;
+    const bad = customRoutePathResolver(route, stopDb, unlinked, { tram: rules }, 50);
+    assert.ok(bad.warnings.some(w => w.code === 'switch-not-connected'), 'an unlinked switch is named');
+    assert.equal(bad.pathBetween('s1', 's2'), null, 'a path across an unlinked switch falls back');
+    assert.ok(bad.pathBetween('s2', 's3'), 'stops on one line still follow that line');
+
+    const noSwitch = customRoutePathResolver({ ...route, lines: [{ lineId: 'A' }, { lineId: 'B' }] },
+        stopDb, [lineA, lineB], { tram: rules }, 50);
+    assert.ok(noSwitch.warnings.some(w => w.code === 'switch-node-missing'), 'a switch without node IDs is named');
+    assert.equal(noSwitch.pathBetween('s1', 's2'), null, 'a path across an unnamed switch falls back');
+
+    const gapped = cloneJson([lineA, lineB]);
+    gapped[1].nodes[0] = { ...node(1002, 0, 'b1'), connection };
+    const gap = customRoutePathResolver(route, stopDb, gapped, { tram: rules }, 50);
+    assert.ok(gap.warnings.some(w => w.code === 'switch-gap'), 'a switch with separated points is named');
+    assert.equal(gap.pathBetween('s1', 's2'), null, 'a path across a gapped switch falls back');
+
+    const missing = customRoutePathResolver(route, stopDb, [lineA], { tram: rules }, 50);
+    assert.ok(missing.warnings.some(w => w.code === 'line-missing'), 'a missing sequence line is named');
+    assert.equal(missing.pathBetween('s1', 's2'), null, 'a path through a missing line falls back');
+    const wrongLine = customRoutePathResolver({
+        ...route, stopPositions: { s1: { lineId: 'C', chainageM: 100 }, s2: route.stopPositions.s2 }
+    }, stopDb, [lineA, lineB], { tram: rules }, 50);
+    assert.equal(wrongLine.pathBetween('s1', 's2'), null, 'a stop on a line outside the sequence falls back');
+    return 'joined 1100 m both ways; one switch point; missing connection/node/line falls back';
+});
+
+check('multi-line route cap and migration keep the single-line path identical', () => {
+    const rules = defaultCurveRules().tram;
+    const lineA = {
+        id: 'A', name: 'Line A', mode: 'tram',
+        nodes: [node(0, 0, 'a1'), node(900, 0, 'a2'), node(1000, 100, 'a3')],
+        segments: [straight('a1', 'a2', 'as'), curve('a2', 'a3', 100, 'left', 0, 'ac')]
+    };
+    const lineB = {
+        id: 'B', name: 'Line B', mode: 'tram',
+        nodes: [{ ...node(1000, 100, 'b1'), connection: { lineId: 'A', at: 'end', chainageM: 0 } },
+            node(1030, 130, 'b2')],
+        segments: [curve('b1', 'b2', 30, 'left', 0, 'bc')]
+    };
+    const gA = buildTrackGeometry(lineA, rules, 50);
+    const gB = buildTrackGeometry(lineB, rules, 50);
+    assert.equal(gA.ok, true, JSON.stringify(gA.errors));
+    assert.equal(gB.ok, true, JSON.stringify(gB.errors));
+    assert.equal(gA.curveCapKmH, 50);
+    assert.equal(gB.curveCapKmH, 35);
+    const route = { mode: 'tram', speedKmH: 60, lines: [{ lineId: 'A' }, { lineId: 'B' }] };
+    assert.equal(routeCurveCapKmH(route, { tram: rules }, [lineA, lineB], 50), 35,
+        'the lowest curve cap of the sequence limits the route');
+    assert.equal(routeCurveCapKmH({ ...route, lines: [{ lineId: 'B' }, { lineId: 'A' }] }, { tram: rules }, [lineA, lineB], 50), 35,
+        'sequence order does not change the cap');
+    assert.equal(routeCurveCapKmH({ lineId: 'A', mode: 'tram', speedKmH: 60 }, { tram: rules }, [lineA, lineB], 50), 50,
+        'a legacy single-line route keeps its own cap');
+
+    const single = {
+        id: 'S', name: 'Single', mode: 'tram',
+        nodes: [node(0, 0, 'n1'), node(900, 0, 'n2'), node(1000, 100, 'n3')],
+        segments: [straight('n1', 'n2', 's1'), curve('n2', 'n3', 100, 'left', 0, 's2')]
+    };
+    const stopDb = {
+        q1: { id: 'q1', ...node(100, 0) }, q2: { id: 'q2', ...node(950, 50) }
+    };
+    const legacy = {
+        mode: 'tram', lineId: 'S', speedKmH: 50,
+        stopRefs: [{ id: 'q1' }, { id: 'q2' }], stopChainage: { q1: 100, q2: 950 }
+    };
+    const payload = {
+        schemaVersion: 36, modelConstants: { speedKmH: 20 }, vehicleLibrary: [], stopDatabase: stopDb,
+        trackLines: [single], operators: { op: { routes: { r: legacy } } }
+    };
+    const migrated = migrateWorkspacePayload(cloneJson(payload));
+    const migratedRoute = migrated.operators.op.routes.r;
+    assert.deepEqual(migratedRoute.lines, [{ lineId: 'S' }]);
+    assert.deepEqual(migratedRoute.stopPositions, {
+        q1: { lineId: 'S', chainageM: 100 }, q2: { lineId: 'S', chainageM: 950 }
+    });
+    const oldResolver = customRoutePathResolver(legacy, stopDb, [single], { tram: rules }, 50);
+    const newResolver = customRoutePathResolver(migratedRoute, stopDb, [single], { tram: rules }, 50);
+    const oldPath = oldResolver.pathBetween('q1', 'q2');
+    const newPath = newResolver.pathBetween('q1', 'q2');
+    assert.ok(Array.isArray(oldPath) && Array.isArray(newPath));
+    assert.equal(newPath.length, oldPath.length, 'the migrated route uses the same path points');
+    for (let i = 0; i < oldPath.length; i++) {
+        assert.ok(Math.abs(oldPath[i][0] - newPath[i][0]) < 1e-12 && Math.abs(oldPath[i][1] - newPath[i][1]) < 1e-12,
+            `path point ${i} stays the same`);
+    }
+    assert.equal(routeCurveCapKmH(legacy, { tram: rules }, [single], 50),
+        routeCurveCapKmH(migratedRoute, { tram: rules }, [single], 50), 'the cap stays the same');
+    return 'cap min(50,35)=35; old single-line path and cap unchanged after migration';
+});
+
+check('route line sync writes stop positions and promotes old single-line fields', () => {
+    const rules = defaultCurveRules().tram;
+    const lineA = {
+        id: 'A', name: 'Line A', mode: 'tram',
+        nodes: [node(0, 0, 'a1'), node(1000, 0, 'a2')],
+        segments: [straight('a1', 'a2', 'as')]
+    };
+    const lineB = {
+        id: 'B', name: 'Line B', mode: 'tram',
+        nodes: [{ ...node(1000, 0, 'b1'), connection: { lineId: 'A', at: 'end', chainageM: 1000 } },
+            node(1000, 1000, 'b2')],
+        segments: [straight('b1', 'b2', 'bs')]
+    };
+    const route = { mode: 'tram', lines: [{ lineId: 'A' }, { lineId: 'B' }], stopPositions: {} };
+    const stop = { ...node(1005, 400), id: 's1' };
+    const result = syncStopWithLine(route, stop, { tram: rules }, [lineA, lineB], 50);
+    assert.equal(result.snapped, true);
+    assert.equal(result.lineId, 'B', 'the nearest route line takes the stop');
+    assert.ok(Math.abs(route.stopPositions.s1.chainageM - 400) < 1, `chainage ${route.stopPositions.s1.chainageM}`);
+    assert.equal(route.stopPositions.s1.lineId, 'B');
+    assert.ok(Math.abs(stop.lat - node(1000, 400).lat) < 1e-6, 'the stop moves to the line');
+    assert.deepEqual(route.lines, [{ lineId: 'A' }, { lineId: 'B' }], 'the sequence stays in order');
+
+    const legacy = { mode: 'tram', lineId: 'A', stopChainage: { old: 123 } };
+    const oldStop = { ...node(50, 2), id: 'old' };
+    const promoted = syncStopWithLine(legacy, oldStop, { tram: rules }, [lineA], 50);
+    assert.equal(promoted.snapped, true);
+    assert.deepEqual(legacy.lines, [{ lineId: 'A' }], 'the old line becomes a one-line sequence');
+    assert.equal(legacy.stopPositions.old.lineId, 'A');
+    assert.ok(Math.abs(legacy.stopPositions.old.chainageM - 50) < 1);
+    assert.ok(!('lineId' in legacy) && !('stopChainage' in legacy), 'the old keys are removed');
+
+    const awayRoute = { mode: 'tram', lines: [{ lineId: 'A' }], stopPositions: {} };
+    const awayStop = { ...node(500, 100), id: 'far' };
+    const far = syncStopWithLine(awayRoute, awayStop, { tram: rules }, [lineA], 50);
+    assert.equal(far.offLine, true, 'a stop more than 40 m away stays off the line');
+    assert.deepEqual(awayRoute.stopPositions, {}, 'no position is stored for an off-line stop');
+
+    assert.deepEqual(routeStopPositionsOf({ lineId: 'A', stopChainage: { q1: 25 } }),
+        { q1: { lineId: 'A', chainageM: 25 } }, 'legacy chainages map to the one line');
+    assert.deepEqual(routeStopPositionsOf({ lines: [{ lineId: 'A' }], stopPositions: { q1: { lineId: 'A', chainageM: 12 } } }),
+        { q1: { lineId: 'A', chainageM: 12 } }, 'saved stop positions win');
+    assert.deepEqual(routeStopPositionsOf({ mode: 'bus' }), {}, 'a plain route has no positions');
+    return 'nearest line position; legacy keys promoted; far stop off-line; position reader';
+});
+
+check('route switch problems name the broken switch for the UI and save validation', () => {
+    const lineA = {
+        id: 'A', name: 'Line A', mode: 'tram',
+        nodes: [node(0, 0, 'a1'), node(1000, 0, 'a2')],
+        segments: [straight('a1', 'a2', 'as')]
+    };
+    const lineB = {
+        id: 'B', name: 'Line B', mode: 'tram',
+        nodes: [{ ...node(1000, 0, 'b1'), connection: { lineId: 'A', at: 'end', chainageM: 1000 } },
+            node(1000, 1000, 'b2')],
+        segments: [straight('b1', 'b2', 'bs')]
+    };
+    const route = {
+        mode: 'tram',
+        lines: [{ lineId: 'A', exitNodeId: 'a2' }, { lineId: 'B', enterNodeId: 'b1' }]
+    };
+    assert.deepEqual(routeSwitchProblems(route, [lineA, lineB]), [], 'a connected switch has no problem');
+    assert.deepEqual(routeSwitchProblems({ ...route, lines: [{ lineId: 'A' }] }, [lineA, lineB]), [], 'one line has no switch');
+    assert.equal(routeSwitchProblems({ mode: 'tram', lines: [{ lineId: 'A' }, { lineId: 'B' }] }, [lineA, lineB])[0].code,
+        'switch-node-missing', 'a switch without node names is named');
+    const unlinked = cloneJson([lineA, lineB]);
+    delete unlinked[1].nodes[0].connection;
+    assert.equal(routeSwitchProblems(route, unlinked)[0].code, 'switch-not-connected', 'an unlinked switch is named');
+    const gapped = cloneJson([lineA, lineB]);
+    gapped[1].nodes[0] = { ...node(1002, 0, 'b1'), connection: { lineId: 'A', at: 'end', chainageM: 1000 } };
+    assert.equal(routeSwitchProblems(route, gapped)[0].code, 'switch-gap', 'a separated switch is named');
+    const missing = routeSwitchProblems(route, [lineA]);
+    assert.equal(missing[0].code, 'switch-line-unusable', 'a missing line is named');
+    assert.equal(missing[0].boundary, 0);
+    assert.equal(missing[0].fromLineId, 'A');
+    assert.equal(missing[0].toLineId, 'B');
+    assert.equal(routeLineSequenceOf({ lineId: 'A' })[0].lineId, 'A', 'the sequence reader keeps legacy routes');
+    return 'valid switch silent; missing node/connection/gap/line named with boundary';
 });
 
 function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }

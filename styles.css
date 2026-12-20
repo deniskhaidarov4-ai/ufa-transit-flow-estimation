@@ -319,6 +319,14 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
 .modal-content h3 { margin: 0; font-size: 18px; }
 .modal-content select, .modal-content input { width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ced4da; box-sizing: border-box; }
+.rs-seq-row { display: flex; flex-direction: column; gap: 4px; padding: 6px; margin-bottom: 6px; border: 1px solid #dee2e6; border-radius: 6px; background: #f8f9fa; }
+.rs-seq-head { display: flex; align-items: center; gap: 4px; }
+.rs-seq-index { font-size: 12px; font-weight: bold; margin-right: auto; }
+.rs-seq-row select { padding: 4px 6px; font-size: 12px; }
+.rs-seq-btn { padding: 1px 6px; font-size: 12px; }
+.rs-seq-nodes { display: flex; gap: 4px; }
+.rs-seq-node { flex: 1; min-width: 0; font-size: 11px; color: #495057; }
+.rs-seq-node select { width: 100%; margin-top: 2px; }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 10px; }
 .modal-actions button { width: auto; padding: 8px 16px; }
 .modal-actions .cancel-btn { background: #6c757d; }

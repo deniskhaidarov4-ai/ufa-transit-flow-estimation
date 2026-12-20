@@ -13,6 +13,8 @@ const METERS_PER_DEG_LAT = 111320;
 const EPS = 1e-6;
 const CHORD_M = 1.5;
 const JOINT_TOL_RAD = 0.002;
+// Joined slices from two neighbouring lines remove a repeated switch point within this distance.
+const JOIN_DEDUPE_M = 0.05;
 // A curve tighter than this is still a curve. Above it, a piece that stays smooth as a straight
 // becomes one instead.
 export const MAX_CURVE_RADIUS_M = 100000;
@@ -921,42 +923,291 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
     return { ok: true, geometry, lengthM, pointAt, pathBetween, project };
 }
 
-// One route's path resolver on its own custom line. Returns null for road routes or a route
-// without a usable line. A stop uses its saved chainage, or the nearest point on the line.
+// Ordered line sequence of a route. A saved `route.lines` sequence wins; an old single-line
+// route (route.lineId) is read as a one-line sequence so runtime UI code keeps working.
+export function routeLineSequenceOf(route) {
+    const raw = route && Array.isArray(route.lines) ? route.lines : [];
+    const sequence = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const lineId = typeof item.lineId === 'string' ? item.lineId.trim() : '';
+        if (!lineId) continue;
+        const entry = { lineId };
+        if (typeof item.enterNodeId === 'string' && item.enterNodeId.trim()) entry.enterNodeId = item.enterNodeId.trim();
+        if (typeof item.exitNodeId === 'string' && item.exitNodeId.trim()) entry.exitNodeId = item.exitNodeId.trim();
+        sequence.push(entry);
+    }
+    if (sequence.length) return sequence;
+    const legacyId = route && typeof route.lineId === 'string' ? route.lineId.trim() : '';
+    return legacyId ? [{ lineId: legacyId }] : [];
+}
+
+// Stop positions of a route. A saved `route.stopPositions` map wins; an old single-line route
+// converts its stopChainage map on its one line. Invalid rows are dropped.
+export function routeStopPositionsOf(route) {
+    const out = {};
+    const raw = route && route.stopPositions;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const stopId of Object.keys(raw)) {
+            if (!stopId) continue;
+            const row = raw[stopId];
+            if (!row || typeof row !== 'object') continue;
+            const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+            const chainageM = Number(row.chainageM);
+            if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) continue;
+            out[stopId] = { lineId, chainageM };
+        }
+        if (Object.keys(out).length) return out;
+    }
+    const sequence = routeLineSequenceOf(route);
+    const legacy = route && route.stopChainage;
+    if (sequence.length === 1 && legacy && typeof legacy === 'object' && !Array.isArray(legacy)) {
+        for (const stopId of Object.keys(legacy)) {
+            if (!stopId) continue;
+            const chainageM = Number(legacy[stopId]);
+            if (!Number.isFinite(chainageM) || chainageM < 0) continue;
+            out[stopId] = { lineId: sequence[0].lineId, chainageM };
+        }
+    }
+    return out;
+}
+
+// Chainage of a named node on one sequence entry, measured along the entry's built line.
+function entryNodeChainageM(entry, nodeId) {
+    const nodes = entry && entry.line && Array.isArray(entry.line.nodes) ? entry.line.nodes : [];
+    const index = nodes.findIndex(n => n && n.id === nodeId);
+    if (index < 0) return null;
+    if (index === 0) return 0;
+    const segment = entry.geometry && Array.isArray(entry.geometry.segments)
+        ? entry.geometry.segments[index - 1] : null;
+    if (!segment || !Number.isFinite(segment.endChainageM)) return null;
+    return clamp(segment.endChainageM, 0, entry.sampler.lengthM);
+}
+
+// A switch needs both node IDs, an explicit connection between the two lines, and one shared
+// point. The connection is required: matching coordinates alone are not a switch.
+function switchProblemBetweenItems(prevItem, nextItem, prevLine, nextLine) {
+    if (!prevLine || !nextLine) return { code: 'switch-line-unusable' };
+    if (!prevItem || !nextItem || !prevItem.exitNodeId || !nextItem.enterNodeId) return { code: 'switch-node-missing' };
+    const prevNodes = Array.isArray(prevLine.nodes) ? prevLine.nodes : [];
+    const nextNodes = Array.isArray(nextLine.nodes) ? nextLine.nodes : [];
+    const prevNode = prevNodes.find(n => n && n.id === prevItem.exitNodeId);
+    const nextNode = nextNodes.find(n => n && n.id === nextItem.enterNodeId);
+    if (!prevNode || !nextNode) return { code: 'switch-node-missing' };
+    const linked = Boolean(prevNode.connection && prevNode.connection.lineId === nextLine.id)
+        || Boolean(nextNode.connection && nextNode.connection.lineId === prevLine.id);
+    if (!linked) return { code: 'switch-not-connected' };
+    if (latLonDistanceM(prevNode, nextNode) > CLOSED_LOOP_TOLERANCE_M) return { code: 'switch-gap' };
+    return null;
+}
+
+function switchProblemBetween(prevEntry, prevItem, nextEntry, nextItem) {
+    if (!prevEntry.ok || !nextEntry.ok) return { code: 'switch-line-unusable' };
+    return switchProblemBetweenItems(prevItem, nextItem, prevEntry.line, nextEntry.line);
+}
+
+// Problems at every switch of a route's line sequence, in order. The list is empty when every
+// neighbouring pair shares a named, connected, coincident switch point.
+export function routeSwitchProblems(route, trackLines) {
+    const mode = normalizeMode(route && route.mode);
+    if (modeGeometryGroup(mode) !== 'line' || !route) return [];
+    const sequence = routeLineSequenceOf(route);
+    if (sequence.length < 2) return [];
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
+    const byId = new Map();
+    for (const line of allLines) {
+        if (line && typeof line.id === 'string' && normalizeMode(line.mode) === mode) byId.set(line.id, line);
+    }
+    const problems = [];
+    for (let i = 0; i + 1 < sequence.length; i++) {
+        const problem = switchProblemBetweenItems(sequence[i], sequence[i + 1], byId.get(sequence[i].lineId), byId.get(sequence[i + 1].lineId));
+        if (problem) {
+            problems.push({ ...problem, boundary: i, fromLineId: sequence[i].lineId, toLineId: sequence[i + 1].lineId });
+        }
+    }
+    return problems;
+}
+
+// One route's path resolver over its ordered custom lines. Returns null for road routes or a
+// route without a line. Each stop is placed by a route.stopPositions row on one line; an old
+// single-line route uses stopChainage; a stop with neither falls back to the nearest point.
+// A path crosses a switch only when the switch is valid; otherwise it returns null so the
+// caller draws a straight between stops. Every switch problem is named in resolver.warnings.
 export function customRoutePathResolver(route, stopDb, trackLines, curveRules, routeSpeedKmH = 20) {
     const mode = normalizeMode(route && route.mode);
-    if (modeGeometryGroup(mode) !== 'line' || !route || !route.lineId) return null;
-    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === route.lineId && normalizeMode(l.mode) === mode);
-    if (!line) return null;
+    if (modeGeometryGroup(mode) !== 'line' || !route) return null;
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return null;
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
     const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
-    const sampler = buildTrackPathSampler(line, rule, routeSpeedKmH);
-    if (!sampler.ok) return null;
-    const chainages = new Map();
-    const chainageOf = (stopId) => {
-        if (chainages.has(stopId)) return chainages.get(stopId);
-        let chainageM = route.stopChainage && Number(route.stopChainage[stopId]);
-        if (!Number.isFinite(chainageM)) {
-            const stop = stopDb && stopDb[stopId];
-            if (stop) {
-                const p = sampler.project(Number(stop.lat), Number(stop.lon));
-                chainageM = p.ok ? p.chainageM : null;
-            } else chainageM = null;
-        }
-        if (chainageM != null) chainageM = clamp(chainageM, 0, sampler.lengthM);
-        chainages.set(stopId, chainageM);
-        return chainageM;
+    const warnings = [];
+    const warn = (warning) => {
+        const key = JSON.stringify(warning);
+        if (!warnings.some(w => JSON.stringify(w) === key)) warnings.push(warning);
     };
+    const entries = sequence.map((item, index) => {
+        const line = allLines.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (!line) {
+            warn({ code: 'line-missing', index, lineId: item.lineId });
+            return { index, lineId: item.lineId, ok: false };
+        }
+        const sampler = buildTrackPathSampler(line, rule, routeSpeedKmH);
+        if (!sampler.ok) {
+            warn({ code: 'line-broken', index, lineId: item.lineId });
+            return { index, lineId: item.lineId, ok: false, reason: sampler.reason };
+        }
+        let enterChainageM = 0;
+        let exitChainageM = sampler.lengthM;
+        if (item.enterNodeId) {
+            const chainageM = entryNodeChainageM({ line, geometry: sampler.geometry, sampler }, item.enterNodeId);
+            if (chainageM == null) {
+                warn({ code: 'switch-node-missing', index, lineId: item.lineId, side: 'enter', nodeId: item.enterNodeId });
+                return { index, lineId: item.lineId, ok: false };
+            }
+            enterChainageM = chainageM;
+        }
+        if (item.exitNodeId) {
+            const chainageM = entryNodeChainageM({ line, geometry: sampler.geometry, sampler }, item.exitNodeId);
+            if (chainageM == null) {
+                warn({ code: 'switch-node-missing', index, lineId: item.lineId, side: 'exit', nodeId: item.exitNodeId });
+                return { index, lineId: item.lineId, ok: false };
+            }
+            exitChainageM = chainageM;
+        }
+        return { index, lineId: item.lineId, ok: true, line, sampler, geometry: sampler.geometry, enterChainageM, exitChainageM };
+    });
+    const switchProblems = [];
+    for (let i = 0; i + 1 < entries.length; i++) {
+        const problem = switchProblemBetween(entries[i], sequence[i], entries[i + 1], sequence[i + 1]);
+        switchProblems.push(problem);
+        if (problem) {
+            warn({ ...problem, boundary: i, fromLineId: sequence[i].lineId, toLineId: sequence[i + 1].lineId });
+        }
+    }
+    const stopCache = new Map();
+    const storedPosition = (stopId) => {
+        const positions = route.stopPositions && typeof route.stopPositions === 'object' ? route.stopPositions : null;
+        const row = positions && positions[stopId];
+        if (!row || typeof row !== 'object') return { absent: true };
+        const lineId = typeof row.lineId === 'string' ? row.lineId.trim() : '';
+        const chainageM = Number(row.chainageM);
+        if (!lineId || !Number.isFinite(chainageM) || chainageM < 0) return { absent: true };
+        const index = entries.findIndex(entry => entry.ok && entry.lineId === lineId);
+        if (index < 0) {
+            warn({ code: 'stop-line-not-in-route', stopId, lineId });
+            return { invalid: true };
+        }
+        return { position: { index, chainageM: clamp(chainageM, 0, entries[index].sampler.lengthM), source: 'position' } };
+    };
+    const stopInfo = (stopId) => {
+        if (stopCache.has(stopId)) return stopCache.get(stopId);
+        const stored = storedPosition(stopId);
+        if (stored.invalid) {
+            stopCache.set(stopId, null);
+            return null;
+        }
+        let position = stored.position || null;
+        if (!position) {
+            const legacyChainage = route.stopChainage && Number(route.stopChainage[stopId]);
+            if (Number.isFinite(legacyChainage) && entries.length === 1 && entries[0].ok) {
+                position = { index: 0, chainageM: clamp(legacyChainage, 0, entries[0].sampler.lengthM), source: 'legacy-chainage' };
+            } else {
+                const stop = stopDb && stopDb[stopId];
+                if (!stop) {
+                    warn({ code: 'stop-missing', stopId });
+                    stopCache.set(stopId, null);
+                    return null;
+                }
+                let best = null;
+                for (const entry of entries) {
+                    if (!entry.ok) continue;
+                    const projected = entry.sampler.project(Number(stop.lat), Number(stop.lon));
+                    if (projected.ok && (!best || projected.distanceM < best.projected.distanceM)) {
+                        best = { entry, projected };
+                    }
+                }
+                if (!best) {
+                    stopCache.set(stopId, null);
+                    return null;
+                }
+                position = {
+                    index: best.entry.index,
+                    chainageM: clamp(best.projected.chainageM, 0, best.entry.sampler.lengthM),
+                    source: 'projected'
+                };
+            }
+        }
+        const entry = entries[position.index];
+        if (!entry || !entry.ok) {
+            stopCache.set(stopId, null);
+            return null;
+        }
+        const lo = Math.min(entry.enterChainageM, entry.exitChainageM);
+        const hi = Math.max(entry.enterChainageM, entry.exitChainageM);
+        const info = { ...position, chainageM: clamp(position.chainageM, lo, hi) };
+        stopCache.set(stopId, info);
+        return info;
+    };
+    const slicePiece = (entry, fromChainageM, toChainageM) => {
+        const slice = entry.sampler.pathBetween(fromChainageM, toChainageM);
+        return slice && slice.ok ? slice.points : null;
+    };
+    const joinPieces = (pieces) => {
+        const points = [];
+        for (const piece of pieces) {
+            for (const p of piece) {
+                const last = points[points.length - 1];
+                if (last && latLonDistanceM({ lat: last[0], lon: last[1] }, { lat: p[0], lon: p[1] }) <= JOIN_DEDUPE_M) continue;
+                points.push([p[0], p[1]]);
+            }
+        }
+        return points.length >= 2 ? points : null;
+    };
+    const firstOk = entries.find(entry => entry.ok) || null;
     return {
-        line,
-        geometry: sampler.geometry,
-        sampler,
-        chainageOf,
+        mode,
+        sequence,
+        entries,
+        switchProblems,
+        warnings,
+        line: firstOk ? firstOk.line : null,
+        geometry: firstOk ? firstOk.geometry : null,
+        sampler: firstOk ? firstOk.sampler : null,
+        stopInfo,
+        chainageOf(stopId) {
+            const info = stopInfo(stopId);
+            return info ? info.chainageM : null;
+        },
         pathBetween(fromStopId, toStopId) {
-            const a = chainageOf(fromStopId);
-            const b = chainageOf(toStopId);
-            if (a == null || b == null) return null;
-            const slice = sampler.pathBetween(a, b);
-            return slice.ok && slice.points.length >= 2 ? slice.points : null;
+            if (fromStopId === toStopId) return null;
+            const from = stopInfo(fromStopId);
+            const to = stopInfo(toStopId);
+            if (!from || !to) return null;
+            if (from.index === to.index) {
+                const entry = entries[from.index];
+                if (!entry || !entry.ok) return null;
+                const slice = entry.sampler.pathBetween(from.chainageM, to.chainageM);
+                return slice.ok && slice.points.length >= 2 ? slice.points : null;
+            }
+            const loIndex = Math.min(from.index, to.index);
+            const hiIndex = Math.max(from.index, to.index);
+            for (let i = loIndex; i < hiIndex; i++) if (switchProblems[i]) return null;
+            const pieces = [];
+            if (from.index < to.index) {
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].exitChainageM));
+                for (let i = from.index + 1; i < to.index; i++) {
+                    pieces.push(slicePiece(entries[i], entries[i].enterChainageM, entries[i].exitChainageM));
+                }
+                pieces.push(slicePiece(entries[to.index], entries[to.index].enterChainageM, to.chainageM));
+            } else {
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].enterChainageM));
+                for (let i = from.index - 1; i > to.index; i--) {
+                    pieces.push(slicePiece(entries[i], entries[i].exitChainageM, entries[i].enterChainageM));
+                }
+                pieces.push(slicePiece(entries[to.index], entries[to.index].exitChainageM, to.chainageM));
+            }
+            if (pieces.some(piece => piece === null)) return null;
+            return joinPieces(pieces);
         }
     };
 }
@@ -1088,16 +1339,26 @@ export function defaultSpiralM(curveRule, speedKmH) {
     return (speed / 3.6) * sec;
 }
 
+// The route runs at the lowest curve cap of every line in its sequence. A missing, wrong-mode,
+// broken or ferry line gives no cap of its own.
 export function routeCurveCapKmH(route, curveRules, trackLines, routeSpeedKmH) {
-    const lineId = route && route.lineId;
-    if (!lineId) return null;
-    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === lineId);
-    if (!line || normalizeMode(line.mode) !== normalizeMode(route.mode)) return null;
-    if (normalizeMode(line.mode) === 'ferry') return null;
-    const rule = curveRules && curveRules[normalizeMode(line.mode)];
+    const mode = normalizeMode(route && route.mode);
+    if (modeGeometryGroup(mode) !== 'line') return null;
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length || mode === 'ferry') return null;
+    const rule = curveRules && curveRules[mode];
     if (!rule) return null;
-    const geometry = buildTrackGeometry(line, rule, routeSpeedKmH);
-    return geometry.ok ? geometry.curveCapKmH : null;
+    const allLines = Array.isArray(trackLines) ? trackLines : [];
+    let cap = null;
+    for (const item of sequence) {
+        const line = allLines.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (!line) continue;
+        const geometry = buildTrackGeometry(line, rule, routeSpeedKmH);
+        if (geometry.ok && Number.isFinite(geometry.curveCapKmH) && geometry.curveCapKmH > 0) {
+            cap = cap == null ? geometry.curveCapKmH : Math.min(cap, geometry.curveCapKmH);
+        }
+    }
+    return cap;
 }
 
 // Point at a distance along the line. Used by stops and connected points.
@@ -1125,22 +1386,38 @@ export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) 
 }
 
 export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
-    if (!route || !stop || !route.lineId) return { ok: false, reason: 'no-line' };
+    if (!route || !stop) return { ok: false, reason: 'no-line' };
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return { ok: false, reason: 'no-line' };
     const mode = normalizeMode(route.mode);
-    const line = (Array.isArray(trackLines) ? trackLines : []).find(l => l && l.id === route.lineId);
-    if (!line || normalizeMode(line.mode) !== mode) return { ok: false, reason: 'line-missing' };
+    const available = Array.isArray(trackLines) ? trackLines : [];
+    const candidates = [];
+    for (const item of sequence) {
+        const line = available.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (line) candidates.push(line);
+    }
+    if (!candidates.length) return { ok: false, reason: 'line-missing' };
     const rule = mode === 'ferry' ? null : (curveRules && curveRules[mode]) || null;
-    if (route.stopChainage && typeof route.stopChainage === 'object') delete route.stopChainage[stop.id];
-    const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, routeSpeedKmH);
-    if (!snap.ok) return snap;
+    let best = null;
+    for (const line of candidates) {
+        const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, routeSpeedKmH);
+        if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
+    }
+    if (!best) return { ok: false, reason: 'the line has no shape' };
+    const { line, snap } = best;
     if (snap.distanceM > 40) {
         return { ok: true, snapped: false, offLine: true, distanceM: snap.distanceM };
     }
     stop.lat = snap.lat;
     stop.lon = snap.lon;
-    route.stopChainage = route.stopChainage || {};
-    route.stopChainage[stop.id] = snap.chainageM;
-    return { ok: true, snapped: true, onLine: true, chainageM: snap.chainageM, distanceM: snap.distanceM };
+    const positions = routeStopPositionsOf(route);
+    positions[stop.id] = { lineId: line.id, chainageM: snap.chainageM };
+    // A write promotes an old single-line route to the schema 37 shape.
+    route.lines = sequence.map(item => ({ ...item }));
+    route.stopPositions = positions;
+    delete route.lineId;
+    delete route.stopChainage;
+    return { ok: true, snapped: true, onLine: true, lineId: line.id, chainageM: snap.chainageM, distanceM: snap.distanceM };
 }
 
 // Nearest point on a line to a location, by distance along the sampled geometry.

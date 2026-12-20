@@ -21,13 +21,13 @@ import { normalizeMode, modeLabel } from './transitModes.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
     defaultCurveRules, defaultTrackLineName, newTrackLineId, newTrackNodeId, newTrackSegmentId,
-    routeDesignSpeedKmH
+    normalizeRouteStopPositions, routeDesignSpeedKmH
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
     profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM,
-    MAX_CURVE_RADIUS_M
+    MAX_CURVE_RADIUS_M, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems
 } from './trackCurves.js';
 
 const MODE_COLORS = { tram: '#dc3545', railroad: '#6f42c1', subway: '#0d6efd', ferry: '#0ca678' };
@@ -1658,25 +1658,68 @@ function saveTrackEditor() {
             .join('\n');
         return rejectSave('Save rejected. Close the line back to its start, or connect both ends to other lines.', details);
     }
+    // A route that uses a line must keep a valid switch between every neighbouring pair.
+    const switchProblemKeys = (lines) => {
+        const keys = new Set();
+        for (const opKey of Object.keys(state.operators || {})) {
+            const routes = state.operators[opKey].routes || {};
+            for (const routeKey of Object.keys(routes)) {
+                for (const p of routeSwitchProblems(routes[routeKey], lines)) {
+                    keys.add(`${opKey}|${routeKey}|${p.boundary}|${p.code}|${p.fromLineId}|${p.toLineId}`);
+                }
+            }
+        }
+        return keys;
+    };
+    const beforeSwitch = switchProblemKeys(previousLines);
+    const newSwitchProblems = [];
+    for (const opKey of Object.keys(state.operators || {})) {
+        const routes = state.operators[opKey].routes || {};
+        for (const routeKey of Object.keys(routes)) {
+            for (const p of routeSwitchProblems(routes[routeKey], state.trackLines)) {
+                const key = `${opKey}|${routeKey}|${p.boundary}|${p.code}|${p.fromLineId}|${p.toLineId}`;
+                if (!beforeSwitch.has(key)) newSwitchProblems.push({ opKey, routeKey, ...p });
+            }
+        }
+    }
+    if (newSwitchProblems.length) {
+        const details = newSwitchProblems
+            .map(p => `• Route ${p.routeKey}: ${p.code.replace(/-/g, ' ')} at switch ${p.boundary + 1}`)
+            .join('\n');
+        return rejectSave('Save rejected. A route switch is no longer valid.', details);
+    }
+    const setRouteLineData = (route, sequence, positions) => {
+        const cleanLines = sequence.map(item => ({ ...item }));
+        const cleanPositions = normalizeRouteStopPositions(positions);
+        if (cleanLines.length) route.lines = cleanLines; else delete route.lines;
+        if (Object.keys(cleanPositions).length) route.stopPositions = cleanPositions; else delete route.stopPositions;
+        delete route.lineId;
+        delete route.stopChainage;
+    };
     // Before the shape moves, record the chainage of any stop that sits on the OLD line but has
-    // no stored chainage yet, so a shape change moves it with the line too.
+    // no stored position yet, so a shape change moves it with the line too.
     if (previousLine) {
         const oldRule = previousLine.mode === 'ferry' ? null : (previousCurveRules && previousCurveRules[previousLine.mode]) || null;
         for (const opKey of Object.keys(state.operators || {})) {
             const routes = state.operators[opKey].routes || {};
             for (const routeKey of Object.keys(routes)) {
                 const route = routes[routeKey];
-                if (!route || route.lineId !== line.id) continue;
-                route.stopChainage = route.stopChainage || {};
-                if (route.stopChainage && typeof route.stopChainage !== 'object') route.stopChainage = {};
+                const sequence = routeLineSequenceOf(route);
+                if (!sequence.some(entry => entry.lineId === line.id)) continue;
+                const positions = routeStopPositionsOf(route);
+                let touched = false;
                 for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
                     const id = ref && ref.id;
-                    if (!id || Number.isFinite(Number(route.stopChainage[id]))) continue;
+                    if (!id || positions[id]) continue;
                     const stop = state.stopDatabase[id];
                     if (!stop) continue;
                     const snap = projectStopOnLine(previousLine, oldRule, stop.lat, stop.lon, editor.speedKmH);
-                    if (snap.ok && snap.distanceM <= 40) route.stopChainage[id] = snap.chainageM;
+                    if (snap.ok && snap.distanceM <= 40) {
+                        positions[id] = { lineId: line.id, chainageM: snap.chainageM };
+                        touched = true;
+                    }
                 }
+                if (touched || 'lineId' in route || 'stopChainage' in route) setRouteLineData(route, sequence, positions);
             }
         }
     }
@@ -1690,17 +1733,19 @@ function saveTrackEditor() {
             const routes = state.operators[opKey].routes || {};
             for (const routeKey of Object.keys(routes)) {
                 const route = routes[routeKey];
-                if (!route || route.lineId !== targetLine.id) continue;
-                if (!route.stopChainage || typeof route.stopChainage !== 'object') continue;
+                const sequence = routeLineSequenceOf(route);
+                if (!sequence.some(entry => entry.lineId === targetLine.id)) continue;
+                const positions = routeStopPositionsOf(route);
                 for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
                     const id = ref && ref.id;
-                    const chainageM = route.stopChainage[id];
-                    if (!id || !Number.isFinite(Number(chainageM))) continue;
+                    const position = id ? positions[id] : null;
+                    if (!position || position.lineId !== targetLine.id) continue;
                     const stop = state.stopDatabase[id];
                     if (!stop) continue;
-                    const movedPoint = pointAtChainage(targetLine, targetRule, Number(chainageM), targetSpeed);
+                    const movedPoint = pointAtChainage(targetLine, targetRule, position.chainageM, targetSpeed);
                     if (movedPoint.ok) { stop.lat = movedPoint.lat; stop.lon = movedPoint.lon; moved++; }
                 }
+                if ('lineId' in route || 'stopChainage' in route) setRouteLineData(route, sequence, positions);
             }
         }
         return moved;
@@ -1770,6 +1815,7 @@ export function lineStopsReport(route, lineId) {
     if (!line) return { ok: false, reason: 'the line no longer exists', stops: [] };
     const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
     const speed = routeDesignSpeedKmH(route, state.modelConstants && state.modelConstants.speedKmH);
+    const storedPositions = routeStopPositionsOf(route);
     const stops = [];
     let prevChain = -Infinity;
     let orderMismatch = false;
@@ -1791,8 +1837,8 @@ export function lineStopsReport(route, lineId) {
             lat: snap.lat,
             lon: snap.lon,
             offLine,
-            storedChainageM: route.stopChainage && Number.isFinite(Number(route.stopChainage[ref.id]))
-                ? Number(route.stopChainage[ref.id]) : null
+            storedChainageM: storedPositions[ref.id] && storedPositions[ref.id].lineId === lineId
+                ? storedPositions[ref.id].chainageM : null
         });
     }
     return { ok: true, line, stops, orderMismatch };

@@ -103,8 +103,9 @@
             <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Name of route (optional)</label><input type="text" id="rs_label" placeholder="For example: Airport Express"></div>
             <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small" style="margin-top: 3px;"></div></div>
             <div id="rs_line_row">
-                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Custom line (track geometry)</label>
-                <select id="rs_line" style="width: 100%;"></select>
+                <label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;">Custom lines (track geometry)</label>
+                <div id="rs_line_sequence"></div>
+                <button type="button" id="rs_add_line" class="cancel-btn" style="padding: 2px 8px; margin-top: 4px; font-size: 12px;">+ Add line</button>
                 <div id="rs_line_hint" class="hint small" style="margin-top: 3px;"></div>
                 <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px; color: #495057;"></div>
             </div>

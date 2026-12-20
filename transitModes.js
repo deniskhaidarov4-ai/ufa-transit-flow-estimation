@@ -65,5 +65,6 @@ export function stopTypeForMode(value) {
 export function routeModeLocked(route) {
     if (!route || typeof route !== 'object') return false;
     if (route.lineId) return true;
+    if (Array.isArray(route.lines) && route.lines.some(entry => entry && entry.lineId)) return true;
     return Array.isArray(route.stopRefs) && route.stopRefs.length > 0;
 }

@@ -80,7 +80,7 @@ state.operators = {
     TestOp: {
         visible: true,
         routes: {
-            T1: { number: 'T1', name: 'Check route', mode: 'tram', lineId: 'line_check', stopRefs: [], visible: true, category: 'current', color: '0d6efd', annualRidership: 0 }
+            T1: { number: 'T1', name: 'Check route', mode: 'tram', lines: [{ lineId: 'line_check' }], stopPositions: {}, stopRefs: [], visible: true, category: 'current', color: '0d6efd', annualRidership: 0 }
         }
     }
 };
@@ -125,7 +125,7 @@ async function run() {
         assert(stop1.stopType === 'tram', `a tram route stop must be tram, got ${stop1.stopType}`);
         assert(Math.abs(stop1.lat - onLineClick.lat) < 1e-4, `lat moved to ${stop1.lat}`);
         assert(Math.abs(stop1.lon - lonL) < 1e-4, `lon did not snap to the line: ${stop1.lon}`);
-        const chain = route.stopChainage && route.stopChainage[stop1Id];
+        const chain = route.stopPositions && route.stopPositions[stop1Id] && route.stopPositions[stop1Id].chainageM;
         assert(Number.isFinite(chain), 'chainage was not stored');
         const expected = (onLineClick.lat - lat0) * 111320;
         assert(Math.abs(chain - expected) < 5, `chainage ${chain.toFixed(1)} m, expected about ${expected.toFixed(1)} m`);
@@ -143,7 +143,7 @@ async function run() {
         assert(stop2, 'second stop missing');
         assert(Math.abs(stop2.lat - offClick.lat) < 1e-3 && Math.abs(stop2.lon - offClick.lon) < 1e-3,
             `far stop moved to (${stop2.lat}, ${stop2.lon}), clicked (${offClick.lat}, ${offClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop2Id] != null), 'far stop must not get a chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop2Id] != null), 'far stop must not get a chainage');
         return `left at (${stop2.lat.toFixed(5)}, ${stop2.lon.toFixed(5)})`;
     });
 
@@ -156,11 +156,12 @@ async function run() {
         assert(stop3.stopType === 'bus', 'a waypoint stays a bus-kind marker');
         assert(Math.abs(stop3.lat - waypointClick.lat) < 1e-3 && Math.abs(stop3.lon - waypointClick.lon) < 1e-3,
             `waypoint at (${stop3.lat}, ${stop3.lon}), clicked (${waypointClick.lat}, ${waypointClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop3Id] != null), 'waypoint must not get a chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop3Id] != null), 'waypoint must not get a chainage');
         return 'waypoint stays at the click';
     });
 
-    route.lineId = '';
+    delete route.lines;
+    delete route.stopPositions;
     const plainClick = clickMapAt(54.705, 55.915);
     await wait(20);
     const stop4Id = route.stopRefs[3] && route.stopRefs[3].id;
@@ -169,7 +170,7 @@ async function run() {
         assert(route.stopRefs.length === 4, `expected 4 stop refs, got ${route.stopRefs.length}`);
         assert(stop4 && Math.abs(stop4.lat - plainClick.lat) < 1e-3 && Math.abs(stop4.lon - plainClick.lon) < 1e-3,
             `plain stop at (${stop4 && stop4.lat}, ${stop4 && stop4.lon}), clicked (${plainClick.lat}, ${plainClick.lon})`);
-        assert(!(route.stopChainage && route.stopChainage[stop4Id] != null), 'plain route must not get chainage');
+        assert(!(route.stopPositions && route.stopPositions[stop4Id] != null), 'plain route must not get chainage');
         return 'stop keeps the clicked point';
     });
 
@@ -251,7 +252,7 @@ async function run() {
     });
     document.getElementById('te_cancel')?.click();
 
-    route.lineId = 'line_check';
+    route.lines = [{ lineId: 'line_check' }];
     result.mode = result.fail ? 'failed' : 'done';
     const ok = result.fail === 0;
     summary.className = 'summary ' + (ok ? 'ok' : 'bad');
