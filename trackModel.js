@@ -1,7 +1,14 @@
 // trackModel.js — the stored shape of custom track geometry and its curve rules.
 //
-// A LINE is geometry on its own: { id, name, mode, nodes, segments, blueprint? }. A blueprint
-// line is a saved draft that may have open ends; routes can still use it.
+// A LINE is geometry on its own:
+// { id, name, mode, nodes, segments, blueprint?, doubleTrack?, endLoops? }.
+// A blueprint line is a saved draft that may have open ends; routes can still use it. A double
+// track line keeps one centreline for nodes, segments and chainage. Two parallel tracks are
+// derived from that centreline, so every stop chainage keeps the same value. An optional end
+// loop joins the two tracks at the start or the end: `endLoops: { start?, end? }`, each
+// { depthM, flareM }. Optional mid-line crossovers join the tracks at a chosen chainage:
+// `crossovers: [{ chainageM, lengthM }]`. Loops and crossovers are derived too; only their
+// position and size are stored.
 // A node is a point on the final line: { id, lat, lon, connection? }.
 // A segment is an explicit straight or curve between two neighbouring nodes:
 //   straight: { id, kind: 'straight', from, to }
@@ -18,7 +25,7 @@
 // Stored geometry is nodes, segment kinds, curve radii, turns and spiral lengths. The path is
 // built on every read by trackCurves.js; changing a rule never silently changes the saved shape.
 import { normalizeMode } from './transitModes.js';
-import { convertCornerLineToSegments, cleanCurveProfile, curveProfileRadiusM } from './trackCurves.js';
+import { convertCornerLineToSegments, cleanCurveProfile, curveProfileRadiusM, cleanEndLoopConfig, cleanCrossoverList } from './trackCurves.js';
 
 export const TRACK_MODES = ['tram', 'railroad', 'subway', 'ferry'];
 export const RULE_MODES = ['tram', 'railroad', 'subway'];
@@ -268,6 +275,22 @@ export function normalizeTrackLines(raw) {
         const line = { id, name, mode, nodes, segments };
         if (item.needsReview === true || source.needsReview === true) line.needsReview = true;
         if (item.blueprint === true || source.blueprint === true) line.blueprint = true;
+        if (item.doubleTrack === true || source.doubleTrack === true) line.doubleTrack = true;
+        if (line.doubleTrack === true) {
+            const rawLoops = (item.endLoops && typeof item.endLoops === 'object' ? item.endLoops : null)
+                || (source.endLoops && typeof source.endLoops === 'object' ? source.endLoops : null);
+            const start = cleanEndLoopConfig(rawLoops && rawLoops.start);
+            const end = cleanEndLoopConfig(rawLoops && rawLoops.end);
+            if (start || end) {
+                line.endLoops = {};
+                if (start) line.endLoops.start = start;
+                if (end) line.endLoops.end = end;
+            }
+            const rawCrossovers = (Array.isArray(item.crossovers) ? item.crossovers : null)
+                || (Array.isArray(source.crossovers) ? source.crossovers : null);
+            const crossovers = cleanCrossoverList(rawCrossovers);
+            if (crossovers.length) line.crossovers = crossovers;
+        }
         out.push(line);
     }
     // A connection is valid only when it points to another existing line of the same mode.

@@ -185,7 +185,10 @@ export { POI_CATEGORIES };
 // v37 = MULTI-LINE ROUTES (owner, 2026-12-20). A route's single line becomes an ordered line
 //      sequence `route.lines` with switch node IDs, and `route.stopChainage` becomes
 //      `route.stopPositions[stopId] = { lineId, chainageM }`. Geometry and chainages do not move.
-export const SCHEMA_VERSION = 37;
+// v38 = DOUBLE TRACK LINES (owner, 2026-12-21). A line may carry `doubleTrack: true`. The stored
+//      nodes, segments and stop chainages stay one centreline; the two parallel tracks are derived
+//      from it. An old line has no field and stays a single track, so its data does not move.
+export const SCHEMA_VERSION = 38;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {

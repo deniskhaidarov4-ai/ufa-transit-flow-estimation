@@ -611,6 +611,13 @@ const PAYLOAD_MIGRATIONS = {
             }
         }
         return payload;
+    },
+    // v37 -> v38: a line may be double track. The flag is additive; an old line has no field and
+    // stays single track. No node, segment or chainage moves.
+    37: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
+        return payload;
     }
 };
 

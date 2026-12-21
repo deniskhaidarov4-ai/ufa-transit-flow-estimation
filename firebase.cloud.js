@@ -101,16 +101,16 @@ let _pendingCommit = null;
 let _cloudWriteChain = Promise.resolve();
 
 export async function saveState(force = false, options = {}) {
-    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
-    if (!force && !window.canEditWorkspace()) return;
-    if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return; }
+    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return false;
+    if (!force && !window.canEditWorkspace()) return false;
+    if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return false; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
         const proceed = confirm(
             "Safety check: The cloud workspace has stops, but your local workspace is empty.\n\n" +
             "Overwrite the cloud with an empty workspace?\n\n" +
             "(Click Cancel to skip this save. Nothing is deleted.)"
         );
-        if (!proceed) return;
+        if (!proceed) return false;
     }
 
     // Hard invariant 3: serialize the captured state synchronously. Only the
@@ -131,9 +131,9 @@ export async function saveState(force = false, options = {}) {
     } catch (e) {
         console.error('Save aborted: workspace encoding failed.', e);
         state._isSavingDebounced = false;
-        return;
+        return false;
     }
-    if (seq !== _saveSeq) return;
+    if (seq !== _saveSeq) return false;
 
     try {
         // The rolling local backup stays a single envelope: it is local, it is
@@ -146,7 +146,7 @@ export async function saveState(force = false, options = {}) {
     }
 
     const runCommit = async () => {
-        if (seq !== _saveSeq) return;
+        if (seq !== _saveSeq) return false;
         try { 
             await writeWorkspaceRecord(savedWorkspaceId, encoded, {
                 ownerId: state.currentWorkspaceOwnerId,
@@ -168,12 +168,14 @@ export async function saveState(force = false, options = {}) {
             } else if (encoded.bytes > SHARD_THRESHOLD_BYTES * 0.9) {
                 console.warn(`[save] workspace document is ${(encoded.bytes / FIRESTORE_DOC_LIMIT * 100).toFixed(1)}% of the 1 MiB limit (${encoded.bytes} B); it will be sharded at ${SHARD_THRESHOLD_BYTES} B.`);
             }
+            return true;
         } catch (e) {
             console.error(e);
             if (!_storageWarningShown && /maximum|too large|1048576/i.test(String(e && e.message))) {
                 _storageWarningShown = true;
                 alert('Save failed: this workspace is larger than Firestore allows in one document.\n\n' + e.message + '\n\nNothing was overwritten. Export the workspace to JSON before continuing.');
             }
+            return false;
         }
         finally { setTimeout(() => { state._isSavingDebounced = false; }, 2000); }
     };
@@ -185,13 +187,13 @@ export async function saveState(force = false, options = {}) {
     _pendingCommit = commit;
     if (options && options.immediate) {
         _pendingCommit = null;
-        commit();
-        return;
+        return commit();
     }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
         commit();
     }, 1000);
+    return true;
 }
 
 /**

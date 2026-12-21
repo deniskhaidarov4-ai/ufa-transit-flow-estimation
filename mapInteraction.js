@@ -71,8 +71,8 @@ map.on('click', async (e) => {
     }
 
     // The open geometry editor is a separate level above the Add/Move/Inspect toggles. Its
-    // three-position tool decides what a click does: add a point, add an orphan stop of the
-    // editor's mode, or nothing (Move a stop allows dragging a stop only).
+    // tool decides what a click does: add a point, add an orphan stop of the editor's mode,
+    // nothing (Move a stop allows dragging a stop only), or edit connectors.
     const geometryClick = handleGeometryEditorMapClick(e.latlng);
     if (geometryClick && geometryClick.action !== 'stop') return;
     if (geometryClick) {
