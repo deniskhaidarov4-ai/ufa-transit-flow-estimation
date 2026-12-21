@@ -67,7 +67,7 @@ import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 import { decodeWorkspaceData } from './workspaceCodec.js';
 
-export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map). The first entry is the view its button opens on.
@@ -127,6 +127,8 @@ export function refreshRolesTab() {
     btn.disabled = !allowed;
     // Leaving a hidden tab active would show its panel with no way back.
     if (!allowed && _activeTab === 'roles') activateTab('map');
+    // Other views that depend on global-admin status (Dictionary editing) repaint here.
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('rolesChanged'));
 }
 
 // History tab visibility follows the same rule as the Roles tab:
@@ -4654,6 +4656,11 @@ function activateTab(id, subview = null) {
             .catch((e) => console.error('Schemes view failed:', e));
     }
     if (_activeTab === 'history') renderHistoryUI();
+    if (_activeTab === 'dictionary') {
+        import('./dictionaryTab.js')
+            .then((m) => { m.mountDictionaryTab?.(); })
+            .catch((e) => console.error('Dictionary view failed:', e));
+    }
     ensureTabData(false);
     syncActiveEditors(_activeTab, currentSubview());
     return _activeTab;

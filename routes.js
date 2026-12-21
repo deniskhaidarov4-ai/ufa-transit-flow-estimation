@@ -103,20 +103,20 @@ function findLineById(lineId) {
 }
 
 function nodeOptionLabel(line, node, index) {
-    const parts = [`Point ${index + 1}`];
-    if (index === 0) parts.push('start');
-    else if (index === line.nodes.length - 1) parts.push('end');
+    const parts = [t('ui.routeLines.pointLabel', { number: index + 1 })];
+    if (index === 0) parts.push(t('ui.geom.pointStart'));
+    else if (index === line.nodes.length - 1) parts.push(t('ui.geom.pointEnd'));
     const target = node.connection ? findLineById(node.connection.lineId) : null;
-    if (target) parts.push('connects to ' + (target.name || target.id));
+    if (target) parts.push(t('ui.routeLines.pointConnectsTo', { line: target.name || target.id }));
     return parts.join(' — ');
 }
 
 function switchProblemText(code) {
-    if (code === 'switch-line-unusable') return 'Pick an existing line for each entry.';
-    if (code === 'switch-node-missing') return 'Name the exit point of the previous line and the entry point of the next line.';
-    if (code === 'switch-not-connected') return 'The two switch points are not connected. Connect them in the Geometry editor.';
-    if (code === 'switch-gap') return 'The two switch points are more than 0.5 m apart.';
-    return 'The switch is not valid.';
+    if (code === 'switch-line-unusable') return t('ui.routeLines.switchLineUnusable');
+    if (code === 'switch-node-missing') return t('ui.routeLines.switchNodeMissing');
+    if (code === 'switch-not-connected') return t('ui.routeLines.switchNotConnected');
+    if (code === 'switch-gap') return t('ui.routeLines.switchGap');
+    return t('ui.routeLines.switchInvalid');
 }
 
 function renderRouteSequenceEditor() {
@@ -130,7 +130,7 @@ function renderRouteSequenceEditor() {
     if (!draft.lines.length) {
         const empty = document.createElement('span');
         empty.className = 'hint small';
-        empty.innerText = 'No custom line selected. Stops stay where they are on the map.';
+        empty.innerText = t('ui.routeSettings.noLine');
         host.appendChild(empty);
     }
     if (addBtn) {
@@ -147,11 +147,11 @@ function renderRouteSequenceEditor() {
         head.className = 'rs-seq-head';
         const label = document.createElement('span');
         label.className = 'rs-seq-index';
-        label.innerText = `Line ${index + 1}`;
+        label.innerText = t('ui.routeLines.lineLabel', { number: index + 1 });
         head.appendChild(label);
         const up = document.createElement('button');
         up.type = 'button'; up.className = 'cancel-btn rs-seq-btn'; up.innerText = '↑';
-        up.title = 'Move this line earlier'; up.disabled = index === 0;
+        up.title = t('ui.routeLines.moveEarlier'); up.disabled = index === 0;
         up.onclick = () => {
             if (index === 0) return;
             const prev = draft.lines[index - 1];
@@ -161,7 +161,7 @@ function renderRouteSequenceEditor() {
         };
         const down = document.createElement('button');
         down.type = 'button'; down.className = 'cancel-btn rs-seq-btn'; down.innerText = '↓';
-        down.title = 'Move this line later'; down.disabled = index === draft.lines.length - 1;
+        down.title = t('ui.routeLines.moveLater'); down.disabled = index === draft.lines.length - 1;
         down.onclick = () => {
             if (index === draft.lines.length - 1) return;
             const next = draft.lines[index + 1];
@@ -171,7 +171,7 @@ function renderRouteSequenceEditor() {
         };
         const remove = document.createElement('button');
         remove.type = 'button'; remove.className = 'cancel-btn rs-seq-btn'; remove.innerText = '✕';
-        remove.title = 'Remove this line from the route';
+        remove.title = t('ui.routeLines.removeTitle');
         remove.onclick = () => {
             draft.lines.splice(index, 1);
             renderRouteLinePanel(draft.op, draft.rte, mode);
@@ -182,12 +182,12 @@ function renderRouteSequenceEditor() {
         const lineSelect = document.createElement('select');
         lineSelect.dataset.rsSeq = 'line';
         const placeholder = document.createElement('option');
-        placeholder.value = ''; placeholder.innerText = 'Select line';
+        placeholder.value = ''; placeholder.innerText = t('ui.routeLines.selectLine');
         lineSelect.appendChild(placeholder);
         for (const line of lines) {
             const opt = document.createElement('option');
             opt.value = line.id;
-            opt.innerText = `${line.name || line.id} (${(line.nodes || []).length} points)`;
+            opt.innerText = t('ui.routeLines.lineOption', { name: line.name || line.id, points: (line.nodes || []).length });
             lineSelect.appendChild(opt);
         }
         lineSelect.value = lines.some(l => l.id === item.lineId) ? item.lineId : '';
@@ -226,12 +226,12 @@ function renderRouteSequenceEditor() {
         nodesRow.className = 'rs-seq-nodes';
         const enterWrap = document.createElement('label');
         enterWrap.className = 'rs-seq-node';
-        enterWrap.innerText = 'Enter';
-        enterWrap.appendChild(nodeSelect('enterNodeId', 'Start of line'));
+        enterWrap.innerText = t('ui.routeLines.enter');
+        enterWrap.appendChild(nodeSelect('enterNodeId', t('ui.routeLines.startOfLine')));
         const exitWrap = document.createElement('label');
         exitWrap.className = 'rs-seq-node';
-        exitWrap.innerText = 'Exit';
-        exitWrap.appendChild(nodeSelect('exitNodeId', 'End of line'));
+        exitWrap.innerText = t('ui.routeLines.exit');
+        exitWrap.appendChild(nodeSelect('exitNodeId', t('ui.routeLines.endOfLine')));
         nodesRow.append(enterWrap, exitWrap);
         row.appendChild(nodesRow);
 
@@ -245,10 +245,10 @@ function renderRouteSequenceEditor() {
             status.style.marginTop = '2px';
             if (problem) {
                 status.style.color = '#c92a2a';
-                status.innerText = `Switch to line ${index + 2}: ${switchProblemText(problem.code)}`;
+                status.innerText = t('ui.routeLines.switchLineProblem', { number: index + 2, problem: switchProblemText(problem.code) });
             } else {
                 status.style.color = '#2b8a3e';
-                status.innerText = `Switch to line ${index + 2}: connected.`;
+                status.innerText = t('ui.routeLines.switchLineConnected', { number: index + 2 });
             }
             row.appendChild(status);
         }
@@ -268,7 +268,7 @@ function renderRouteStopsReport() {
     if (!sequence.length) {
         const empty = document.createElement('span');
         empty.className = 'hint small';
-        empty.innerText = 'Add a line to place stops on the route geometry.';
+        empty.innerText = t('ui.routeLines.addLineForStops');
         stopsHost.appendChild(empty);
         return;
     }
@@ -285,7 +285,7 @@ function renderRouteStopsReport() {
         div.appendChild(document.createTextNode(' ' + text + ' '));
         if (showButton) {
             const btn = document.createElement('button');
-            btn.type = 'button'; btn.className = 'cancel-btn'; btn.innerText = 'Move to line';
+            btn.type = 'button'; btn.className = 'cancel-btn'; btn.innerText = t('ui.routeSettings.moveToLine');
             btn.style.padding = '1px 7px'; btn.style.marginLeft = '4px';
             btn.dataset.rsSnapStop = id;
             div.appendChild(btn);
@@ -299,7 +299,7 @@ function renderRouteStopsReport() {
         if (stored && lineIds.has(stored.lineId)) {
             const line = findLineById(stored.lineId);
             const lineName = line ? (line.name || line.id) : stored.lineId;
-            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, `— ${lineName}, chainage ${Math.round(stored.chainageM)} m`, false));
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, t('ui.routeLines.chainage', { line: lineName, meters: Math.round(stored.chainageM) }), false));
             continue;
         }
         const coord = draft.stopCoords && draft.stopCoords[ref.id] ? draft.stopCoords[ref.id] : stop;
@@ -311,18 +311,18 @@ function renderRouteStopsReport() {
             if (snap.ok && (!best || snap.distanceM < best.snap.distanceM)) best = { line, snap };
         }
         if (!best) {
-            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, '— the selected lines have no valid shape', false));
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, t('ui.routeLines.stopNoShape'), false));
         } else {
             const text = best.snap.distanceM <= 40
-                ? `— off the line (${Math.round(best.snap.distanceM)} m away)`
-                : `— ${Math.round(best.snap.distanceM)} m from the nearest route line`;
+                ? t('ui.routeLines.offLine', { meters: Math.round(best.snap.distanceM) })
+                : t('ui.routeLines.nearestLine', { meters: Math.round(best.snap.distanceM) });
             stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, text, true));
         }
     }
     if (!stopsHost.childNodes.length) {
         const empty = document.createElement('span');
         empty.className = 'hint small';
-        empty.innerText = 'This route has no stops yet.';
+        empty.innerText = t('ui.routeLines.noStopsYet');
         stopsHost.appendChild(empty);
     }
 }

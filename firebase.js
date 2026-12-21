@@ -42,6 +42,8 @@ export const db = pick().db;
 
 export function fetchGlobalConfig() { return pick().fetchGlobalConfig(); }
 export function saveGlobalConfigToDb(mirrors) { return pick().saveGlobalConfigToDb(mirrors); }
+export function fetchDictionaryOverrides() { return pick().fetchDictionaryOverrides(); }
+export function saveDictionaryOverrides(overrides) { return pick().saveDictionaryOverrides(overrides); }
 export function buildWorkspacePayload() { return pick().buildWorkspacePayload(); }
 export function writeWorkspaceRoles(id, access, editors) { return pick().writeWorkspaceRoles(id, access, editors); }
 export function fetchGlobalRoles() { return pick().fetchGlobalRoles(); }

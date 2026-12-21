@@ -108,6 +108,39 @@ export async function saveGlobalConfigToDb(mirrors) {
     }
 }
 
+// Saved English/Russian dictionary overrides: config/i18n { en, ru }. Public read,
+// global-admin write (firestore.rules). Returns null when the document does not exist.
+// With the rules live before the public-read change, config/i18n needs a
+// signed-in session; wait for the auth listener (or timeout) before reading.
+const AUTH_WAIT_MS = 10000;
+export async function fetchDictionaryOverrides() {
+    try {
+        if (_authReadyPromise) {
+            await Promise.race([
+                _authReadyPromise,
+                new Promise((resolve) => setTimeout(resolve, AUTH_WAIT_MS))
+            ]);
+        }
+        const snapshot = await getDoc(doc(db, 'config', 'i18n'));
+        return snapshot.exists() ? (snapshot.data() || null) : null;
+    } catch (e) {
+        console.warn('Could not fetch dictionary overrides:', e.message);
+        return null;
+    }
+}
+
+export async function saveDictionaryOverrides(overrides) {
+    try {
+        const en = overrides && overrides.en && typeof overrides.en === 'object' && !Array.isArray(overrides.en) ? overrides.en : {};
+        const ru = overrides && overrides.ru && typeof overrides.ru === 'object' && !Array.isArray(overrides.ru) ? overrides.ru : {};
+        await setDoc(doc(db, 'config', 'i18n'), { en, ru });
+        return true;
+    } catch (e) {
+        console.error('Failed to save dictionary overrides:', e);
+        return false;
+    }
+}
+
 // v2.3.11.5: payload shape moved to workspacePayload.js so the local dev
 // backend builds byte-identical payloads. Imported (not just re-exported)
 // because saveState() below calls it — `export ... from` would not bind
@@ -535,8 +568,17 @@ let _signedOutByUser = _skipAnonymousOnLoad;
 // anonymous session until then, so the automatic sign-in cannot take the email
 // form away while someone is typing in it.
 let _guestChosen = false;
+// Resolves once the first sign-in attempt finishes (user present, anonymous
+// sign-in failed, or the visitor chose to stay signed out). The boot dictionary
+// read waits on this so it runs with an auth token on the live signed-in-only rules.
+let _resolveAuthReady = null;
+let _authReadyPromise = null;
+function markAuthReady() {
+    if (_resolveAuthReady) _resolveAuthReady();
+}
 
 export function initAuth() {
+    _authReadyPromise = new Promise((resolve) => { _resolveAuthReady = resolve; });
     document.getElementById('loginBtn').addEventListener('click', async () => {
         const email = document.getElementById('authEmail').value; const pass = document.getElementById('authPassword').value; const status = document.getElementById('authStatus');
         status.style.color = "#6c757d"; status.innerText = t('auth.loggingIn');
@@ -610,11 +652,13 @@ export function initAuth() {
             // Role resolved later by loadGlobalRoles/resolveRole; do not override here.
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
             // Roles first: the workspace snapshot must see the global tier.
+            markAuthReady();
             loadGlobalRoles().finally(() => window.loadWorkspaceList());
         } else if (!_signedOutByUser) {
             // Unlogged viewer: anonymous sign-in, not public workspace reads.
             signInAnonymously(auth).catch((e) => {
                 console.warn('Anonymous sign-in failed:', e);
+                markAuthReady();
                 document.getElementById('authModal')?.classList.add('show');
                 document.getElementById('userStatusBar').style.display = 'none';
                 const sessionBar = document.getElementById('sessionBar');
@@ -629,6 +673,7 @@ export function initAuth() {
         } else {
             _signedOutByUser = false;
             _guestChosen = false;
+            markAuthReady();
             document.getElementById('authModal')?.classList.add('show');
             document.getElementById('userStatusBar').style.display = 'none';
             const sessionBar = document.getElementById('sessionBar');

@@ -4573,9 +4573,9 @@ async function tabShellSuites() {
     // The six tabs, in the order the owner ruled. ARIA is part of the contract, not decoration: a
     // button without aria-controls pointing at its own panel is not a tab for a screen reader, and
     // the harness counts .tab-panel so a seventh (or a missing) panel fails here, at the page.
-    check('tab shell', 'eleven tabs, in order, each wired to one panel', () => {
-        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
-        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Schemes', 'Stats', 'Calibration', 'Demand distribution', 'Roles & Users', 'History'];
+    check('tab shell', 'twelve tabs, in order, each wired to one panel', () => {
+        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
+        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Schemes', 'Stats', 'Calibration', 'Demand distribution', 'Dictionary', 'Roles & Users', 'History'];
         assert(TABS.join(',') === expected.join(','), `TABS is ${TABS.join(',')}`);
         const buttons = [...stage.querySelectorAll('#tabBar .tab-btn')];
         const ids = buttons.map((b) => b.dataset.tab);
@@ -4584,7 +4584,7 @@ async function tabShellSuites() {
         names.forEach((name, i) => assert(buttons[i].textContent.includes(name), `tab ${i} does not read ${name}: ${buttons[i].textContent.trim()}`));
         assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
         assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
-        assert(stage.querySelectorAll('.tab-panel').length === 11, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelectorAll('.tab-panel').length === 12, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
         assert(stage.querySelector('#tabPanel-schemes #schemeControls'), 'the Schemes panel has no controls host');
         assert(stage.querySelector('#tabPanel-schemes #schemePreview'), 'the Schemes panel has no preview host');
         assert(stage.querySelector('#tabPanel-vehicles #vehicleModelsHost'), 'the Vehicles panel has no model host');

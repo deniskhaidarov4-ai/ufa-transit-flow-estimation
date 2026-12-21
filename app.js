@@ -13,7 +13,7 @@ import { renderRolesUsers } from './rolesUsers.js';
 import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
-import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster } from './firebase.js';
+import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster, fetchDictionaryOverrides } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import './diagnostics.js';
@@ -34,7 +34,7 @@ import './drawing.js';
 import { initSimulationPanel } from './simulationPanel.js';
 import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
-import { initI18n, t } from './i18n.js';
+import { initI18n, t, applyDictionaryOverrides } from './i18n.js';
 
 // Language first: translate the static sidebar, tab bar and scenario bar before any panel renders.
 initI18n();
@@ -817,6 +817,10 @@ import('./firebase.js').then(({ fetchGlobalConfig }) => {
         console.log("Global mirrors loaded from Firebase.");
     });
 });
+
+fetchDictionaryOverrides().then((data) => {
+    if (data) applyDictionaryOverrides(data);
+}).catch((e) => console.warn('Dictionary overrides not loaded:', e));
 
 window.setBusyLabel('grid', "Loading grids");
 Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (results) => {
