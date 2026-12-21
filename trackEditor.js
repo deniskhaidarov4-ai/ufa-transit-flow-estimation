@@ -28,7 +28,9 @@ import {
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
-    isLoopGeometry,
+    lineTrackPolylines, isLoopGeometry, lineIsClosedLoop, lineEndLoopsOf, lineEndConnectorPolylines, lineCrossoverPolylines,
+    DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
+    cleanEndLoopConfig, cleanCrossoverList,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
     profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM,
     MAX_CURVE_RADIUS_M, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems,
@@ -54,7 +56,11 @@ let point1HoverActive = false;
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
 function isPointToolActive() {
-    return !!editor && editor.tool !== 'stop' && editor.tool !== 'move';
+    return !!editor && editor.tool === 'point';
+}
+
+function isConnectorToolActive() {
+    return !!editor && editor.tool === 'connectors';
 }
 
 // A click near point 1 counts as a click on point 1. The radius is screen-space so it stays the
@@ -133,8 +139,11 @@ function refreshMapMarkers() {
     }).catch(() => {});
 }
 
-const EDITOR_TOOLS = ['point', 'stop', 'move'];
+const EDITOR_TOOLS = ['point', 'stop', 'move', 'connectors'];
 const pointToolHint = () => t('ui.geom.pointToolHint');
+const CONNECTOR_TOOL_HINT = 'Click a line end to turn its end loop on or off. Click the line to add a crossover. Click an existing loop or crossover to remove it.';
+const CLOSED_LINE_LOOP_MSG = 'End loops need free line ends. A closed line has no free ends.';
+const CONNECTOR_OFF_LINE_MSG = 'Click a line end to turn its loop on or off, or click the line to add a crossover.';
 
 function syncEditorToolToggle() {
     const tool = editor && EDITOR_TOOLS.includes(editor.tool) ? editor.tool : 'point';
@@ -148,6 +157,9 @@ function syncEditorToolToggle() {
     if (hint && editor) {
         if (tool === 'stop') hint.innerText = t('ui.geom.stopToolHint', { mode: modeLabel(editor.mode) });
         else if (tool === 'move') hint.innerText = t('ui.geom.moveToolHint');
+        else if (tool === 'connectors') hint.innerText = editor.doubleTrack === true
+            ? CONNECTOR_TOOL_HINT
+            : 'Turn on Double track to use the Connectors tool.';
         else hint.innerText = pointToolHint();
     }
 }
@@ -157,6 +169,7 @@ function setEditorTool(tool) {
     editor.tool = EDITOR_TOOLS.includes(tool) ? tool : 'point';
     setPoint1Hover(false);
     syncEditorToolToggle();
+    syncDoubleTrackControls();
     refreshPreview();
     refreshMapMarkers();
 }
@@ -184,6 +197,7 @@ function ensureModal() {
                 <button type="button" class="te-tool-btn" id="te_tool_point" data-te-tool="point" aria-pressed="true">${t('ui.geom.toolPoint')}</button>
                 <button type="button" class="te-tool-btn" id="te_tool_stop" data-te-tool="stop" aria-pressed="false">${t('ui.geom.toolStop')}</button>
                 <button type="button" class="te-tool-btn" id="te_tool_move" data-te-tool="move" aria-pressed="false">${t('ui.geom.toolMove')}</button>
+                <button type="button" class="te-tool-btn" id="te_tool_connectors" data-te-tool="connectors" aria-pressed="false">Connectors</button>
               </div>
               <div class="hint small" id="te_map_hint">${pointToolHint()}</div>
               <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
@@ -191,6 +205,21 @@ function ensureModal() {
                 <div style="flex:0 0 120px;"><label style="font-size:11px; font-weight:bold; display:block;">${t('ui.geom.designSpeed')}</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
                 <button id="te_remove_corner" class="cancel-btn" type="button">${t('ui.geom.removeLastPoint')}</button>
                 <button id="te_undo" class="cancel-btn" type="button" disabled>${t('ui.undo')}</button>
+              </div>
+              <label style="font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;"><input id="te_double" type="checkbox"> Double track (two parallel tracks; open ends allowed)</label>
+              <div id="te_loops_row" style="display:none; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px;">
+                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_start" type="checkbox"> Loop at start</label>
+                <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_start_depth" type="number" min="1" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_start_flare" type="number" min="0" step="1" style="width:60px"> m</label>
+                <span style="width:10px"></span>
+                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_end" type="checkbox"> Loop at end</label>
+                <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_end_depth" type="number" min="1" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_end_flare" type="number" min="0" step="1" style="width:60px"> m</label>
+              </div>
+              <div id="te_crossovers_row" style="display:none; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px;">
+                <span>Crossovers:</span>
+                <span id="te_crossover_list" style="display:inline-flex; gap:10px; flex-wrap:wrap; align-items:center;"></span>
+                <button id="te_crossover_add" type="button" class="cancel-btn" style="padding:2px 8px;">Add crossover</button>
               </div>
               <div id="te_corner_table"></div>
               <div id="te_segment_table"></div>
@@ -497,11 +526,135 @@ function restoreSnapshot(snapshot) {
     editor.selectedSegment = snapshot.selectedSegment;
 }
 
+function connectorControlsVisible() {
+    return !!editor && editor.doubleTrack === true && editor.tool === 'connectors';
+}
+
+function editorConnectorLine() {
+    return {
+        ...lineShape(), doubleTrack: editor.doubleTrack === true,
+        endLoops: editor.endLoops || null, crossovers: editor.crossovers || []
+    };
+}
+
+function syncLoopControls() {
+    if (!editor) return;
+    const row = document.getElementById('te_loops_row');
+    if (row) row.style.display = connectorControlsVisible() ? 'flex' : 'none';
+    for (const end of ['start', 'end']) {
+        const cfg = editor.endLoops[end] || null;
+        const check = document.getElementById(`te_loop_${end}`);
+        const depth = document.getElementById(`te_loop_${end}_depth`);
+        const flare = document.getElementById(`te_loop_${end}_flare`);
+        if (check) check.checked = !!cfg;
+        if (depth) { depth.disabled = !cfg; depth.value = cfg ? cfg.depthM : DOUBLE_TRACK_LOOP_DEPTH_M; }
+        if (flare) { flare.disabled = !cfg; flare.value = cfg ? cfg.flareM : DOUBLE_TRACK_LOOP_FLARE_M; }
+    }
+}
+
+function toggleLoop(end, on) {
+    if (!editor) return false;
+    if (on && lineIsClosedLoop(lineShape())) {
+        setStatusText(CLOSED_LINE_LOOP_MSG, '#856404');
+        syncLoopControls();
+        return false;
+    }
+    if (!on) {
+        editor.endLoops[end] = null;
+    } else {
+        const depthEl = document.getElementById(`te_loop_${end}_depth`);
+        const flareEl = document.getElementById(`te_loop_${end}_flare`);
+        editor.endLoops[end] = cleanEndLoopConfig({
+            depthM: Number(depthEl && depthEl.value),
+            flareM: Number(flareEl && flareEl.value)
+        });
+    }
+    syncLoopControls();
+    refreshPreview();
+    return true;
+}
+
+function changeLoopField(end, field, value) {
+    if (!editor || !editor.endLoops || !editor.endLoops[end]) return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    if (field === 'depthM' && !(n > 0)) return;
+    if (field === 'flareM' && n < 0) return;
+    editor.endLoops[end][field] = n;
+    refreshPreview();
+}
+
+function cleanEditorEndLoops() {
+    if (!editor || editor.doubleTrack !== true) return null;
+    const start = cleanEndLoopConfig(editor.endLoops && editor.endLoops.start);
+    const end = cleanEndLoopConfig(editor.endLoops && editor.endLoops.end);
+    if (!start && !end) return null;
+    const out = {};
+    if (start) out.start = start;
+    if (end) out.end = end;
+    return out;
+}
+
+function syncCrossoverControls() {
+    if (!editor) return;
+    const row = document.getElementById('te_crossovers_row');
+    if (row) row.style.display = connectorControlsVisible() ? 'flex' : 'none';
+    const list = document.getElementById('te_crossover_list');
+    if (!list) return;
+    const items = Array.isArray(editor.crossovers) ? editor.crossovers : [];
+    list.innerHTML = items.map((item, i) => `<span style="display:inline-flex; gap:4px; align-items:center;">
+        chainage <input type="number" data-cross-field="chainageM" data-cross-index="${i}" min="0" step="1" value="${item.chainageM}" style="width:70px"> m
+        length <input type="number" data-cross-field="lengthM" data-cross-index="${i}" min="1" step="1" value="${item.lengthM}" style="width:60px"> m
+        <button type="button" class="cancel-btn" data-cross-remove="${i}" style="padding:2px 7px;">Remove</button>
+    </span>`).join('');
+}
+
+function syncDoubleTrackControls() {
+    syncLoopControls();
+    syncCrossoverControls();
+}
+
+function addCrossover() {
+    if (!editor) return;
+    const geometry = buildTrackGeometry({ nodes: editor.nodes, segments: editor.segments }, editor.rules, editor.speedKmH);
+    if (!geometry.ok) {
+        setStatusText('Add a line shape first, then add a crossover.', '#c92a2a');
+        return;
+    }
+    const chainageM = Math.round(geometry.lengthM / 2);
+    const lengthM = Math.min(DOUBLE_TRACK_CROSSOVER_LENGTH_M, Math.floor(2 * Math.min(chainageM, geometry.lengthM - chainageM)));
+    if (!(lengthM >= 1)) {
+        setStatusText('The line is too short for a crossover.', '#c92a2a');
+        return;
+    }
+    if (!Array.isArray(editor.crossovers)) editor.crossovers = [];
+    editor.crossovers = cleanCrossoverList(editor.crossovers.concat([{ chainageM, lengthM }]));
+    syncCrossoverControls();
+    refreshPreview();
+    setStatusText(`Crossover added at ${chainageM} m.`, '#2b8a3e');
+}
+
+function changeCrossoverField(index, field, value) {
+    if (!editor || !Array.isArray(editor.crossovers) || !editor.crossovers[index]) return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    if (field === 'chainageM' && n < 0) return;
+    if (field === 'lengthM' && !(n > 0)) return;
+    editor.crossovers[index][field] = n;
+    refreshPreview();
+}
+
+function cleanEditorCrossovers() {
+    if (!editor || editor.doubleTrack !== true) return [];
+    return cleanCrossoverList(editor.crossovers);
+}
+
 function draftSignature() {
     if (!editor) return '';
     return JSON.stringify({
         mode: editor.mode, name: editor.name, nodes: editor.nodes, segments: editor.segments,
-        rules: editor.rules, speedKmH: editor.speedKmH
+        rules: editor.rules, speedKmH: editor.speedKmH, doubleTrack: editor.doubleTrack === true,
+        endLoops: editor.endLoops || null, crossovers: editor.crossovers || []
     });
 }
 
@@ -1063,7 +1216,8 @@ function renderMapPreview(geometry, options = {}) {
     const layer = ensurePreviewLayer();
     layer.clearLayers();
     const keepMarkers = !!options.keepMarkers;
-    const pointTool = editor.tool !== 'stop' && editor.tool !== 'move';
+    const pointTool = isPointToolActive();
+    const connectorTool = isConnectorToolActive();
     const color = modeColor(editor.mode);
     const pane = PREVIEW_PANE;
 
@@ -1072,21 +1226,33 @@ function renderMapPreview(geometry, options = {}) {
     // connected point on the active line (its first point when the line is empty).
     for (const line of otherLinesOfMode()) {
         const otherGeometry = lineGeometryFor(line);
-        const pts = otherGeometry.ok
-            ? otherGeometry.polyline
-            : (line.nodes || []).map(n => [Number(n.lat), Number(n.lon)]);
-        if (pts.length < 2 || pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
-        const option = L.polyline(pts, {
-            pane, color, weight: 5, opacity: 0.22, dashArray: '5 5',
-            interactive: pointTool, bubblingMouseEvents: false, className: 'te-host-line'
-        }).addTo(layer);
-        if (!pointTool) continue;
+        const ptsList = otherGeometry.ok
+            ? [...lineTrackPolylines(line, otherGeometry), ...lineEndConnectorPolylines(line, otherGeometry).map(item => item.points)]
+            : [(line.nodes || []).map(n => [Number(n.lat), Number(n.lon)])];
+        const hostOptions = [];
+        for (const pts of ptsList) {
+            if (pts.length < 2 || pts.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
+            hostOptions.push(L.polyline(pts, {
+                pane, color, weight: 3, opacity: 0.22, dashArray: '5 5',
+                interactive: pointTool, bubblingMouseEvents: false, className: 'te-host-line'
+            }).addTo(layer));
+        }
+        if (!pointTool || !hostOptions.length) continue;
         const snapOnHost = (latlng) => {
             if (!latlng) return null;
             const snap = projectStopOnLine(line, currentRule(), latlng.lat, latlng.lng, editor.speedKmH);
             return snap.ok ? { lat: snap.lat, lon: snap.lon } : null;
         };
         let snapMarker = null;
+        const setHostHover = (hover) => {
+            for (const option of hostOptions) {
+                option.setStyle(hover
+                    ? { opacity: 0.9, weight: 4, dashArray: '8 5' }
+                    : { opacity: 0.22, weight: 3, dashArray: '5 5' });
+                const el = option.getElement && option.getElement();
+                if (el) el.classList.toggle('te-host-line-hover', hover);
+            }
+        };
         const showHostSnap = (latlng) => {
             const snap = snapOnHost(latlng);
             if (!snap) return;
@@ -1098,48 +1264,102 @@ function renderMapPreview(geometry, options = {}) {
             } else snapMarker.setLatLng([snap.lat, snap.lon]);
         };
         const clearHostHover = () => {
-            option.setStyle({ opacity: 0.22, weight: 5, dashArray: '5 5' });
-            const el = option.getElement && option.getElement();
-            if (el) el.classList.remove('te-host-line-hover');
+            setHostHover(false);
             if (snapMarker) { layer.removeLayer(snapMarker); snapMarker = null; }
         };
-        option.on('mouseover', (ev) => {
-            option.setStyle({ opacity: 0.9, weight: 6, dashArray: '8 5' });
-            const el = option.getElement && option.getElement();
-            if (el) el.classList.add('te-host-line-hover');
-            showHostSnap(ev.latlng);
-        });
-        option.on('mousemove', (ev) => showHostSnap(ev.latlng));
-        option.on('mouseout', clearHostHover);
-        option.on('click', (ev) => {
-            if (!editor) return;
-            L.DomEvent.stopPropagation(ev);
-            const snap = snapOnHost(ev.latlng);
-            if (!snap) return;
-            handleGeometryEditorMapClick(L.latLng(snap.lat, snap.lon));
-        });
+        for (const option of hostOptions) {
+            option.on('mouseover', (ev) => {
+                setHostHover(true);
+                showHostSnap(ev.latlng);
+            });
+            option.on('mousemove', (ev) => showHostSnap(ev.latlng));
+            option.on('mouseout', clearHostHover);
+            option.on('click', (ev) => {
+                if (!editor) return;
+                L.DomEvent.stopPropagation(ev);
+                const snap = snapOnHost(ev.latlng);
+                if (!snap) return;
+                handleGeometryEditorMapClick(L.latLng(snap.lat, snap.lon));
+            });
+        }
     }
 
     if (editor.nodes.length >= 2) {
         if (geometry.ok && geometry.polyline.length >= 2) {
-            L.polyline(geometry.polyline, {
-                pane, color, weight: 5, opacity: 0.9, interactive: false
-            }).addTo(layer);
-            if (!keepMarkers && pointTool) {
-                const hit = L.polyline(geometry.polyline, {
-                    pane, color: '#000', weight: 18, opacity: 0.001,
-                    interactive: true, bubblingMouseEvents: false
+            const trackPolylines = lineTrackPolylines({ doubleTrack: editor.doubleTrack }, geometry);
+            if (editor.doubleTrack) {
+                L.polyline(geometry.polyline, {
+                    pane, color, weight: 1, opacity: 0.35, dashArray: '2 5', interactive: false
                 }).addTo(layer);
-                hit.on('click', (ev) => {
-                    if (!editor) return;
-                    L.DomEvent.stopPropagation(ev);
-                    if (isNearFirstPoint(ev.latlng)) {
-                        handleGeometryEditorMapClick(ev.latlng);
-                        return;
-                    }
-                    addPointOnLine(ev.latlng);
-                });
-                if (hit.bindTooltip) hit.bindTooltip(t('ui.geom.clickToAddPoint'), { sticky: true });
+            }
+            const connectorLine = editorConnectorLine();
+            for (const loop of lineEndConnectorPolylines(connectorLine, geometry)) {
+                L.polyline(loop.points, {
+                    pane, color, weight: connectorTool ? 4 : 3, opacity: 0.9, interactive: false
+                }).addTo(layer);
+                if (!keepMarkers && connectorTool) {
+                    const hit = L.polyline(loop.points, {
+                        pane, color: '#000', weight: 16, opacity: 0.001,
+                        interactive: true, bubblingMouseEvents: false
+                    }).addTo(layer);
+                    hit.on('click', (ev) => {
+                        if (!editor) return;
+                        L.DomEvent.stopPropagation(ev);
+                        toggleLoop(loop.end, false);
+                        setStatusText(`${loop.end === 'start' ? 'Start' : 'End'} loop turned off.`, '#2b8a3e');
+                    });
+                    if (hit.bindTooltip) hit.bindTooltip(`Click to turn the ${loop.end} loop off`, { sticky: true });
+                }
+            }
+            for (const crossover of lineCrossoverPolylines(connectorLine, geometry)) {
+                L.polyline(crossover.points, {
+                    pane, color, weight: connectorTool ? 4 : 3, opacity: 0.9, interactive: false
+                }).addTo(layer);
+                if (!keepMarkers && connectorTool) {
+                    const hit = L.polyline(crossover.points, {
+                        pane, color: '#000', weight: 16, opacity: 0.001,
+                        interactive: true, bubblingMouseEvents: false
+                    }).addTo(layer);
+                    hit.on('click', (ev) => {
+                        if (!editor) return;
+                        L.DomEvent.stopPropagation(ev);
+                        const items = cleanCrossoverList(editor.crossovers);
+                        const i = items.findIndex(c => c.chainageM === crossover.chainageM && c.lengthM === crossover.lengthM);
+                        if (i >= 0) {
+                            const removed = items.splice(i, 1)[0];
+                            editor.crossovers = items;
+                            syncCrossoverControls();
+                            refreshPreview();
+                            setStatusText(`Crossover at ${Math.round(removed.chainageM)} m removed.`, '#2b8a3e');
+                        }
+                    });
+                    if (hit.bindTooltip) hit.bindTooltip('Click to remove this crossover', { sticky: true });
+                }
+            }
+            for (const pts of trackPolylines) {
+                L.polyline(pts, {
+                    pane, color, weight: 3, opacity: 0.9, interactive: false
+                }).addTo(layer);
+                if (!keepMarkers && (pointTool || connectorTool)) {
+                    const hit = L.polyline(pts, {
+                        pane, color: '#000', weight: 16, opacity: 0.001,
+                        interactive: true, bubblingMouseEvents: false
+                    }).addTo(layer);
+                    hit.on('click', (ev) => {
+                        if (!editor) return;
+                        L.DomEvent.stopPropagation(ev);
+                        if (isConnectorToolActive()) {
+                            handleGeometryEditorMapClick(ev.latlng);
+                            return;
+                        }
+                        if (isNearFirstPoint(ev.latlng)) {
+                            handleGeometryEditorMapClick(ev.latlng);
+                            return;
+                        }
+                        addPointOnLine(ev.latlng);
+                    });
+                    if (hit.bindTooltip) hit.bindTooltip(isConnectorToolActive() ? 'Click to add a crossover' : 'Click to add a point', { sticky: true });
+                }
             }
         } else {
             const skeleton = editor.nodes
@@ -1287,7 +1507,13 @@ function refreshPreview() {
         if (geometry.ok) {
             const cap = geometry.curveCapKmH != null ? t('ui.geom.curveCap', { speed: Math.round(geometry.curveCapKmH) }) : '';
             const first = editor.nodes[0], last = editor.nodes[editor.nodes.length - 1];
-            summary.innerText = t('ui.geom.summaryOk', { length: Math.round(geometry.lengthM), cap, points: editor.nodes.length, segments: editor.segments.length, span: Math.round(Math.abs(last.lat - first.lat) * METERS_PER_DEG_LAT) });
+            const activeLoops = lineEndLoopsOf(editorConnectorLine());
+            const connectorNames = ['start', 'end'].filter(end => activeLoops[end]).map(end => `${end} loop`);
+            const crossoverNames = editor.doubleTrack
+                ? cleanCrossoverList(editor.crossovers).map(c => `crossover ${Math.round(c.chainageM)} m`)
+                : [];
+            const extra = `${editor.doubleTrack ? ' · double track' : ''}${connectorNames.length ? ' · ' + connectorNames.join(' + ') : ''}${crossoverNames.length ? ' · ' + crossoverNames.join(' + ') : ''}`;
+            summary.innerText = t('ui.geom.summaryOk', { length: Math.round(geometry.lengthM), cap, points: editor.nodes.length, segments: editor.segments.length, span: Math.round(Math.abs(last.lat - first.lat) * METERS_PER_DEG_LAT) }) + extra;
         } else if (editor.nodes.length >= 2) {
             summary.innerText = t('ui.geom.summaryNoShape', { points: editor.nodes.length, segments: editor.segments.length });
         } else {
@@ -1432,6 +1658,16 @@ function wireModal() {
             return;
         }
         if (ev.target.id === 'te_undo') { undoLastEdit(); return; }
+        if (ev.target.id === 'te_crossover_add') { addCrossover(); return; }
+        if (ev.target.hasAttribute && ev.target.hasAttribute('data-cross-remove')) {
+            const i = Number(ev.target.getAttribute('data-cross-remove'));
+            if (editor && Array.isArray(editor.crossovers) && editor.crossovers[i]) {
+                editor.crossovers.splice(i, 1);
+                syncCrossoverControls();
+                refreshPreview();
+            }
+            return;
+        }
         if (ev.target.id === 'te_rule_add') {
             if (!editor || !RULE_MODES.includes(editor.mode)) return;
             const rows = editor.rules.speedByRadius || [];
@@ -1465,6 +1701,8 @@ function wireModal() {
             loadEditor({ mode: t.value, existing: null });
             return;
         }
+        if (t.id === 'te_double') { editor.doubleTrack = !!t.checked; syncEditorToolToggle(); syncDoubleTrackControls(); refreshPreview(); return; }
+        if (t.id === 'te_loop_start' || t.id === 'te_loop_end') { toggleLoop(t.id === 'te_loop_start' ? 'start' : 'end', !!t.checked); return; }
         if (t.id === 'te_line') {
             const currentValue = editor.lineId || '__new__';
             if (t.value === currentValue) return;
@@ -1508,6 +1746,16 @@ function wireModal() {
         if (!editor) return;
         const t = ev.target;
         if (t.id === 'te_name') { editor.name = t.value; return; }
+        if (t.id === 'te_double') { editor.doubleTrack = !!t.checked; syncEditorToolToggle(); syncDoubleTrackControls(); refreshPreview(); return; }
+        if (t.hasAttribute && t.hasAttribute('data-cross-field')) {
+            changeCrossoverField(Number(t.getAttribute('data-cross-index')), t.getAttribute('data-cross-field'), t.value);
+            return;
+        }
+        if (/^te_loop_(start|end)_(depth|flare)$/.test(t.id || '')) {
+            const parts = t.id.split('_');
+            changeLoopField(parts[2], parts[3] === 'depth' ? 'depthM' : 'flareM', t.value);
+            return;
+        }
         if (t.id === 'te_speed') {
             editor.speedKmH = Number(t.value) > 0 ? Number(t.value) : 20;
             refreshPreview(); return;
@@ -1601,6 +1849,12 @@ function loadEditor({ mode, existing }) {
         segments,
         rules: ruleFor(wanted),
         speedKmH: defaultSpeed(wanted),
+        doubleTrack: existing ? existing.doubleTrack === true : false,
+        endLoops: existing ? {
+            start: cleanEndLoopConfig(existing.endLoops && existing.endLoops.start),
+            end: cleanEndLoopConfig(existing.endLoops && existing.endLoops.end)
+        } : { start: null, end: null },
+        crossovers: existing ? cleanCrossoverList(existing.crossovers) : [],
         selectedNode: null,
         selectedSegment: null,
         tool: 'point',
@@ -1619,6 +1873,9 @@ function loadEditor({ mode, existing }) {
     syncEditorToolToggle();
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
+    const doubleInput = document.getElementById('te_double');
+    if (doubleInput) doubleInput.checked = editor.doubleTrack === true;
+    syncDoubleTrackControls();
     commitDraftBaseline();
     renderTables();
     renderRules();
@@ -1626,14 +1883,68 @@ function loadEditor({ mode, existing }) {
     refreshMapMarkers();
 }
 
+// Connectors tool click: toggle the nearest end loop, or add a crossover at the clicked chainage.
+// It never adds a point.
+function handleConnectorToolClick(latlng) {
+    if (!editor.doubleTrack) {
+        setStatusText('Turn on Double track to use the Connectors tool.', '#856404');
+        return { action: 'connector', reason: 'not-double-track' };
+    }
+    const geometry = buildTrackGeometry({ nodes: editor.nodes, segments: editor.segments }, editor.rules, editor.speedKmH);
+    if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) {
+        setStatusText('Add a line shape first, then use the Connectors tool.', '#c92a2a');
+        return { action: 'connector', reason: 'no-shape' };
+    }
+    const clickPt = map.latLngToContainerPoint([Number(latlng.lat), Number(latlng.lng)]);
+    const first = geometry.polyline[0];
+    const last = geometry.polyline[geometry.polyline.length - 1];
+    const firstPt = map.latLngToContainerPoint([first[0], first[1]]);
+    const lastPt = map.latLngToContainerPoint([last[0], last[1]]);
+    const dStart = Math.hypot(clickPt.x - firstPt.x, clickPt.y - firstPt.y);
+    const dEnd = Math.hypot(clickPt.x - lastPt.x, clickPt.y - lastPt.y);
+    const END_HIT_PX = 26;
+    if (Math.min(dStart, dEnd) <= END_HIT_PX) {
+        const end = dStart <= dEnd ? 'start' : 'end';
+        const on = !(editor.endLoops && editor.endLoops[end]);
+        if (!toggleLoop(end, on)) return { action: 'connector', reason: 'closed-line' };
+        setStatusText(`${end === 'start' ? 'Start' : 'End'} loop turned ${on ? 'on' : 'off'}.`, '#2b8a3e');
+        return { action: 'connector', changed: 'loop', end, on };
+    }
+    const snap = projectStopOnLine(lineShape(), currentRule(), Number(latlng.lat), Number(latlng.lng), editor.speedKmH);
+    const snapPt = snap.ok ? map.latLngToContainerPoint([snap.lat, snap.lon]) : null;
+    if (!snap.ok || Math.hypot(clickPt.x - snapPt.x, clickPt.y - snapPt.y) > 18) {
+        setStatusText(CONNECTOR_OFF_LINE_MSG, '#856404');
+        return { action: 'connector', reason: 'off-line' };
+    }
+    const chainageM = Math.round(snap.chainageM);
+    const available = 2 * Math.min(chainageM, geometry.lengthM - chainageM);
+    const lengthM = Math.min(DOUBLE_TRACK_CROSSOVER_LENGTH_M, Math.floor(available));
+    if (!(lengthM >= 2)) {
+        setStatusText('Click farther from the line ends to add a crossover.', '#856404');
+        return { action: 'connector', reason: 'too-close-to-end' };
+    }
+    const items = cleanCrossoverList(editor.crossovers);
+    if (items.some(c => Math.abs(c.chainageM - chainageM) <= c.lengthM / 2)) {
+        setStatusText('A crossover already covers this chainage. Click the crossover to remove it.', '#856404');
+        return { action: 'connector', reason: 'overlap' };
+    }
+    editor.crossovers = cleanCrossoverList(items.concat([{ chainageM, lengthM }]));
+    syncCrossoverControls();
+    refreshPreview();
+    setStatusText(`Crossover added at ${chainageM} m.`, '#2b8a3e');
+    return { action: 'connector', changed: 'crossover', chainageM, lengthM };
+}
+
 // The map calls this on every click while the geometry editor is open. "Add a point" adds the
 // next point (a click along the current heading extends a straight, any other click adds a
 // tangent curve through the clicked point). "Add a stop" places an orphan stop of the editor's
 // mode. "Move a stop" does nothing on click; stops can only be dragged in that tool.
+// "Connectors" turns end loops on or off and adds or removes crossovers.
 export function handleGeometryEditorMapClick(latlng, options = {}) {
     if (!editor || !latlng) return null;
     if (editor.tool === 'move') return { action: 'move' };
     if (editor.tool === 'stop') return { action: 'stop', mode: editor.mode };
+    if (editor.tool === 'connectors') return handleConnectorToolClick(latlng);
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
 
@@ -1947,7 +2258,7 @@ function addHostJunctionNodes(activeLine) {
     return problems;
 }
 
-function saveTrackEditor(options = {}) {
+async function saveTrackEditor(options = {}) {
     if (!editor) return { ok: false, reason: 'no editor open' };
     const asBlueprint = options.blueprint === true;
     const mode = editor.mode;
@@ -2009,8 +2320,14 @@ function saveTrackEditor(options = {}) {
     }
     // The saved workspace normaliser must keep this exact shape. Refuse before overwriting a
     // saved line when the chain is malformed, such as duplicate node ids or a broken segment link.
+    const savedEndLoops = cleanEditorEndLoops();
+    const savedCrossovers = cleanEditorCrossovers();
     const normalizedCandidate = normalizeTrackLines([{
-        id: editor.lineId || 'draft', name, mode, nodes, segments, ...(asBlueprint ? { blueprint: true } : {})
+        id: editor.lineId || 'draft', name, mode, nodes, segments,
+        ...(asBlueprint ? { blueprint: true } : {}),
+        ...(editor.doubleTrack ? { doubleTrack: true } : {}),
+        ...(savedEndLoops ? { endLoops: savedEndLoops } : {}),
+        ...(savedCrossovers.length ? { crossovers: savedCrossovers } : {})
     }]);
     if (normalizedCandidate.length !== 1
         || normalizedCandidate[0].nodes.length !== nodes.length
@@ -2032,9 +2349,15 @@ function saveTrackEditor(options = {}) {
         line.segments = segments;
         delete line.needsReview;
         if (asBlueprint) line.blueprint = true; else delete line.blueprint;
+        if (editor.doubleTrack) line.doubleTrack = true; else delete line.doubleTrack;
+        if (savedEndLoops) line.endLoops = savedEndLoops; else delete line.endLoops;
+        if (savedCrossovers.length) line.crossovers = savedCrossovers; else delete line.crossovers;
     } else {
         line = { id: newTrackLineId(), name, mode, nodes, segments };
         if (asBlueprint) line.blueprint = true;
+        if (editor.doubleTrack) line.doubleTrack = true;
+        if (savedEndLoops) line.endLoops = savedEndLoops;
+        if (savedCrossovers.length) line.crossovers = savedCrossovers;
         state.trackLines.push(line);
     }
     if (cleanRule) {
@@ -2066,7 +2389,7 @@ function saveTrackEditor(options = {}) {
     // A finished line must have no free ends. The line itself must loop back to its start, or
     // both ends must connect to other lines. The same rule applies to its connected network.
     // A blueprint line skips this check; routes can still use it.
-    if (!asBlueprint) {
+    if (!asBlueprint && !editor.doubleTrack) {
         const closureProblems = lineClosureProblems(state.trackLines, [line.id]);
         if (closureProblems.length) {
             const details = closureProblems
@@ -2204,7 +2527,17 @@ function saveTrackEditor(options = {}) {
         }
     }
     const savedId = line.id;
-    saveState(false, { immediate: true });
+    let saved = true;
+    try {
+        saved = await saveState(false, { immediate: true });
+    } catch (error) {
+        console.warn('[geometry] save failed', error);
+        saved = false;
+    }
+    if (saved === false) {
+        setStatusText('Not saved to the workspace. Check that the workspace is open, unlocked and you can edit it, then press Save line again.', '#c92a2a');
+        return { ok: false, reason: 'the workspace did not save this line', lineId: savedId, line };
+    }
     try { window.updateUI && window.updateUI(); } catch (_) {}
     import('./map.js').then(m => {
         try { m.updateAllLayerVisibilities && m.updateAllLayerVisibilities(); m.drawAllRoutes && m.drawAllRoutes(); } catch (_) {}

@@ -18,6 +18,13 @@ const JOIN_DEDUPE_M = 0.05;
 // A curve tighter than this is still a curve. Above it, a piece that stays smooth as a straight
 // becomes one instead.
 export const MAX_CURVE_RADIUS_M = 100000;
+// Distance between the two track centre lines of a double track line, in metres (centre to centre).
+export const DOUBLE_TRACK_SPACING_M = 4.1;
+// Default size of the loop that joins the two tracks at an end of a double track line.
+export const DOUBLE_TRACK_LOOP_DEPTH_M = 12;
+export const DOUBLE_TRACK_LOOP_FLARE_M = 0;
+// Default length of a mid-line crossover between the two tracks, in metres.
+export const DOUBLE_TRACK_CROSSOVER_LENGTH_M = 30;
 
 // A closed loop has one segment per point: the last segment goes from the last point
 // back to point 1. The points stay unique, so no duplicate point sits on point 1.
@@ -589,6 +596,212 @@ export function buildTrackGeometry(line, curveRule, routeSpeedKmH = 20) {
     return { ok: true, errors: [], polyline, lengthM, curveCapKmH, arcs, segments: info };
 }
 
+// Shift a polyline sideways by offsetM. Positive is to the right of the direction of travel
+// (east then south), negative is to the left. The centreline stays the chainage reference.
+export function offsetPolylineM(polyline, offsetM) {
+    if (!Array.isArray(polyline) || polyline.length < 2) return polyline;
+    const shift = Number(offsetM);
+    if (!Number.isFinite(shift) || Math.abs(shift) < 1e-9) return polyline;
+    const proj = makeProjection(polyline.map(([lat, lon]) => ({ lat, lon })));
+    const ms = polyline.map(([lat, lon]) => proj.toM(lat, lon));
+    const out = [];
+    for (let i = 0; i < ms.length; i++) {
+        const prev = ms[Math.max(0, i - 1)];
+        const next = ms[Math.min(ms.length - 1, i + 1)];
+        const dx = next.x - prev.x;
+        const dy = next.y - prev.y;
+        const length = Math.hypot(dx, dy);
+        if (!(length > 1e-9)) {
+            out.push([polyline[i][0], polyline[i][1]]);
+            continue;
+        }
+        const nx = dy / length;
+        const ny = -dx / length;
+        out.push(proj.toLatLon({ x: ms[i].x + nx * shift, y: ms[i].y + ny * shift }));
+    }
+    return out;
+}
+
+// Polylines for drawing a line: one centreline for a single track, two parallel tracks for a
+// double track line. Both tracks have the same chainage as the centreline.
+function trackSpacingM(value) {
+    const n = Number(value);
+    return n > 0 ? n : DOUBLE_TRACK_SPACING_M;
+}
+
+export function lineTrackPolylines(line, geometry, spacingM = DOUBLE_TRACK_SPACING_M) {
+    if (!geometry || !geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) return [];
+    if (!line || line.doubleTrack !== true) return [geometry.polyline];
+    const spacing = trackSpacingM(spacingM);
+    return [
+        offsetPolylineM(geometry.polyline, -spacing / 2),
+        offsetPolylineM(geometry.polyline, spacing / 2)
+    ];
+}
+
+// One end loop of a double track line: { depthM, flareM }. depthM is how far the loop reaches
+// past the line end along the line direction. flareM widens the turning circle beyond the track
+// spacing; any radius is allowed (0 gives a circle of radius spacing / 2). Bad fields use defaults.
+export function cleanEndLoopConfig(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const depth = Number(value.depthM);
+    const flare = Number(value.flareM);
+    return {
+        depthM: Number.isFinite(depth) && depth > 0 ? depth : DOUBLE_TRACK_LOOP_DEPTH_M,
+        flareM: Number.isFinite(flare) && flare >= 0 ? flare : DOUBLE_TRACK_LOOP_FLARE_M
+    };
+}
+
+// Which ends of this line have a loop: { start, end }, each null or { depthM, flareM }.
+// A closed centreline loop has no free ends, so it gets no end loops.
+export function lineEndLoopsOf(line) {
+    if (!line || line.doubleTrack !== true) return { start: null, end: null };
+    if (lineIsClosedLoop(line)) return { start: null, end: null };
+    const raw = line.endLoops || {};
+    return { start: cleanEndLoopConfig(raw.start), end: cleanEndLoopConfig(raw.end) };
+}
+
+// One mid-line crossover: { chainageM, lengthM }. It joins the two tracks at chainageM and
+// spans lengthM along the centreline. Bad or missing fields use defaults; a crossover without
+// a valid chainage is dropped.
+export function cleanCrossoverConfig(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const chainageM = Number(value.chainageM);
+    const lengthM = Number(value.lengthM);
+    if (!Number.isFinite(chainageM) || chainageM < 0) return null;
+    return { chainageM, lengthM: Number.isFinite(lengthM) && lengthM > 0 ? lengthM : DOUBLE_TRACK_CROSSOVER_LENGTH_M };
+}
+
+export function cleanCrossoverList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+        const cfg = cleanCrossoverConfig(item);
+        if (cfg) out.push(cfg);
+    }
+    out.sort((a, b) => a.chainageM - b.chainageM);
+    return out;
+}
+
+// Crossovers of a double track line, sorted by chainage.
+export function lineCrossoversOf(line) {
+    if (!line || line.doubleTrack !== true) return [];
+    return cleanCrossoverList(line.crossovers);
+}
+
+function cubicBezierPoint(p0, p1, p2, p3, t) {
+    const u = 1 - t;
+    const a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+    return {
+        x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+        y: a * p0.y + b * p1.y + c * p2.y + d * p3.y
+    };
+}
+
+// Curve of one end loop in lat/lon. The loop starts at the right-hand track end, leaves along
+// the outward direction, turns round a circle and returns to the left-hand track end. Its
+// shape matches the offset track ends so there is no step at the joint.
+function endLoopPolyline(polyline, end, spacingM, cfg) {
+    const proj = makeProjection(polyline.map(([lat, lon]) => ({ lat, lon })));
+    const ptsM = polyline.map(([lat, lon]) => proj.toM(lat, lon));
+    if (ptsM.length < 2) return null;
+    let endpoint, outward;
+    if (end === 'end') {
+        endpoint = ptsM[ptsM.length - 1];
+        outward = unit(sub(endpoint, ptsM[ptsM.length - 2]));
+    } else {
+        endpoint = ptsM[0];
+        const forward = unit(sub(ptsM[1], endpoint));
+        outward = { x: -forward.x, y: -forward.y };
+    }
+    // v is to the right of the outward direction. P0 is on that side, P3 on the other side.
+    const v = { x: outward.y, y: -outward.x };
+    const half = spacingM / 2;
+    const depth = Math.max(cfg.depthM, half);
+    const radius = half + Math.max(cfg.flareM, 0);
+    const kappa = 0.5522847498;
+    const along = Math.max(depth - radius, 0) + kappa * radius;
+    const across = kappa * radius;
+    const p0 = add(endpoint, mul(v, half));
+    const p3 = add(endpoint, mul(v, -half));
+    const apex = add(endpoint, mul(outward, depth));
+    const p1 = add(p0, mul(outward, along));
+    const p2 = add(apex, mul(v, across));
+    const p4 = add(apex, mul(v, -across));
+    const p5 = add(p3, mul(outward, along));
+    const steps = 16;
+    const out = [];
+    for (let i = 0; i <= steps; i++) out.push(cubicBezierPoint(p0, p1, p2, apex, i / steps));
+    for (let i = 1; i <= steps; i++) out.push(cubicBezierPoint(apex, p4, p5, p3, i / steps));
+    return out.map(p => proj.toLatLon(p));
+}
+
+// Connector polylines for drawing a double track line: one entry for each enabled end loop,
+// { end: 'start' | 'end', points }. Points run in the travel order through the loop:
+// right track end -> loop -> left track end (start side runs left track -> right track).
+export function lineEndConnectorPolylines(line, geometry, spacingM = DOUBLE_TRACK_SPACING_M) {
+    const out = [];
+    if (!geometry || !geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) return out;
+    const loops = lineEndLoopsOf(line);
+    const spacing = trackSpacingM(spacingM);
+    for (const end of ['start', 'end']) {
+        if (!loops[end]) continue;
+        const points = endLoopPolyline(geometry.polyline, end, spacing, loops[end]);
+        if (points && points.length >= 2) out.push({ end, points });
+    }
+    return out;
+}
+
+function crossoverPolyline(ms, cumulative, proj, cfg, spacingM) {
+    const total = cumulative[cumulative.length - 1];
+    const half = cfg.lengthM / 2;
+    const a = cfg.chainageM - half;
+    const b = cfg.chainageM + half;
+    if (a < -1e-6 || b > total + 1e-6) return null;
+    const frameAt = (chainageM) => {
+        const want = clamp(chainageM, 0, total);
+        let i = 1;
+        while (i < ms.length - 1 && cumulative[i] < want) i++;
+        const segLen = cumulative[i] - cumulative[i - 1];
+        const d = sub(ms[i], ms[i - 1]);
+        const t = segLen > 0 ? clamp((want - cumulative[i - 1]) / segLen, 0, 1) : 0;
+        return { p: add(ms[i - 1], mul(d, t)), u: unit(d) };
+    };
+    const start = frameAt(a);
+    const finish = frameAt(b);
+    const halfSpacing = spacingM / 2;
+    const rightNormal = (f) => ({ x: f.u.y, y: -f.u.x });
+    const p0 = add(start.p, mul(rightNormal(start), halfSpacing));
+    const p3 = add(finish.p, mul(rightNormal(finish), -halfSpacing));
+    const k = 0.5522847498 * half;
+    const p1 = add(p0, mul(start.u, k));
+    const p2 = add(p3, mul(finish.u, -k));
+    const steps = 20;
+    const out = [];
+    for (let i = 0; i <= steps; i++) out.push(proj.toLatLon(cubicBezierPoint(p0, p1, p2, p3, i / steps)));
+    return out;
+}
+
+// Crossover polylines for drawing a double track line: one entry for each crossover that fits
+// on the line, { chainageM, lengthM, points }. Points run in the travel order right track ->
+// left track going from start to end. Chainage stays metres on the centreline.
+export function lineCrossoverPolylines(line, geometry, spacingM = DOUBLE_TRACK_SPACING_M) {
+    const out = [];
+    if (!geometry || !geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) return out;
+    const crossovers = lineCrossoversOf(line);
+    if (!crossovers.length) return out;
+    const spacing = trackSpacingM(spacingM);
+    const proj = makeProjection(geometry.polyline.map(([lat, lon]) => ({ lat, lon })));
+    const ms = geometry.polyline.map(([lat, lon]) => proj.toM(lat, lon));
+    const cumulative = [0];
+    for (let i = 1; i < ms.length; i++) cumulative.push(cumulative[i - 1] + len(sub(ms[i], ms[i - 1])));
+    for (const cfg of crossovers) {
+        const points = crossoverPolyline(ms, cumulative, proj, cfg, spacing);
+        if (points && points.length >= 2) out.push({ chainageM: cfg.chainageM, lengthM: cfg.lengthM, points });
+    }
+    return out;
+}
+
 // Pure transformation: move one node and keep the tangent chain smooth.
 // Segment kinds do not change. The prefix keeps its shape. The previous segment is re-solved to
 // reach the new point and the suffix is rotated around the new point to keep its old tangents.
@@ -975,6 +1188,44 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
         points.push([end.lat, end.lon]);
         return { ok: true, points, lengthM: hi - lo };
     };
+    const centrePathBetween = pathBetween;
+    const directedPathBetween = (fromChainageM, toChainageM) => {
+        const result = centrePathBetween(fromChainageM, toChainageM);
+        if (!result.ok || line.doubleTrack !== true) return result;
+        // A double track runs on the right-hand track of the travel direction. The chainage
+        // stays measured along the centreline, so stops and switches keep their values.
+        return { ...result, points: offsetPolylineM(result.points, DOUBLE_TRACK_SPACING_M / 2) };
+    };
+    const connectorByEnd = new Map(lineEndConnectorPolylines(line, geometry).map(item => {
+        let loopLengthM = 0;
+        for (let i = 1; i < item.points.length; i++) {
+            loopLengthM += latLonDistanceM({ lat: item.points[i - 1][0], lon: item.points[i - 1][1] }, { lat: item.points[i][0], lon: item.points[i][1] });
+        }
+        return [item.end, { points: item.points, lengthM: loopLengthM }];
+    }));
+    // A path that runs through the end loop at one end: it goes out along the right-hand track
+    // to the line end, round the loop onto the other track, and comes back on that track.
+    // Chainage stays metres on the centreline; the loop adds only travel length.
+    const pathThroughLoop = (fromChainageM, toChainageM, loopEnd) => {
+        const connector = connectorByEnd.get(loopEnd);
+        if (!connector) return { ok: false, points: [], lengthM: 0 };
+        const a = clamp(Number(fromChainageM) || 0, 0, lengthM);
+        const b = clamp(Number(toChainageM) || 0, 0, lengthM);
+        const points = [];
+        let total = 0;
+        const append = (list) => { for (const p of list) appendUnique(points, p); };
+        const addTrack = (fromC, toC) => {
+            const slice = centrePathBetween(fromC, toC);
+            if (!slice.ok || !slice.points.length) return;
+            total += slice.lengthM;
+            append(offsetPolylineM(slice.points, DOUBLE_TRACK_SPACING_M / 2));
+        };
+        addTrack(a, loopEnd === 'end' ? lengthM : 0);
+        append(connector.points);
+        total += connector.lengthM;
+        addTrack(loopEnd === 'end' ? lengthM : 0, b);
+        return points.length >= 2 ? { ok: true, points, lengthM: total, viaLoop: loopEnd } : { ok: false, points: [], lengthM: 0 };
+    };
     const project = (lat, lon) => {
         const q = proj.toM(Number(lat), Number(lon));
         let best = null;
@@ -993,7 +1244,7 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
         }
         return best ? { ok: true, ...best } : { ok: false, reason: 'the line has no shape' };
     };
-    return { ok: true, geometry, lengthM, pointAt, pathBetween, project };
+    return { ok: true, geometry, lengthM, pointAt, pathBetween: directedPathBetween, pathThroughLoop, project };
 }
 
 // Ordered line sequence of a route. A saved `route.lines` sequence wins; an old single-line
@@ -1236,6 +1487,25 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
         }
         return points.length >= 2 ? points : null;
     };
+    const stopOrder = (Array.isArray(route.stopRefs) ? route.stopRefs : [])
+        .map(ref => ref && ref.id).filter(Boolean);
+    // A reversal at the stop on this leg: the previous leg came one way and this leg goes the
+    // other way. Use the end loop at the far end of the current direction of travel.
+    const reversalLoopEnd = (fromStopId, toStopId, from, to) => {
+        if (from.index !== to.index) return null;
+        const entry = entries[from.index];
+        if (!entry || !entry.ok || entry.line.doubleTrack !== true) return null;
+        for (let i = 1; i + 1 < stopOrder.length; i++) {
+            if (stopOrder[i] !== fromStopId || stopOrder[i + 1] !== toStopId) continue;
+            const prev = stopInfo(stopOrder[i - 1]);
+            if (!prev || prev.index !== from.index) continue;
+            const came = from.chainageM - prev.chainageM;
+            const goes = to.chainageM - from.chainageM;
+            if (came > 1e-6 && goes < -1e-6) return 'end';
+            if (came < -1e-6 && goes > 1e-6) return 'start';
+        }
+        return null;
+    };
     const firstOk = entries.find(entry => entry.ok) || null;
     return {
         mode,
@@ -1259,6 +1529,13 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
             if (from.index === to.index) {
                 const entry = entries[from.index];
                 if (!entry || !entry.ok) return null;
+                // A route that reverses at a stop goes on to the nearest line end and turns
+                // round there through the end loop, so it comes back on the other track.
+                const loopEnd = reversalLoopEnd(fromStopId, toStopId, from, to);
+                if (loopEnd) {
+                    const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd);
+                    if (via.ok && via.points.length >= 2) return via.points;
+                }
                 const slice = entry.sampler.pathBetween(from.chainageM, to.chainageM);
                 return slice.ok && slice.points.length >= 2 ? slice.points : null;
             }
@@ -1397,6 +1674,8 @@ export function lineClosureProblems(lines, seedIds = null) {
     for (const line of all) {
         if (!line || !ids.has(line.id)) continue;
         if (line.blueprint === true) continue;
+        // A double track line is two parallel tracks; open ends are allowed, so no closure check.
+        if (line.doubleTrack === true) continue;
         const ends = lineEndClosure(line, byId, all);
         if (ends.closed) continue;
         const openEnds = [];

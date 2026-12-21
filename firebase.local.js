@@ -475,9 +475,9 @@ export function setupRealtimeListener() {
 }
 
 export async function saveState(force = false, options = {}) {
-    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return;
-    if (!force && !window.canEditWorkspace?.()) return;
-    if (!state.isHydrated) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return; }
+    if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return false;
+    if (!force && !window.canEditWorkspace?.()) return false;
+    if (!state.isHydrated) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return false; }
 
     // Same synchronous-serialization invariant as the cloud backend.
     const payload = buildWorkspacePayload();
@@ -494,9 +494,9 @@ export async function saveState(force = false, options = {}) {
     } catch (e) {
         console.error('[dev] save aborted: encoding failed', e);
         state._isSavingDebounced = false;
-        return;
+        return false;
     }
-    if (seq !== _saveSeq) return;
+    if (seq !== _saveSeq) return false;
     const envelope = encoded.envelope;
 
     try {
@@ -506,7 +506,7 @@ export async function saveState(force = false, options = {}) {
     }
 
     const commit = async () => {
-        if (seq !== _saveSeq) return;
+        if (seq !== _saveSeq) return false;
         try {
             // Keep the stored name in step with a rename.
             const store = readStore();
@@ -529,11 +529,13 @@ export async function saveState(force = false, options = {}) {
             banner(BANNER_TEXT + '  ·  ' + t('ui.savedBadge') + ' ' + new Date().toLocaleTimeString() + '  ·  ' + (savedBytes / 1024).toFixed(0) + ' KiB');
             setTimeout(() => banner(BANNER_TEXT), 1200);
             if (!existing) console.warn('[dev] saved into a workspace that had vanished; recreated it');
+            return true;
         } catch (e) {
             console.error('[dev] save failed', e);
             if (/quota/i.test(e.name + ' ' + e.message)) {
                 banner(t('ui.local.quota'));
             }
+            return false;
         } finally {
             setTimeout(() => { state._isSavingDebounced = false; }, 2000);
         }
@@ -541,13 +543,13 @@ export async function saveState(force = false, options = {}) {
     _pendingCommit = commit;
     if (options && options.immediate) {
         _pendingCommit = null;
-        commit();
-        return;
+        return commit();
     }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
         commit();
     }, 1000);
+    return true;
 }
 
 /**

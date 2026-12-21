@@ -1205,7 +1205,7 @@ export function drawAllRoutes() {
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName);
                 const routeColor = '#' + String(routes[rte].color || '0d6efd').replace(/^#/, '');
                 const isProposed = routes[rte].category === "proposed";
-                const weight = isActive ? 8 : 4;
+                const weight = isActive ? 6 : 3;
                 const od = computeRouteOD(op, rte);
                 if (!od || od.segments.length === 0) continue;
                 for (let i = 0; i < od.segments.length; i++) {

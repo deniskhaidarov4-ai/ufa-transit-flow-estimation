@@ -61,6 +61,12 @@ const lat0 = 54.70, lat1 = 54.72, lonL = 55.90, lonR = 55.94;
 state.stopDatabase = { far: { id: 'far', name: 'Far stop', lat: 54.80, lon: 56.10, stopType: 'bus' } };
 state.nextStopId = 1;
 state.isFirebaseReady = true;
+state.isHydrated = true;
+state.activeWorkspaceId = 'map_stop_check';
+state.currentWorkspaceOwnerId = 'dev-local';
+state.currentWorkspaceEditors = [];
+state.currentWorkspaceAccess = null;
+state.currentUserEmail = 'dev@localhost';
 state.isViewingShared = false;
 state.isWorkspaceLocked = false;
 state.inventoryMode = false;
@@ -191,9 +197,10 @@ async function run() {
         return 'orphan stop stays bus';
     });
 
-    // The open geometry editor has a three-position tool toggle: Add a point, Add a stop and
-    // Move a stop. Add a point is the default, Add a stop places an orphan stop of the editor's
-    // mode above the interaction toggles, and Move a stop ignores map clicks but allows dragging.
+    // The open geometry editor has a four-position tool toggle: Add a point, Add a stop,
+    // Move a stop and Connectors. Add a point is the default, Add a stop places an orphan stop
+    // of the editor's mode above the interaction toggles, Move a stop ignores map clicks but
+    // allows dragging, and Connectors edits end loops and crossovers on the map.
     state.activeOperatorName = 'TestOp';
     state.activeRouteName = 'T1';
     state._activeRouteMine = true;
@@ -205,21 +212,24 @@ async function run() {
     const pointTool = document.getElementById('te_tool_point');
     const stopTool = document.getElementById('te_tool_stop');
     const moveTool = document.getElementById('te_tool_move');
+    const connectorsTool = document.getElementById('te_tool_connectors');
     const cornerRows = () => document.querySelectorAll('#te_corner_table tbody tr').length;
     // The editor's point markers are draggable in Add a point; only the stop markers matter here.
     const draggableStops = () => [...document.querySelectorAll('.leaflet-marker-draggable')]
         .filter(el => !el.classList.contains('te-corner-icon')).length;
     const stopIdsNow = () => new Set(Object.keys(state.stopDatabase));
     const newStopIdSince = (before) => Object.keys(state.stopDatabase).find(id => !before.has(id));
-    record('the geometry editor opens with the three-position tool toggle on Add a point', () => {
-        assert(pointTool && stopTool && moveTool, 'expected the three tool buttons');
+    record('the geometry editor opens with the four-position tool toggle on Add a point', () => {
+        assert(pointTool && stopTool && moveTool && connectorsTool, 'expected the four tool buttons');
         assert(pointTool.getAttribute('aria-pressed') === 'true'
             && stopTool.getAttribute('aria-pressed') === 'false'
-            && moveTool.getAttribute('aria-pressed') === 'false', 'Add a point must be pressed by default');
+            && moveTool.getAttribute('aria-pressed') === 'false'
+            && connectorsTool.getAttribute('aria-pressed') === 'false', 'Add a point must be pressed by default');
         assert(pointTool.textContent.trim() === 'Add a point'
             && stopTool.textContent.trim() === 'Add a stop'
-            && moveTool.textContent.trim() === 'Move a stop', 'tool labels must match the three positions');
-        return 'Add a point pressed; Add a stop and Move a stop unpressed';
+            && moveTool.textContent.trim() === 'Move a stop'
+            && connectorsTool.textContent.trim() === 'Connectors', 'tool labels must match the four positions');
+        return 'Add a point pressed; Add a stop, Move a stop and Connectors unpressed';
     });
     const cornersBefore = cornerRows();
     const beforePointClick = stopIdsNow();
@@ -454,6 +464,209 @@ async function run() {
         return 'saved 8 points and 8 segments; closing segment 8 → 1';
     });
     if (state.trackLines.length > linesBeforeClosedSave) state.trackLines.pop();
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // A double track line keeps open ends and saves without the blueprint flag. Its chainage
+    // stays on the single stored centreline.
+    const linesBeforeDouble = state.trackLines.length;
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-120, 120);
+    await wait(25);
+    clickMapOffset(120, 120);
+    await wait(25);
+    const doubleBox = document.getElementById('te_double');
+    const doubleName = document.getElementById('te_name');
+    if (doubleName) {
+        doubleName.value = 'Double track check';
+        doubleName.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (doubleBox) {
+        doubleBox.checked = true;
+        doubleBox.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await wait(60);
+    const doubleSummary = (document.getElementById('te_summary') || {}).textContent || '';
+    const previewPaths = [...document.querySelectorAll('#map path')].filter(p => {
+        const stroke = p.getAttribute('stroke') || '';
+        const d = p.getAttribute('d') || '';
+        return stroke && d.length > 0;
+    });
+    document.getElementById('te_save')?.click();
+    await wait(80);
+    const savedDouble = state.trackLines[state.trackLines.length - 1];
+    record('a double track line draws two parallel tracks and saves with open ends', () => {
+        assert(doubleBox, 'the geometry editor must offer a double track checkbox');
+        assert(/double track/.test(doubleSummary), `the summary must name double track: ${doubleSummary}`);
+        assert(previewPaths.length > 0, 'the preview must draw tracks');
+        assert(state.trackLines.length === linesBeforeDouble + 1, 'an open double track line must save with Save line');
+        assert(savedDouble && savedDouble.id !== 'line_check', 'expected the new double track line');
+        assert(savedDouble.doubleTrack === true, 'the saved line must carry doubleTrack: true');
+        assert(savedDouble.nodes.length === 2, `expected 2 points, got ${savedDouble.nodes.length}`);
+        const doubleStatus = (document.getElementById('te_status') || {}).textContent || '';
+        assert(doubleStatus.includes('Saved.'), `save status: ${doubleStatus}`);
+        return 'double track saved open with 2 points; chainage stays on the centreline';
+    });
+    if (state.trackLines.length > linesBeforeDouble) state.trackLines.pop();
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // Double track end loops: both loops can be switched on, resized and saved. Chainage stays
+    // on the centreline; only the loop size and shape are stored.
+    const linesBeforeLoops = state.trackLines.length;
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-120, 200);
+    await wait(25);
+    clickMapOffset(120, 200);
+    await wait(25);
+    const loopDouble = document.getElementById('te_double');
+    const loopName = document.getElementById('te_name');
+    if (loopName) {
+        loopName.value = 'Double loop check';
+        loopName.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (loopDouble) {
+        loopDouble.checked = true;
+        loopDouble.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await wait(40);
+    const startCheck = document.getElementById('te_loop_start');
+    const endCheck = document.getElementById('te_loop_end');
+    const startDepth = document.getElementById('te_loop_start_depth');
+    const endDepth = document.getElementById('te_loop_end_depth');
+    const endFlare = document.getElementById('te_loop_end_flare');
+    if (startCheck) { startCheck.checked = true; startCheck.dispatchEvent(new Event('change', { bubbles: true })); }
+    if (endCheck) { endCheck.checked = true; endCheck.dispatchEvent(new Event('change', { bubbles: true })); }
+    await wait(30);
+    if (endDepth) { endDepth.value = '20'; endDepth.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (endFlare) { endFlare.value = '6'; endFlare.dispatchEvent(new Event('input', { bubbles: true })); }
+    await wait(60);
+    const loopSummary = (document.getElementById('te_summary') || {}).textContent || '';
+    const loopPreviewCount = [...document.querySelectorAll('#map path')].filter(p => {
+        const stroke = p.getAttribute('stroke') || '';
+        const d = p.getAttribute('d') || '';
+        return stroke && d.length > 0;
+    }).length;
+    document.getElementById('te_save')?.click();
+    await wait(80);
+    const savedLoop = state.trackLines[state.trackLines.length - 1];
+    record('double track end loops can be set, resized, previewed and saved', () => {
+        assert(startCheck && endCheck && startDepth && endDepth && endFlare, 'the editor must offer loop checkboxes and depth/flare inputs');
+        assert(/start loop/.test(loopSummary) && /end loop/.test(loopSummary), `the summary must name both loops: ${loopSummary}`);
+        assert(loopPreviewCount > 0, 'the preview must draw the tracks and loops');
+        assert(state.trackLines.length === linesBeforeLoops + 1, 'a double track line with loops must save');
+        assert(savedLoop && savedLoop.id !== 'line_check' && savedLoop.doubleTrack === true, 'expected a saved double track line');
+        assert(savedLoop.endLoops && savedLoop.endLoops.start && savedLoop.endLoops.end, 'both end loops must be saved');
+        assert(savedLoop.endLoops.start.depthM === 12 && savedLoop.endLoops.start.flareM === 0, 'the start loop keeps its default size');
+        assert(savedLoop.endLoops.end.depthM === 20 && savedLoop.endLoops.end.flareM === 6, 'the end loop keeps its typed size');
+        assert(savedLoop.nodes.length === 2, `expected 2 points, got ${savedLoop.nodes.length}`);
+        return 'loops saved: start 12/0, end 20/6; chainage stays on the centreline';
+    });
+    if (state.trackLines.length > linesBeforeLoops) state.trackLines.pop();
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // Mid-line crossovers: choose a chainage and length, see it in the preview and save it.
+    const linesBeforeCross = state.trackLines.length;
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    clickMapOffset(-120, 200);
+    await wait(25);
+    clickMapOffset(120, 200);
+    await wait(25);
+    const crossDouble = document.getElementById('te_double');
+    const crossName = document.getElementById('te_name');
+    if (crossName) {
+        crossName.value = 'Double crossover check';
+        crossName.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (crossDouble) {
+        crossDouble.checked = true;
+        crossDouble.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await wait(50);
+    const connectorToolBtn = document.getElementById('te_tool_connectors');
+    if (connectorToolBtn) connectorToolBtn.click();
+    await wait(60);
+    const pathCount = () => [...document.querySelectorAll('#map path')].filter(p => {
+        const stroke = p.getAttribute('stroke') || '';
+        const d = p.getAttribute('d') || '';
+        return stroke && d.length > 0;
+    }).length;
+    const crossCornersBefore = cornerRows();
+    const connectorsRowsShown = document.getElementById('te_loops_row').style.display !== 'none'
+        && document.getElementById('te_crossovers_row').style.display !== 'none';
+    clickMapOffset(-120, 200);
+    await wait(60);
+    const startLoopOnByMap = document.getElementById('te_loop_start').checked;
+    clickMapOffset(-120, 200);
+    await wait(60);
+    const startLoopOffByMap = !document.getElementById('te_loop_start').checked;
+    const crossPreviewBefore = pathCount();
+    clickMapOffset(0, 200);
+    await wait(60);
+    const crossPreviewAfter = pathCount();
+    const crossCornersAfter = cornerRows();
+    const addCross = document.getElementById('te_crossover_add');
+    const crossLenMatch = /Length (\d+) m/.exec((document.getElementById('te_summary') || {}).textContent || '');
+    const crossLineLen = crossLenMatch ? Number(crossLenMatch[1]) : 100;
+    const crossLength = Math.max(1, Math.min(20, Math.floor(crossLineLen / 2)));
+    const crossChainage = Math.max(1, Math.round(crossLineLen / 3));
+    const crossChInput = document.querySelector('[data-cross-field="chainageM"]');
+    const crossLenInput = document.querySelector('[data-cross-field="lengthM"]');
+    if (crossChInput) { crossChInput.value = String(crossChainage); crossChInput.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (crossLenInput) { crossLenInput.value = String(crossLength); crossLenInput.dispatchEvent(new Event('input', { bubbles: true })); }
+    await wait(60);
+    const crossSummary = (document.getElementById('te_summary') || {}).textContent || '';
+    document.getElementById('te_save')?.click();
+    await wait(80);
+    const savedCross = state.trackLines[state.trackLines.length - 1];
+    record('Connectors tool: map clicks edit loops and crossovers without adding points, then save', () => {
+        assert(connectorToolBtn && connectorToolBtn.getAttribute('aria-pressed') === 'true'
+            && connectorToolBtn.textContent.trim() === 'Connectors', 'the Connectors tool must be pressed');
+        assert(connectorsRowsShown, 'connector controls must show in the Connectors tool');
+        assert(startLoopOnByMap && startLoopOffByMap, 'clicking a line end must turn its end loop on and off');
+        assert(crossCornersAfter === crossCornersBefore, `connector clicks must not add points, got ${crossCornersBefore} -> ${crossCornersAfter}`);
+        assert(addCross && crossChInput && crossLenInput, `the editor must offer an add button and chainage/length inputs (add=${!!addCross}, ch=${!!crossChInput}, len=${!!crossLenInput}, status=${(document.getElementById('te_status') || {}).textContent || ''})`);
+        assert(crossPreviewAfter > crossPreviewBefore, `the preview must draw the added crossover: ${crossPreviewBefore} -> ${crossPreviewAfter}`);
+        assert(new RegExp(`crossover ${crossChainage} m`).test(crossSummary), `the summary must name the crossover chainage: ${crossSummary}`);
+        assert(state.trackLines.length === linesBeforeCross + 1, 'a double track line with a crossover must save');
+        assert(savedCross && savedCross.doubleTrack === true, 'expected a saved double track line');
+        assert(savedCross.crossovers && savedCross.crossovers.length === 1, 'the crossover must be saved');
+        assert(savedCross.crossovers[0].chainageM === crossChainage, `expected chainage ${crossChainage}, got ${savedCross.crossovers[0].chainageM}`);
+        assert(savedCross.crossovers[0].lengthM === crossLength, `expected length ${crossLength}, got ${savedCross.crossovers[0].lengthM}`);
+        assert(savedCross.nodes.length === 2, `expected 2 points, got ${savedCross.nodes.length}`);
+        return `crossover saved at ${crossChainage} m, length ${crossLength} m; chainage stays on the centreline`;
+    });
+    if (state.trackLines.length > linesBeforeCross) state.trackLines.pop();
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    // A closed centreline has no free ends, so the Connectors tool must not turn on a hidden loop.
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(40);
+    for (let k = 0; k < 8; k++) {
+        const angle = k * Math.PI / 4;
+        clickMapOffset(Math.cos(angle) * 100, Math.sin(angle) * 100);
+        await wait(25);
+    }
+    clickFirstCornerMarker();
+    await wait(60);
+    const closedDouble = document.getElementById('te_double');
+    if (closedDouble) { closedDouble.checked = true; closedDouble.dispatchEvent(new Event('change', { bubbles: true })); }
+    await wait(40);
+    const closedConnectorBtn = document.getElementById('te_tool_connectors');
+    if (closedConnectorBtn) closedConnectorBtn.click();
+    await wait(60);
+    const closedPointsBefore = cornerRows();
+    clickMapOffset(100, 0);
+    await wait(60);
+    record('Connectors tool refuses an end loop on a closed line', () => {
+        const closedStatus = (document.getElementById('te_status') || {}).textContent || '';
+        assert(closedConnectorBtn && closedConnectorBtn.getAttribute('aria-pressed') === 'true', 'the Connectors tool must be active');
+        assert(!document.getElementById('te_loop_start').checked, 'a click near the start of a closed line must not turn on the start loop');
+        assert(/free line ends/.test(closedStatus), `the status must say end loops need free line ends: ${closedStatus}`);
+        assert(cornerRows() === closedPointsBefore, `the click must not add a point, got ${closedPointsBefore} -> ${cornerRows()}`);
+        return 'closed line has no free ends; no invisible start loop';
+    });
     document.getElementById('te_cancel')?.click();
     await wait(40);
     openGeometryEditor({ mode: 'railroad' });
