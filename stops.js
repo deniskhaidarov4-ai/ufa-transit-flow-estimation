@@ -1,4 +1,5 @@
 import { state, zeroPoiFields, copyPoiFields } from './state.js';
+import { t } from './i18n.js';
 import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
 import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
@@ -111,12 +112,12 @@ window.setInteractionMode = function(mode) {
     const hasMyRoute = !!(state.activeRouteName && state._activeRouteMine);
 
     if (next === 'addStop') {
-        if (!hasMyRoute && !state.inventoryMode) return alert("Select a route first, or enable inventory mode.");
-        if (!window.canEditWorkspace()) return alert("Locked.");
-        if (hasMyRoute && !window.canEditActiveRoute()) return alert("Locked.");
+        if (!hasMyRoute && !state.inventoryMode) return alert(t('ui.alert.selectRouteOrInventory'));
+        if (!window.canEditWorkspace()) return alert(t('ui.alert.locked'));
+        if (hasMyRoute && !window.canEditActiveRoute()) return alert(t('ui.alert.locked'));
     }
     if (next === 'moveStop') {
-        if (!window.canEditWorkspace()) return alert("Locked.");
+        if (!window.canEditWorkspace()) return alert(t('ui.alert.locked'));
     }
 
     state.interactionMode = next;
@@ -166,10 +167,10 @@ window.promptStopPosition = function(index) {
     const route = state.operators[state.activeOperatorName].routes[state.activeRouteName];
     const refs = route.stopRefs;
     const current = index + 1;
-    const input = prompt(`Move stop to position (1 to ${refs.length}):`, current);
+    const input = prompt(t('ui.alert.moveStopPrompt', { count: refs.length }), current);
     if (input === null) return;
     const newPos = parseInt(input, 10);
-    if (isNaN(newPos) || newPos < 1 || newPos > refs.length) return alert("Invalid position.");
+    if (isNaN(newPos) || newPos < 1 || newPos > refs.length) return alert(t('ui.alert.invalidPosition'));
     if (newPos - 1 === index) return;
     window.moveStopToPosition(index, newPos - 1);
 };
@@ -222,7 +223,7 @@ window.toggleStopMode = function(stopId) {
     const s = state.stopDatabase[stopId];
     if (!s || s.isWaypoint) return;
     const usedIds = buildUsedStopIdSet();
-    if (usedIds.has(stopId)) return alert("Cannot change stop type while it is attached to a route.");
+    if (usedIds.has(stopId)) return alert(t('ui.alert.stopTypeAttached'));
     s.stopType = s.stopType === "tram" ? "bus" : "tram";
     saveState(); drawAllRoutes(); map.closePopup();
 };
@@ -268,7 +269,7 @@ window.addStopToActiveRoute = function(stopId) {
     const stop = state.stopDatabase[stopId];
     if (!stop) return;
     if (!stopFitsRoute(stop, activeRoute)) {
-        return alert(`Cannot add a ${modeLabel(stop.stopType || 'bus')} stop to a ${modeLabel(activeRoute.mode)} route.`);
+        return alert(t('ui.alert.stopModeMismatch', { stop: modeLabel(stop.stopType || 'bus'), route: modeLabel(activeRoute.mode) }));
     }
     const refs = activeRoute.stopRefs;
     const selectedAnchorIdx = resolveInsertAfterIndex(activeRoute);
@@ -308,7 +309,7 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
         state._pendingStopAdd = null;
         const psm = document.getElementById('pathSelectionModal');
         if (psm) psm.classList.remove('show');
-        alert("The target route no longer exists. Please try again.");
+        alert(t('ui.alert.targetRouteGone'));
         return;
     }
 
@@ -358,7 +359,7 @@ window.removeStopFromRoute = function(stopId) {
 
 window.deleteStopGlobally = function(stopId) { 
     if (!window.canEditWorkspace()) return; 
-    if (!confirm("Delete stop globally?")) return; 
+    if (!confirm(t('ui.alert.deleteStopConfirm'))) return; 
     invalidateSegmentsForStop(stopId);
     let affectedRoute = null;
     for (let op in state.operators) { 
@@ -383,7 +384,7 @@ window.renameStop = function(stopId) {
     if (!window.canEditWorkspace()) return; 
     const stop = state.stopDatabase[stopId]; 
     if (!stop) return; 
-    const newName = prompt(`Rename ${stop.name}:`, stop.name); 
+    const newName = prompt(t('ui.alert.renameStopPrompt', { name: stop.name }), stop.name); 
     if (!newName || newName.trim() === "") return; 
     const oldName = stop.name;
     stop.name = newName.trim();

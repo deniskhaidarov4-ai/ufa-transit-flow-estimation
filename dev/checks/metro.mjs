@@ -50,7 +50,7 @@ const {
 const { createMetroRouter, CONTRACT_VERSION, isFatalRequestError } = await import('../../metroBackend.js');
 const { cloudUrlForHost, PROD_CLOUD_URL, DEV_CLOUD_URL, DEFAULT_LAYOUT_OPTIONS, getLayoutOptions } = await import('../../metroConfig.js');
 const { renderMetro } = await import('../../metroView.js');
-const { buildEditorGeometry } = await import('../../schemeGeometry.js');
+const { buildEditorGeometry, addGeometryWaypoint, emptyGeometryEdits } = await import('../../schemeGeometry.js');
 
 let passed = 0;
 const results = [];
@@ -1056,7 +1056,47 @@ check('renderer: waypoint route markers follow slot overrides and expose a slot 
     const blueMoved = wMoved.shapes.find((s) => s.fill === '#0000ff');
     assert.ok(Math.hypot(redMoved.x - blueDef.x, redMoved.y - blueDef.y) < 0.1, 'swapped waypoint slot moves R1 to the old R2 position');
     assert.ok(Math.hypot(blueMoved.x - redDef.x, blueMoved.y - redDef.y) < 0.1, 'swapped waypoint slot moves R2 to the old R1 position');
-    assert.ok(wMoved.glyph.getAttribute('data-slot-axis') != null && wMoved.glyph.getAttribute('data-slot-spacing') === '8', 'waypoint exposes its marker slot layout');
+    const wpAxisDeg = Number(wMoved.glyph.getAttribute('data-slot-axis'));
+    const wpExpectedSpacing = 8 / Math.max(Math.abs(Math.cos(wpAxisDeg * Math.PI / 180)), Math.abs(Math.sin(wpAxisDeg * Math.PI / 180)));
+    const wpSpacing = Number(wMoved.glyph.getAttribute('data-slot-spacing'));
+    assert.ok(wMoved.glyph.getAttribute('data-slot-axis') != null && Math.abs(wpSpacing - wpExpectedSpacing) < 0.01, `diagonal waypoint exposes grid-angle spacing (${wpSpacing})`);
+    assert.equal(wMoved.glyph.getAttribute('data-slot-base-spacing'), '8', 'waypoint keeps its base slot spacing');
+});
+
+check('renderer: a manually added diagonal waypoint spreads markers and keeps lines attached', () => {
+    const base = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('A', 0, 0, { endByRoute: { R1: true, R2: true } }),
+            labelPoint('B', 0.01, 0.01, { endByRoute: { R1: true, R2: true } }),
+            lineFeature('A', 'B', [[0, 0], [0.01, 0.01]], ROUTE_LINES),
+        ],
+    };
+    const edits = emptyGeometryEdits();
+    const flat = buildEditorGeometry(base, edits);
+    const edge = Object.values(flat.edgeMeta).find((entry) => entry.from === 'A' && entry.to === 'B');
+    assert.ok(edge, 'diagonal edge exists');
+    assert.ok(addGeometryWaypoint(edits, edge, edge.baseEdgeId, 0, [0.005, 0.005], 'gw:add:1'), 'manual waypoint is added');
+    const built = buildEditorGeometry(base, edits);
+    const out = renderSvg(built.geojson, { showWaypoints: true });
+    const wp = out.stops.get('gw:add:1');
+    assert.ok(wp && hasClass(wp.glyph, 'metro-waypoint'), 'added waypoint is rendered');
+    const axisDeg = Number(wp.glyph.getAttribute('data-slot-axis'));
+    const factor = 1 / Math.max(Math.abs(Math.cos(axisDeg * Math.PI / 180)), Math.abs(Math.sin(axisDeg * Math.PI / 180)));
+    assert.ok(Math.abs(factor - Math.SQRT2) < 0.01, `waypoint axis is diagonal (${axisDeg}°)`);
+    const expected = 8 * factor;
+    const spacing = Number(wp.glyph.getAttribute('data-slot-spacing'));
+    assert.ok(Math.abs(spacing - expected) < 0.01, `added waypoint spacing follows the tilt (${spacing})`);
+    const red = wp.shapes.find((s) => s.fill === '#ff0000');
+    const blue = wp.shapes.find((s) => s.fill === '#0000ff');
+    assert.ok(red && blue, 'added waypoint has both route markers');
+    const gap = Math.hypot(red.x - blue.x, red.y - blue.y);
+    assert.ok(Math.abs(gap - expected) < 0.01, `added waypoint marker gap follows the tilt (${gap.toFixed(2)})`);
+    for (const l of out.lines.filter((line) => line.from === 'gw:add:1' || line.to === 'gw:add:1')) {
+        const marker = wp.shapes.find((s) => (l.rid === 'R1' ? s.fill === '#ff0000' : s.fill === '#0000ff'));
+        const pt = l.from === 'gw:add:1' ? l.pts[0] : l.pts[l.pts.length - 1];
+        assert.ok(Math.hypot(pt[0] - marker.x, pt[1] - marker.y) < 0.05, `${l.rid} line meets its marker at the added waypoint`);
+    }
 });
 
 check('renderer: editor lines connect only stops and waypoints, with no extra knee vertices', () => {

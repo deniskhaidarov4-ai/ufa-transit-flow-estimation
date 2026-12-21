@@ -74,6 +74,7 @@ import { DEFAULT_PERIODS, periodLength } from './periods.js';
 import { resolveService } from './operatingModel.js';
 import { buildTrack, describeTrack, trackPositions } from './vehiclePositions.js';
 import { DEFAULT_VEHICLE_CAP } from './animationLayer.js';
+import { t, tp } from './i18n.js';
 
 // The one sentence that must never scroll off this panel.
 export const PANEL_ATTRIBUTION = 'schedule + kinematics — derived positions';
@@ -376,15 +377,13 @@ export function describePanel(view) {
     const stats = view && view.stats ? view.stats : null;
     const positioned = Number(view && view.positions) || 0;
 
-    const clipNote = win.clipped
-        ? ' The selected window wraps past midnight and is clipped at 24:00: the service day is one clock, so the rest of the window is not animated.'
-        : '';
+    const clipNote = win.clipped ? t('anim.clipNote') : '';
 
     if (!entries.length) {
         return {
             kind: 'no-routes',
             drawable: false,
-            message: 'No routes are switched on, so there is nothing to animate. Switch a route on in the sidebar.',
+            message: t('anim.noRoutesMessage'),
             runNote: '',
             statsNote: ''
         };
@@ -392,22 +391,24 @@ export function describePanel(view) {
 
     if (runs === 0) {
         const failedNote = failed.length
-            ? ` ${failed.length === 1 ? 'One route' : `${failed.length} routes`} could not be built: ${labelList(failed.map(t => t.error))}.`
+            ? (failed.length === 1
+                ? t('anim.failedOne', { list: labelList(failed.map(item => item.error)) })
+                : t('anim.failedMany', { n: failed.length, list: labelList(failed.map(item => item.error)) }))
             : '';
         if (noService.length === tracks.length) {
             return {
                 kind: 'no-service',
                 drawable: false,
-                message: `No service is set for ${labelList(noService)}, so there are no departures to animate.${failedNote}${clipNote}`,
+                message: t('anim.noServiceMessage', { list: labelList(noService), failed: failedNote, clip: clipNote }),
                 runNote: '',
                 statsNote: ''
             };
         }
-        const who = noService.length ? ` No service is set for ${labelList(noService)}.` : '';
+        const who = noService.length ? ' ' + t('anim.noServiceShort', { list: labelList(noService) }) : '';
         return {
             kind: 'no-departures',
             drawable: false,
-            message: `No departures in ${windowText} for these routes.${who}${failedNote}${clipNote}`,
+            message: t('anim.noDeparturesMessage', { window: windowText, who, failed: failedNote, clip: clipNote }),
             runNote: '',
             statsNote: ''
         };
@@ -415,7 +416,7 @@ export function describePanel(view) {
 
     // One line on purpose: the panel shares a narrow column with the map. The full sentence (the
     // marks are run boundaries, not buses; duties arrive with 2.5.0) is the element's tooltip.
-    const runNote = `${runs} run${runs === 1 ? '' : 's'} in ${windowText} · marks are run boundaries`;
+    const runNote = tp('anim.runNote', runs, { window: windowText });
 
     // The minute was chosen somewhere else (the merged time field, bus preview) and lies outside the
     // span this scrubber can express. Say so instead of drawing "no vehicle" — there may well be one,
@@ -424,9 +425,9 @@ export function describePanel(view) {
         return {
             kind: 'outside-window',
             drawable: true,
-            message: `The clock is at <b>${clock}</b>, outside the window this animation sweeps (${windowText}). The scrubber is parked at the window edge; Play starts again at ${minutesToTime(win.startMin)}. The coloured map circles follow the same clock.${clipNote}`,
+            message: t('anim.outsideWindowMessage', { clock, window: windowText, start: minutesToTime(win.startMin), clip: clipNote }),
             runNote,
-            statsNote: 'The scrubber sweeps only its window; the clock and the coloured map circles are not limited by it.'
+            statsNote: t('anim.outsideStatsNote')
         };
     }
 
@@ -434,20 +435,20 @@ export function describePanel(view) {
         return {
             kind: 'no-vehicles',
             drawable: true,
-            message: `No vehicle is on the road at ${clock}. ${runs} run${runs === 1 ? '' : 's'} serve ${windowText}.${clipNote}`,
+            message: tp('anim.noVehiclesMessage', runs, { clock, window: windowText, clip: clipNote }),
             runNote,
             statsNote: ''
         };
     }
 
-    const routesText = `${tracks.length} route${tracks.length === 1 ? '' : 's'}`;
-    const parts = [`<b>${positioned}</b> scheduled vehicle position${positioned === 1 ? '' : 's'} at <b>${clock}</b> on ${routesText}. The map's coloured circles show them only while <b>Vehicles</b> is on.`];
-    if (stats && stats.capped) parts.push(`${stats.capped} over the panel's information cap of ${stats.cap}.`);
-    if (noService.length) parts.push(`No service is set for ${labelList(noService)}.`);
+    const routesText = tp('anim.routesCount', tracks.length);
+    const parts = [tp('anim.showingHead', positioned, { clock, routes: routesText })];
+    if (stats && stats.capped) parts.push(t('anim.capped', { capped: stats.capped, cap: stats.cap }));
+    if (noService.length) parts.push(t('anim.noServiceShort', { list: labelList(noService) }));
     // The filter is this strip's, not the map's: the bus circles come from the sidebar's route
     // switches and are not narrowed here. Say it rather than let two filters quietly disagree.
     const filterNote = view && view.filter && view.filter !== 'all'
-        ? ` The route filter narrows this strip's count and marks only; the coloured circles on the map follow the sidebar's route switches.`
+        ? ' ' + t('anim.filterNote')
         : '';
 
     return {
@@ -455,7 +456,7 @@ export function describePanel(view) {
         drawable: true,
         message: parts.join(' '),
         runNote,
-        statsNote: 'The panel draws no vehicle of its own: the coloured circles are on the map, from the same clock, and a circle is a scheduled run, not a load.' + filterNote
+        statsNote: t('anim.statsNote') + filterNote
     };
 }
 
@@ -572,32 +573,23 @@ export function mountAnimationPanel(host, options = {}) {
     const style = ensureStyle(doc);
     const root = tag(doc, 'div', 'ufa-anim-panel');
     root.setAttribute('role', 'group');
-    root.setAttribute('aria-label', 'Vehicle animation: schedule and kinematics');
 
     const head = tag(doc, 'div', 'ufa-anim-head');
     const title = tag(doc, 'span', 'ufa-anim-title');
-    title.textContent = 'Vehicle animation';
     const attribution = tag(doc, 'span', 'ufa-anim-tag');
-    attribution.textContent = PANEL_ATTRIBUTION;
-    attribution.title = 'A dot is a scheduled run moving at the stated speed along the route geometry. '
-        + 'No loads, no boardings, no invented vehicles: boardings arrive with the demand model (2.4.3/2.4.4).';
     head.appendChild(title);
     head.appendChild(attribution);
 
     const controls = tag(doc, 'div', 'ufa-anim-row');
     const playButton = tag(doc, 'button', 'ufa-anim-btn');
     playButton.type = 'button';
-    playButton.textContent = '▶ Play';
-    playButton.title = `Play the day forward (${speed} service minutes per second).`;
     playButton.setAttribute('aria-pressed', 'false');
     const clock = tag(doc, 'span', 'ufa-anim-clock');
     clock.textContent = '--:--';
     clock.setAttribute('aria-live', 'off');
     const windowText = tag(doc, 'span', 'ufa-anim-window');
     const filter = tag(doc, 'select', 'ufa-anim-select');
-    filter.setAttribute('aria-label', 'Route or corridor to animate');
     const filterLabel = tag(doc, 'label', 'ufa-anim-window ufa-anim-filter');
-    filterLabel.title = 'Narrow this strip to one route or corridor';
     filterLabel.appendChild(filter);
     controls.appendChild(playButton);
     controls.appendChild(clock);
@@ -618,7 +610,6 @@ export function mountAnimationPanel(host, options = {}) {
     const scrub = tag(doc, 'input', 'ufa-anim-scrub');
     scrub.type = 'range';
     scrub.step = '1';
-    scrub.setAttribute('aria-label', 'Minute of the service day');
     track.appendChild(runsCanvas);
     track.appendChild(cursor);
     track.appendChild(scrub);
@@ -664,6 +655,28 @@ export function mountAnimationPanel(host, options = {}) {
     let resizeObserver = null;
     let mapHandlersAttached = false;
     let windowResizeBound = false;
+
+    // Every label of this card is painted here, so a language switch repaints the same strings at
+    // mount and at run time. English text is byte-identical to the strings the card shipped with.
+    function paintPlayButton() {
+        playButton.textContent = playing ? t('anim.pause') : t('anim.play');
+        playButton.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    }
+
+    function applyChromeLabels() {
+        root.setAttribute('aria-label', t('anim.ariaLabel'));
+        title.textContent = t('anim.title');
+        attribution.textContent = t('anim.attribution');
+        attribution.title = t('anim.attributionTitle');
+        playButton.title = t('anim.playTitle', { speed });
+        filter.setAttribute('aria-label', t('anim.filterAria'));
+        filterLabel.title = t('anim.filterTitle');
+        scrub.setAttribute('aria-label', t('anim.scrubAria'));
+        paintPlayButton();
+        if (windowText) {
+            windowText.title = currentWindow.clipped ? t('anim.windowClippedTitle') : t('anim.windowTitle');
+        }
+    }
 
     const windowKey = () => `${currentWindow.startMin}:${currentWindow.lengthMin}`;
 
@@ -809,8 +822,8 @@ export function mountAnimationPanel(host, options = {}) {
         if (windowText) {
             windowText.textContent = `${minutesToTime(currentWindow.startMin)}–${minutesToTime(currentWindow.endMin)}`;
             windowText.title = currentWindow.clipped
-                ? 'The selected window wraps past midnight and is clipped at 24:00: the service day is one clock.'
-                : 'The window this animation sweeps.';
+                ? t('anim.windowClippedTitle')
+                : t('anim.windowTitle');
         }
     }
 
@@ -847,7 +860,7 @@ export function mountAnimationPanel(host, options = {}) {
         filter.innerHTML = '';
         const all = tag(doc, 'option', null);
         all.value = 'all';
-        all.textContent = `All routes (${entries.length})`;
+        all.textContent = t('anim.filterAll', { n: entries.length });
         filter.appendChild(all);
         const corridors = new Map();
         for (const entry of entries) {
@@ -857,7 +870,7 @@ export function mountAnimationPanel(host, options = {}) {
         for (const [name, count] of corridors) {
             const option = tag(doc, 'option', null);
             option.value = `corridor:${name}`;
-            option.textContent = `Corridor · ${name} (${count})`;
+            option.textContent = t('anim.filterCorridor', { name, count });
             filter.appendChild(option);
         }
         for (const entry of entries) {
@@ -916,12 +929,9 @@ export function mountAnimationPanel(host, options = {}) {
 
     function paintFrame(view, readoutInfo) {
         const drawable = readoutInfo.drawable;
-        if (playButton) {
-            playButton.disabled = !drawable;
-            playButton.textContent = playing ? '⏸ Pause' : '▶ Play';
-            playButton.setAttribute('aria-pressed', playing ? 'true' : 'false');
-        }
+        if (playButton) playButton.disabled = !drawable;
         if (scrub) scrub.disabled = !drawable;
+        paintPlayButton();
         const shown = simulationMinute();
         if (clock) clock.textContent = minutesToTime(Math.floor(shown));
         // A range input cannot express a minute outside its window: park the thumb at the edge and
@@ -933,7 +943,7 @@ export function mountAnimationPanel(host, options = {}) {
         }
         if (runNote) {
             runNote.textContent = readoutInfo.runNote;
-            runNote.title = `${readoutInfo.runNote}. Each mark on the scrubber is a RUN boundary (departure and arrival), not a bus; which vehicle works which run is 2.5.0 (duties).`;
+            runNote.title = t('anim.runNoteTitle', { note: readoutInfo.runNote });
         }
         if (readout) {
             // The live line is the count; the explanation (bands, stops, the filter's scope) is the
@@ -1074,10 +1084,7 @@ export function mountAnimationPanel(host, options = {}) {
         playhead = simulationMinute();
         playing = true;
         lastTick = null;
-        if (playButton) {
-            playButton.textContent = '⏸ Pause';
-            playButton.setAttribute('aria-pressed', 'true');
-        }
+        paintPlayButton();
         scheduleTick();
         return handle;
     }
@@ -1091,10 +1098,7 @@ export function mountAnimationPanel(host, options = {}) {
             caf(playRafId);
             playRafId = null;
         }
-        if (playButton) {
-            playButton.textContent = '▶ Play';
-            playButton.setAttribute('aria-pressed', 'false');
-        }
+        paintPlayButton();
         return handle;
     }
 
@@ -1167,11 +1171,27 @@ export function mountAnimationPanel(host, options = {}) {
         windowResizeBound = true;
     }
 
+    // A language switch repaints the card's own labels, rebuilds the filter options ("All routes",
+    // "Corridor …") and draws one frame, so the readout, the empty message and the run note follow.
+    const onLanguageChanged = () => {
+        if (destroyed) return;
+        applyChromeLabels();
+        rebuildFilter();
+        selected = selectEntries(entries, selection);
+        render();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('languageChanged', onLanguageChanged);
+    }
+
     // ── Handle ──────────────────────────────────────────────────
     function destroy() {
         if (destroyed) return;
         destroyed = true;
         playing = false;
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('languageChanged', onLanguageChanged);
+        }
         if (typeof unsubscribeClock === 'function') {
             unsubscribeClock();
             unsubscribeClock = null;
@@ -1233,6 +1253,7 @@ export function mountAnimationPanel(host, options = {}) {
     // Moving the card into the sidebar changes the map's own box (the map text column is narrower).
     // Reconcile BEFORE the first paint, then the resize handler keeps it honest.
     syncMapSize();
+    applyChromeLabels();
     render();
 
     return handle;

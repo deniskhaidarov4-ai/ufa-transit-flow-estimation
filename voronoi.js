@@ -6,6 +6,7 @@ import { computeVoronoiExclusiveAsync } from './geometry.js';
 import { bumpModelVersion, bumpStopVersion, recalculateModel } from './math.js';
 import { drawAllRoutes } from './map.js';
 import { setBusyLabel } from './busy.js';
+import { t } from './i18n.js';
 
 let _voronoiJob = null;
 let _voronoiDebounce = null;
@@ -32,7 +33,13 @@ export function updateVoronoiPendingUI() {
         banner.style.display = 'block';
         const text = document.getElementById('voronoiPendingText');
         if (text) text.innerText = pending;
+        const label = document.getElementById('voronoiPendingLabel');
+        if (label) label.textContent = t('sidebar.voronoiPending', { count: pending });
     }
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('languageChanged', () => updateVoronoiPendingUI());
 }
 
 export async function runVoronoiRecompute() {

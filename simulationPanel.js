@@ -19,6 +19,7 @@ import { simulationMinute, setSimulationMinute, onSimulationMinute, DEFAULT_SIMU
 import { busesAt } from './simulationBuses.js';
 import { minutesToTime, timeToMinutes } from './demandProfiles.js';
 import { escapeHtml } from './utils.js';
+import { t, tp } from './i18n.js';
 
 let layerApi = null;
 let enabled = false;
@@ -50,19 +51,22 @@ function elements() {
 }
 
 function describe(result, minute) {
-    if (!result.routeCount) return 'No routes are switched on, so there is nothing to draw.';
+    if (!result.routeCount) return t('sim.noRoutesOn');
     if (!result.buses.length) {
-        return `No vehicle is on the road at ${minutesToTime(minute)}.`;
+        return t('sim.noVehicleAt', { time: minutesToTime(minute) });
     }
-    const parts = [`<b>${result.buses.length}</b> vehicle${result.buses.length === 1 ? '' : 's'} on ${result.drawn.length} route${result.drawn.length === 1 ? '' : 's'} at <b>${minutesToTime(minute)}</b>.`];
+    const parts = [tp('sim.onRoad', result.buses.length, {
+        routes: tp('sim.routesPrepositional', result.drawn.length),
+        time: minutesToTime(minute)
+    })];
     if (result.withoutService.length) {
-        parts.push(`No service set for ${escapeHtml(result.withoutService.join(', '))}, so those routes show nothing.`);
+        parts.push(t('sim.noService', { routes: escapeHtml(result.withoutService.join(', ')) }));
     }
     const noLevel = result.buses.filter(bus => bus.load && bus.load.known && bus.load.level == null).length;
     const unknown = result.buses.filter(bus => !bus.load || !bus.load.known).length;
-    let loadText = 'Circle colour is the load band: green 1–3, amber 4, red 5. Hollow grey means the head count is not known at this minute. Hover a circle for the number on board and the capacity it was measured against.';
-    if (noLevel) loadText += ` ${noLevel} vehicle${noLevel === 1 ? ' has' : 's have'} a head count but no assigned vehicle, so no band.`;
-    if (unknown) loadText += ` ${unknown} vehicle${unknown === 1 ? ' has' : 's have'} no solved row at this minute, so no number.`;
+    let loadText = t('sim.loadBands');
+    if (noLevel) loadText += tp('sim.noLevel', noLevel);
+    if (unknown) loadText += tp('sim.unknown', unknown);
     parts.push(`<span class="dim">${escapeHtml(loadText)}</span>`);
     return parts.join(' ');
 }
@@ -100,7 +104,7 @@ function refreshNow() {
 
     if (!enabled) {
         lastResult = { buses: [], drawn: [], withoutService: [], routeCount: 0 };
-        paintSummary(summary, 'Off. The map shows routes, not vehicles.');
+        paintSummary(summary, t('sim.off'));
         return;
     }
 
@@ -109,7 +113,7 @@ function refreshNow() {
 
     loadLayer().then(api => {
         if (!api) {
-            paintSummary(summary, 'The map is not ready, so vehicles cannot be drawn yet.');
+            paintSummary(summary, t('sim.mapNotReady'));
             return;
         }
         if (!enabled) return;
@@ -147,10 +151,14 @@ export function refreshSimulation() {
     }, wait);
 }
 
+function paintToggle() {
+    const { toggle } = elements();
+    if (toggle) toggle.textContent = enabled ? t('sim.vehiclesOn') : t('sim.vehiclesOff');
+}
+
 export function setSimulationEnabled(next) {
     enabled = Boolean(next);
-    const { toggle } = elements();
-    if (toggle) toggle.textContent = enabled ? '🚌 Vehicles: on' : '🚌 Vehicles: off';
+    paintToggle();
     if (!enabled) {
         focusedOnce = false;
         loadLayer().then(api => {
@@ -193,7 +201,10 @@ export function initSimulationPanel() {
     });
 
     state.simulationMinute = simulationMinute() || DEFAULT_SIMULATION_MINUTE;
+    paintToggle();
     refreshSimulation();
+    // The summary and the toggle label are built here, so a language switch repaints both.
+    window.addEventListener('languageChanged', () => { paintToggle(); refreshSimulation(); });
     return { refresh: refreshSimulation, setEnabled: setSimulationEnabled };
 }
 

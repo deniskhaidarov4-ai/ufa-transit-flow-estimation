@@ -16,6 +16,7 @@
 // use it too, but it is unreachable from the production host.
 
 import { state, SCHEMA_VERSION } from './state.js';
+import { t } from './i18n.js';
 import { initLayerGroups, updateAllLayerVisibilities } from './map.js';
 import { applyHydratedWorkspace, migrateStopDatabase, runBeta0MigrationIfNeeded } from './hydration.js';
 import { computeEffectiveGrids } from './baseline.js';
@@ -186,11 +187,11 @@ export async function replaceWorkspacePayload(id, payloadStr, meta) {
         if (seq !== _saveSeq) return null;
         await writeWorkspaceRecord(id, encoded, meta);
         clearPendingDutyRules(id);
-        updateStorageMeter(encoded.bytes, 'saved (TEST MODE)', {
+        updateStorageMeter(encoded.bytes, t('ui.local.savedMeter'), {
             mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
             chunks: encoded.parts ? encoded.parts.length : 0
         });
-        banner(BANNER_TEXT + '  ·  scenario stored  ·  ' + new Date().toLocaleTimeString());
+        banner(BANNER_TEXT + '  ·  ' + t('ui.local.scenarioStored') + '  ·  ' + new Date().toLocaleTimeString());
         return encoded;
     } finally {
         if (seq === _saveSeq) state._isSavingDebounced = false;
@@ -220,7 +221,7 @@ function banner(text) {
     if (text) el.innerText = text;
 }
 
-const BANNER_TEXT = '🧪 TEST MODE — cloud sync disabled. Nothing here reaches your real workspaces.';
+const BANNER_TEXT = t('ui.local.banner');
 
 // ── workspace lifecycle ─────────────────────────────────────────
 function blankPayload(name) {
@@ -339,14 +340,14 @@ async function hydrateFromStore() {
             storedBytes = byteLength(docData.data);
         }
         decodeMs = performance.now() - decodeStarted;
-        updateStorageMeter(storedBytes, 'loaded (TEST MODE)', {
+        updateStorageMeter(storedBytes, t('ui.local.loadedMeter'), {
             mode: isChunkedManifest(docData.manifest) ? 'chunks' : 'single',
             chunks: docData.manifest ? docData.manifest.chunkCount : 0
         });
     } catch (e) {
         console.error('[dev] workspace payload could not be decoded', e);
         state.isHydrated = true;
-        banner(BANNER_TEXT + '  ·  workspace could not be decoded: ' + e.message);
+        banner(BANNER_TEXT + '  ·  ' + t('ui.local.decodeFailed') + ': ' + e.message);
         return;
     }
 
@@ -499,18 +500,18 @@ export async function saveState(force = false, options = {}) {
             if (seq === _saveSeq) clearPendingDutyRules(WS_ID);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             const savedBytes = encoded.bytes;
-            updateStorageMeter(savedBytes, 'saved (TEST MODE)', {
+            updateStorageMeter(savedBytes, t('ui.local.savedMeter'), {
                 mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
                 chunks: encoded.parts ? encoded.parts.length : 0
             });
-            banner(BANNER_TEXT + '  ·  saved ' + new Date().toLocaleTimeString() + '  ·  ' + (savedBytes / 1024).toFixed(0) + ' KiB');
+            banner(BANNER_TEXT + '  ·  ' + t('ui.savedBadge') + ' ' + new Date().toLocaleTimeString() + '  ·  ' + (savedBytes / 1024).toFixed(0) + ' KiB');
             setTimeout(() => banner(BANNER_TEXT), 1200);
             if (!existing) console.warn('[dev] saved into a workspace that had vanished; recreated it');
             return true;
         } catch (e) {
             console.error('[dev] save failed', e);
             if (/quota/i.test(e.name + ' ' + e.message)) {
-                banner('⚠️ TEST MODE save failed: localStorage quota exceeded. Export the workspace to JSON to avoid losing it.');
+                banner(t('ui.local.quota'));
             }
             return false;
         } finally {

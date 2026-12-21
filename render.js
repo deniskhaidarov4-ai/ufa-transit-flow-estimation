@@ -4,6 +4,7 @@ import { routeCapacityReport } from './routeCapacity.js';
 import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
+import { t, translateUi } from './i18n.js';
 
 export function recalculateModel() {
     try {
@@ -464,7 +465,7 @@ function capacityBlockHtml(report, selectedMinute) {
 
     const capacityLine = report.capacityKnown
         ? `<b>${loads.runs}</b> departure${loads.runs === 1 ? '' : 's'} × <b>${report.capacityPerRun}</b> places = <b>${countText(report.capacityWindow)}</b> places`
-        : 'Capacity unknown — assign a vehicle in 🕐 Route service. Head counts below are still the model’s own.';
+        : translateUi('Capacity unknown — assign a vehicle in 🕐 Route service. Head counts below are still the model’s own.');
     const vehicleBadge = report.provenance.capacity
         ? `<span class="pattern-badge dim" title="${escapeHtml(report.provenance.capacity.detail)}">${escapeHtml(report.provenance.capacity.badge)}</span>`
         : '';
@@ -529,7 +530,7 @@ function capacityBlockHtml(report, selectedMinute) {
     return `<div class="capacity-block">
         ${head}
         <div class="hint small" style="margin:4px 0 6px;">
-            <b>${escapeHtml(report.window.label)}</b> ${report.window.clock} · ${capacityLine} ${vehicleBadge}
+            <b>${escapeHtml(translateUi(report.window.label))}</b> ${report.window.clock} · ${capacityLine} ${vehicleBadge}
         </div>
         <div class="metrics-grid">
             <div class="metric-card">
@@ -554,7 +555,7 @@ function capacityBlockHtml(report, selectedMinute) {
             <select id="capacityDeparture">${options}</select>
         </div>
         <table class="capacity-table">
-            <thead><tr><th>Stop</th>
+            <thead><tr><th>${escapeHtml(t('ui.stopWord'))}</th>
                 <th title="When the bus is at this stop: the departure minute plus the route's own running time to here">Time</th>
                 <th title="People who got on at this stop on this departure">In</th>
                 <th title="People who got off at this stop on this departure">Out</th>
@@ -579,7 +580,7 @@ function capacityBlockHtml(report, selectedMinute) {
                 : 'Level is the department’s 1–5 scale projected from the head count; “5+” means people were left at the stop.'}
         </div>
         <div class="hint small" style="margin-top:4px;">${fleetLine}</div>
-        <div class="hint small" style="margin-top:2px;">${escapeHtml(report.provenance.arrival)} ${escapeHtml(report.provenance.reassignment)}</div>
+        <div class="hint small" style="margin-top:2px;">${escapeHtml(translateUi(report.provenance.arrival))} ${escapeHtml(translateUi(report.provenance.reassignment))}</div>
     </div>`;
 }
 

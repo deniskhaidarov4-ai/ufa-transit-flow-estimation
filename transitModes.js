@@ -4,6 +4,8 @@
 // This is the single list of modes. A route and a vehicle model carry one, and every
 // reader goes through normalizeMode() so a missing or junk value lands on bus.
 
+import { t } from './i18n.js';
+
 export const TRANSIT_MODES = ['bus', 'trolleybus', 'tram', 'railroad', 'subway', 'ferry'];
 export const DEFAULT_TRANSIT_MODE = 'bus';
 
@@ -39,7 +41,8 @@ export function normalizeMode(value, fallback = DEFAULT_TRANSIT_MODE) {
 }
 
 export function modeLabel(value) {
-    return MODE_LABELS[normalizeMode(value)];
+    const key = normalizeMode(value);
+    return t('mode.' + key) || MODE_LABELS[key];
 }
 
 export function modeGeometryGroup(value) {

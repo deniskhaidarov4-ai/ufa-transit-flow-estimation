@@ -7,11 +7,9 @@
 //   (deferred to 2.3.2 as documented).
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { computeRouteOD, getLegStopSequence, getAllocationSource } from './allocation.js';
 import { legLabel } from './utils.js';
-
-const UNIVERSAL_ZERO_TOOLTIP = 'No boardings — same place, split across other stops, or no demand at this pair.';
-const OUT_OF_SPAN_TOOLTIP = 'Route cannot serve this pair (out of span).';
 
 function resolveFilter(legs) {
     if (!legs || legs.length <= 1) return 'all';
@@ -43,7 +41,7 @@ function isPairInSpan(so, sd, sequences) {
 function renderLegToggle(toggleEl, od, activeFilter) {
     if (!toggleEl) return;
     if (!od.legs || od.legs.length <= 1) { toggleEl.innerHTML = ""; return; }
-    const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">All</button>`];
+    const parts = [`<button data-leg="all" class="${activeFilter === 'all' ? 'active' : ''}">${t('ui.matrixAllLegs')}</button>`];
     for (const leg of od.legs) {
         const label = legLabel(leg);
         parts.push(`<button data-leg="${leg.index}" class="${activeFilter === leg.index ? 'active' : ''}">${label}</button>`);
@@ -61,9 +59,9 @@ function renderLegToggle(toggleEl, od, activeFilter) {
 function renderViewToggle(toggleEl, activeView) {
     if (!toggleEl) return;
     const views = [
-        { id: 'raw', label: 'Maximal' },
-        { id: 'allocated', label: 'Allocated' },
-        { id: 'share', label: 'Share' }
+        { id: 'raw', label: t('ui.matrixMaximal') },
+        { id: 'allocated', label: t('ui.matrixAllocated') },
+        { id: 'share', label: t('ui.matrixShare') }
     ];
     toggleEl.innerHTML = views.map(v => `<button data-view="${v.id}" class="${activeView === v.id ? 'active' : ''}">${v.label}</button>`).join("");
     toggleEl.querySelectorAll('button').forEach(btn => {
@@ -77,10 +75,11 @@ function renderViewToggle(toggleEl, activeView) {
 // v2.3.1.8: sequences replaces currentLeg. Span is decided by scanning
 // full ordered sequences (one per leg for 'all', one for filtered leg).
 function renderCell(od, so, sd, sequences) {
-    if (so === sd) return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
+    const universal = t('ui.matrixZeroTitle');
+    if (so === sd) return { cls: 'matrix-cell-zero', text: '0', title: universal };
 
     if (!isPairInSpan(so, sd, sequences)) {
-        return { cls: 'matrix-cell-zero', text: '—', title: OUT_OF_SPAN_TOOLTIP };
+        return { cls: 'matrix-cell-zero', text: '—', title: t('ui.matrixOutOfSpanTitle') };
     }
 
     const bestVal = od.flowByOD?.[so]?.[sd];
@@ -88,8 +87,10 @@ function renderCell(od, so, sd, sequences) {
         return { cls: 'matrix-cell-val', text: bestVal.toLocaleString(), val: bestVal };
     }
 
-    return { cls: 'matrix-cell-zero', text: '0', title: UNIVERSAL_ZERO_TOOLTIP };
+    return { cls: 'matrix-cell-zero', text: '0', title: universal };
 }
+
+let _matrixOpen = false;
 
 function renderMatrix() {
     const container = document.getElementById('matrixContainer');
@@ -97,16 +98,16 @@ function renderMatrix() {
 
     const source = getAllocationSource();
     const sourceLabel = source === 'demand'
-        ? 'Demand model'
+        ? t('ui.matrixDemandModel')
         : source === 'coverage-fallback'
-            ? 'Coverage potential (fallback)'
-            : 'Coverage potential (legacy)';
+            ? t('ui.matrixCoverageFallback')
+            : t('ui.matrixCoverageLegacy');
     const titleEl = document.getElementById('matrixTitle');
-    if (titleEl) titleEl.textContent = `🔢 O-D Trip Matrix — ${sourceLabel}`;
+    if (titleEl) titleEl.textContent = t('ui.matrix.titleWithSource', { source: sourceLabel });
 
     const od = computeRouteOD(state.activeOperatorName, state.activeRouteName, state.matrixView);
     if (!od || od.orderedIds.length === 0) {
-        container.innerHTML = '<div class="hint">No valid segments to display.</div>';
+        container.innerHTML = `<div class="hint">${t('ui.matrixNoSegments')}</div>`;
         const viewToggle = document.getElementById('matrixViewToggle');
         if (viewToggle) viewToggle.innerHTML = '';
         const legToggle = document.getElementById('matrixLegToggle');
@@ -127,7 +128,7 @@ function renderMatrix() {
         sequences = (od.legs || []).map(l => getLegStopSequence(l, od.segments));
     } else {
         currentLeg = (od.legs || [])[filter];
-        if (!currentLeg) { container.innerHTML = '<div class="hint">Selected leg has no stops.</div>'; return; }
+        if (!currentLeg) { container.innerHTML = `<div class="hint">${t('ui.matrixLegNoStops')}</div>`; return; }
         const dims = legMatrixDims(currentLeg, od);
         rowIds = dims.rowIds; 
         colIds = dims.colIds;
@@ -168,27 +169,33 @@ function renderMatrix() {
         }
     }
 
-    const viewLabel = state.matrixView === 'raw' ? 'Maximal' : state.matrixView === 'share' ? 'Share (%)' : 'Allocated';
-    const legSuffix = filter === 'all' ? '' : ` · leg: ${legLabel(od.legs[filter])}`;
+    const viewLabel = state.matrixView === 'raw' ? t('ui.matrixMaximal') : state.matrixView === 'share' ? t('ui.matrixSharePercent') : t('ui.matrixAllocated');
+    const legSuffix = filter === 'all' ? '' : t('ui.matrix.legSuffix', { leg: legLabel(od.legs[filter]) });
     
     let note = '';
     if (od.category === 'proposed') {
-        note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">Proposed routes do not participate in allocation (Policy A). See Maximal view for this route's ceiling without competition.</div>`;
+        note = `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">${t('ui.matrixProposedNote')}</div>`;
     }
     if (state.matrixView === 'share') {
-        note += `<div style="margin-top: 6px; font-size: 11px; color: #6c757d;">Share is this route's allocated percentage of the demand attributed to the cell, computed from the float figures (one decimal). The other routes' shares for the same pair are on their own matrices; a few-percent share is no longer rounded away to 0.</div>`;
+        note += `<div style="margin-top: 6px; font-size: 11px; color: #6c757d;">${t('ui.matrixShareNote')}</div>`;
     }
     
-    parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> out of span · <span style="color:#adb5bd;">0</span> in span, no demand · <span style="color:#0d6efd; font-weight:bold;">bold blue</span> = ${viewLabel}${legSuffix}</div>`);
-    parts.push(`<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">Total shown: <b>${totalShown.toLocaleString()}</b>${state.matrixView === 'share' ? ' (sum of percentages across cells)' : ''}</div>`);
+    parts.push(`<div style="margin-top: 10px; font-size: 11px; color: #6c757d;">Legend: <span style="color:#adb5bd;">—</span> ${t('ui.matrixLegendOut')} · <span style="color:#adb5bd;">0</span> ${t('ui.matrixLegendZero')} · <span style="color:#0d6efd; font-weight:bold;">${t('ui.matrixLegendBold')}</span> = ${viewLabel}${legSuffix}</div>`);
+    parts.push(`<div style="margin-top: 4px; font-size: 12px; color: #6c757d;">${t('ui.matrixTotalShown')} <b>${totalShown.toLocaleString()}</b>${state.matrixView === 'share' ? t('ui.matrixShareSum') : ''}</div>`);
     if (note) parts.push(note);
 
     container.innerHTML = parts.join("");
 }
 
 export function openMatrixModal() {
-    if (!state.activeRouteName || !state.activeOperatorName) return alert("Select a route first.");
+    if (!state.activeRouteName || !state.activeOperatorName) return alert(t('ui.alert.selectRoute'));
+    _matrixOpen = true;
     document.getElementById('matrixModal').classList.add('show');
     renderMatrix();
+}
+if (typeof window !== 'undefined') {
+    window.addEventListener('languageChanged', () => {
+        if (_matrixOpen && document.getElementById('matrixModal')?.classList.contains('show')) renderMatrix();
+    });
 }
 window.openMatrixModal = openMatrixModal;

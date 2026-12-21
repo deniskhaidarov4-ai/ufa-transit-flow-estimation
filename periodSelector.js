@@ -15,6 +15,19 @@
 //     is honest here, so only that one is printed.
 import { state } from './state.js';
 import { setPeriod, activePeriodId, periodWindows, getNetworkSummary } from './allocation.js';
+import { t } from './i18n.js';
+import { DEFAULT_PERIODS } from './periods.js';
+
+// The four built-in windows carry a dictionary key. A workspace may edit a window's label or emoji;
+// then it is data typed by the planner and stays as typed, in any language.
+const DEFAULT_WINDOW_KEYS = { am: 'period.am', day: 'period.day', pm: 'period.pm', night: 'period.night' };
+function displayWindow(period) {
+    const key = DEFAULT_WINDOW_KEYS[period.id];
+    if (!key) return period;
+    const builtIn = DEFAULT_PERIODS.find((p) => p.id === period.id);
+    if (!builtIn || builtIn.label !== period.label || builtIn.emoji !== period.emoji) return period;
+    return { ...period, label: t(key) };
+}
 
 let lastCost = null;
 
@@ -36,13 +49,13 @@ export function renderPeriodSelector() {
     const note = document.getElementById('periodNote');
     if (!host) return;
 
-    const windows = periodWindows();
+    const windows = periodWindows().map(displayWindow);
     const active = activePeriodId();
-    const buttons = [{ id: 'daily', label: 'Whole day', emoji: '📅', from: null, to: null }, ...windows];
+    const buttons = [{ id: 'daily', label: t('period.wholeDay'), emoji: '📅', from: null, to: null }, ...windows];
 
     host.innerHTML = buttons.map(period => {
         const on = period.id === active;
-        const title = period.from == null ? 'The whole day, as one figure' : `${clockLabel(period.from)}–${clockLabel(period.to)}`;
+        const title = period.from == null ? t('period.wholeDayTitle') : `${clockLabel(period.from)}–${clockLabel(period.to)}`;
         return `<button class="mini-btn" data-period="${period.id}" title="${title}"`
             + ` style="padding:2px 7px;${on ? 'font-weight:700;background:#e9ecef;border-color:#495057;' : ''}">`
             + `${period.emoji || ''} ${period.label}</button>`;
@@ -63,8 +76,8 @@ function renderPeriodNote(note, active, windows) {
     if (active === 'daily') {
         const summary = safeSummary();
         note.innerHTML = summary
-            ? `All four windows added together · <b>${formatCount(summary.totalServed)}</b> riders/day served`
-            : 'Whole day selected.';
+            ? t('period.noteDailyHtml', { n: formatCount(summary.totalServed) })
+            : t('period.noteDaily');
         return;
     }
     const period = windows.find(p => p.id === active);
@@ -72,12 +85,12 @@ function renderPeriodNote(note, active, windows) {
     const head = period
         ? `${clockLabel(period.from)}–${clockLabel(period.to)}`
         : active;
-    const riders = summary ? ` · <b>${formatCount(summary.totalServed)}</b> riders in this window` : '';
+    const riders = summary ? t('period.ridersHtml', { n: formatCount(summary.totalServed) }) : '';
     const cost = lastCost && lastCost.id === active
-        ? ` · solved in ${Math.round(lastCost.ms)} ms, this window alone`
+        ? t('period.solvedIn', { ms: Math.round(lastCost.ms) })
         : '';
     note.innerHTML = `${head}${riders}${cost}`
-        + `<br><span style="color:#6c757d;">Route choice follows this window's own departures; the day is unchanged.</span>`;
+        + `<br><span style="color:#6c757d;">${t('period.tailNote')}</span>`;
 }
 
 function safeSummary() {
@@ -98,7 +111,7 @@ function safeSummary() {
 export function refreshPeriodNote() {
     const note = document.getElementById('periodNote');
     if (!note) return;
-    renderPeriodNote(note, activePeriodId(), periodWindows());
+    renderPeriodNote(note, activePeriodId(), periodWindows().map(displayWindow));
 }
 
 /** Switch the window, re-solve, redraw, and record what it cost. */
@@ -138,6 +151,8 @@ export function initPeriodSelector() {
     // The workspace decides which windows exist, so the control has to redraw when it is replaced.
     window.renderPeriodSelector = renderPeriodSelector;
     window.refreshPeriodNote = refreshPeriodNote;
+    // Labels and titles are built here, so a language switch rebuilds the control.
+    window.addEventListener('languageChanged', () => renderPeriodSelector());
     window.choosePeriod = choosePeriod;
 }
 

@@ -764,11 +764,11 @@ function scaleMetroShape(shape, ratio, bothAxes) {
     shape.setAttribute('transform', `translate(${fmt(nx)} ${fmt(ny)})${tr.rest ? ' ' + tr.rest : ''}`);
 }
 
-// Re-space a stop group when an edit rotates it. The spacing factor keeps the
-// marker spread on the 15° turns, and connected line ports follow the markers.
+// Re-space a stop or waypoint group when an edit rotates it. The spacing
+// factor keeps the marker spread on the 15° turns, and connected line ports
+// follow the markers.
 function applyMetroSpacingEdit(el, editRot) {
     if (!el || !isMetroEl(el)) return;
-    if (el.classList && el.classList.contains('metro-waypoint')) return;
     const axisAttr = el.getAttribute('data-slot-axis');
     if (axisAttr == null || axisAttr === '') return;
     const baseDeg = Number(axisAttr);
@@ -935,8 +935,7 @@ function shiftMetroEdges(root, edits) {
                 const vx = x - base.x;
                 const vy = y - base.y;
                 const baseDeg = Number(marker.getAttribute('data-slot-axis'));
-                const isWaypoint = !!(marker.classList && marker.classList.contains('metro-waypoint'));
-                const ratio = !isWaypoint && Number.isFinite(baseDeg)
+                const ratio = Number.isFinite(baseDeg)
                     ? capsuleSpacingFactor(baseDeg + rot) / capsuleSpacingFactor(baseDeg) : 1;
                 x = base.x + (vx * cos - vy * sin) * ratio;
                 y = base.y + (vx * sin + vy * cos) * ratio;

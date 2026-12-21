@@ -16,6 +16,34 @@ import { resolveRole, canEditRole } from './globalRoles.js';
 // The account that may always edit config/roles, matching the published rules.
 const GLOBAL_ADMIN_EMAIL = 'deniskhaidarov4@gmail.com';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
+import { t } from './i18n.js';
+
+const ROLE_LABEL_KEYS = {
+    owner: 'role.owner', editor: 'role.editor', overwatch: 'role.overwatch', viewer: 'role.viewer',
+    app_owner: 'role.app_owner', planner: 'role.planner', collector: 'role.collector'
+};
+function roleLabel(role) {
+    return ROLE_LABEL_KEYS[role] ? t(ROLE_LABEL_KEYS[role]) : '—';
+}
+
+// The session bar labels are painted on auth/workspace events. A language switch fires neither, so
+// rebuild them from state (which already holds the resolved roles and the account email).
+function paintSessionLabels() {
+    if (typeof document === 'undefined') return;
+    const identity = document.getElementById('sessionIdentity');
+    if (identity) identity.innerText = '👤 ' + (state.currentUserEmail || t('role.guestViewer'));
+    const ws = document.getElementById('workspaceRoleDisplay');
+    if (ws && state.currentUserRole) ws.innerText = roleLabel(state.currentUserRole);
+    const g = document.getElementById('globalRoleDisplay');
+    if (g && state.globalRole) g.innerText = roleLabel(state.globalRole);
+    const banner = document.getElementById('shareStatusBanner');
+    if (banner && banner.style.display === 'block') {
+        banner.innerText = state.currentUserEmail
+            ? t('role.readOnly')
+            : t(state.activeWorkspaceId ? 'role.readOnlyGuest' : 'role.readOnlyNoWorkspace');
+    }
+}
+if (typeof window !== 'undefined') window.addEventListener('languageChanged', paintSessionLabels);
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, signInWithEmailAndPassword, signInAnonymously, onAuthStateChanged, signOut, setPersistence, browserLocalPersistence } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -105,11 +133,7 @@ export async function saveState(force = false, options = {}) {
     if (!force && !window.canEditWorkspace()) return false;
     if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return false; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
-        const proceed = confirm(
-            "Safety check: The cloud workspace has stops, but your local workspace is empty.\n\n" +
-            "Overwrite the cloud with an empty workspace?\n\n" +
-            "(Click Cancel to skip this save. Nothing is deleted.)"
-        );
+        const proceed = confirm(t('ui.cloud.safetyConfirm'));
         if (!proceed) return false;
     }
 
@@ -173,7 +197,7 @@ export async function saveState(force = false, options = {}) {
             console.error(e);
             if (!_storageWarningShown && /maximum|too large|1048576/i.test(String(e && e.message))) {
                 _storageWarningShown = true;
-                alert('Save failed: this workspace is larger than Firestore allows in one document.\n\n' + e.message + '\n\nNothing was overwritten. Export the workspace to JSON before continuing.');
+                alert(t('ui.alert.saveLargerDocument', { message: e.message }));
             }
             return false;
         }
@@ -329,8 +353,7 @@ export function setupRealtimeListener() {
             // Update workspace role display in the session bar.
             const workspaceRoleDisplay = document.getElementById('workspaceRoleDisplay');
             if (workspaceRoleDisplay) {
-                const roleLabels = { owner: 'Workspace owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
-                workspaceRoleDisplay.innerText = roleLabels[workspaceRole] || '—';
+                workspaceRoleDisplay.innerText = roleLabel(workspaceRole);
                 workspaceRoleDisplay.style.color = workspaceRole === 'owner' ? 'green' : workspaceRole === 'editor' ? 'blue' : workspaceRole === 'overwatch' ? 'red' : workspaceRole === 'viewer' ? 'gray' : 'initial';
             }
             // Roles & Users is the owner's tool: hide the tab for everyone else, and
@@ -352,8 +375,7 @@ export function setupRealtimeListener() {
             document.getElementById('userStatusBar').style.display = canEdit ? 'flex' : 'none';
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
-                const roleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector' };
-                globalRoleDisplay.innerText = roleLabels[state.globalRole] || '—';
+                globalRoleDisplay.innerText = roleLabel(state.globalRole);
                 globalRoleDisplay.style.color = state.globalRole === 'app_owner' ? 'green' : state.globalRole === 'planner' ? 'red' : state.globalRole === 'collector' ? 'blue' : 'initial';
             }
             document.getElementById('inviteBtn').style.display = workspaceRole === 'owner' ? 'inline-block' : 'none';
@@ -365,8 +387,8 @@ export function setupRealtimeListener() {
                     // A guest signs in anonymously, so it never sees a role for its own
                     // account and lands here. Say that, and say what to do about it.
                     banner.innerText = state.currentUserEmail
-                        ? '👁️ Read-Only View'
-                        : '👁️ Read-Only — you are a guest. Click Log In if the owner gave your account a role.';
+                        ? t('role.readOnly')
+                        : t('role.readOnlyGuest');
                 }
             }
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();
@@ -414,7 +436,7 @@ export function setupRealtimeListener() {
                             ? Object.keys(backupParsed.stopDatabase || {}).length
                             : 0;
                         if (backupStopCount > 0) {
-                            if (confirm("⚠️ The cloud workspace is empty, but a local backup was found. Restore it?\n\n(Click Cancel to ignore this backup permanently for this workspace.)")) {
+                            if (confirm(t('ui.alert.restoreBackupConfirm'))) {
                                 parsed = backupParsed;
                                 setTimeout(() => saveState(true), 500);
                             } else {
@@ -519,8 +541,8 @@ let _guestChosen = false;
 export function initAuth() {
     document.getElementById('loginBtn').addEventListener('click', async () => {
         const email = document.getElementById('authEmail').value; const pass = document.getElementById('authPassword').value; const status = document.getElementById('authStatus');
-        status.style.color = "#6c757d"; status.innerText = "Logging in...";
-        try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; }
+        status.style.color = "#6c757d"; status.innerText = t('auth.loggingIn');
+        try { await signInWithEmailAndPassword(auth, email, pass); } catch (e) { status.style.color = "#dc3545"; status.innerText = t('auth.error', { message: e.message }); }
     });
     document.getElementById('logoutBtn').addEventListener('click', async () => {
         sessionStorage.setItem('ufa_skip_anonymous', '1');
@@ -548,12 +570,12 @@ export function initAuth() {
                 return;
             }
             const status = document.getElementById('authStatus');
-            if (status) { status.style.color = "#6c757d"; status.innerText = "Signing in as viewer..."; }
+            if (status) { status.style.color = "#6c757d"; status.innerText = t('auth.signingInViewer'); }
             try {
                 await signInAnonymously(auth);
                 _guestChosen = true;
                 document.getElementById('authModal')?.classList.remove('show');
-            } catch (e) { if (status) { status.style.color = "#dc3545"; status.innerText = "Error: " + e.message; } }
+            } catch (e) { if (status) { status.style.color = "#dc3545"; status.innerText = t('auth.error', { message: e.message }); } }
         });
     }
 
@@ -568,17 +590,15 @@ export function initAuth() {
             const sessionBar = document.getElementById('sessionBar');
             if (sessionBar) sessionBar.style.display = 'flex';
             const sessionIdentity = document.getElementById('sessionIdentity');
-            if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || 'Guest viewer');
+            if (sessionIdentity) sessionIdentity.innerText = '👤 ' + (user.email || t('role.guestViewer'));
             const workspaceRoleDisplay = document.getElementById('workspaceRoleDisplay');
             if (workspaceRoleDisplay) {
-                const roleLabels = { owner: 'Workspace owner', editor: 'Editor', overwatch: 'Overwatch', viewer: 'Viewer' };
-                workspaceRoleDisplay.innerText = roleLabels[state.currentUserRole] || '—';
+                workspaceRoleDisplay.innerText = roleLabel(state.currentUserRole);
             workspaceRoleDisplay.style.color = state.currentUserRole === 'owner' ? 'green' : state.currentUserRole === 'editor' ? 'blue' : state.currentUserRole === 'overwatch' ? 'red' : state.currentUserRole === 'viewer' ? 'gray' : 'initial';
             }
             const globalRoleDisplay = document.getElementById('globalRoleDisplay');
             if (globalRoleDisplay) {
-                const globalRoleLabels = { app_owner: 'App owner', planner: 'Planner', collector: 'Data collector' };
-                globalRoleDisplay.innerText = globalRoleLabels[state.globalRole] || '—';
+                globalRoleDisplay.innerText = roleLabel(state.globalRole);
             }
             const sessionLoginBtn = document.getElementById('sessionLoginBtn');
             if (sessionLoginBtn) sessionLoginBtn.style.display = user.isAnonymous ? 'inline-block' : 'none';
@@ -754,7 +774,7 @@ export async function loadWorkspaceList() {
             state.isViewingShared = true;
             state.currentUserRole = 'viewer';
             const banner = document.getElementById('shareStatusBanner');
-            if (banner) { banner.style.display = 'block'; banner.className = ''; banner.innerText = '👁️ Read-Only Guest — open a shared workspace link to view a plan.'; }
+            if (banner) { banner.style.display = 'block'; banner.className = ''; banner.innerText = t('role.readOnlyNoWorkspace'); }
             const status = document.getElementById('userStatusBar');
             if (status) status.style.display = 'none';
             if (typeof window.refreshTableCsvExport === 'function') window.refreshTableCsvExport();

@@ -1,6 +1,7 @@
 // mirrors.js — v2.3.6: Network Settings (Overpass mirrors) modal extracted from app.js.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { fetchGlobalConfig, saveGlobalConfigToDb } from './firebase.js';
 import { DEFAULT_MIRRORS } from './overpass.js';
 
@@ -146,14 +147,14 @@ document.getElementById('newMirrorInput')?.addEventListener('keypress', (e) => {
 
 document.getElementById('saveLocalMirrorsBtn')?.addEventListener('click', () => {
     saveLocalMirrors();
-    alert("Local overrides saved to your device.");
+    alert(t('ui.alert.localMirrorsSaved'));
 });
 
 document.getElementById('testGlobalMirrorsBtn')?.addEventListener('click', () => testMirrors('globalMirrorsList'));
 document.getElementById('testLocalMirrorsBtn')?.addEventListener('click', () => testMirrors('localMirrorsList'));
 
 document.getElementById('saveGlobalMirrorsBtn')?.addEventListener('click', async () => {
-    if (state.currentUserEmail !== ADMIN_EMAIL) return alert("Only the administrator can save global mirrors.");
+    if (state.currentUserEmail !== ADMIN_EMAIL) return alert(t('ui.alert.onlyAdminGlobalMirrors'));
     
     const container = document.getElementById('globalMirrorsList');
     const inputs = container.querySelectorAll('input');
@@ -161,8 +162,8 @@ document.getElementById('saveGlobalMirrorsBtn')?.addEventListener('click', async
     
     if (await saveGlobalConfigToDb(newMirrors)) {
         state.globalMirrors = newMirrors;
-        alert("Global mirrors updated successfully.");
+        alert(t('ui.alert.globalMirrorsSaved'));
     } else {
-        alert("Failed to update global mirrors. Check your Firebase permissions.");
+        alert(t('ui.alert.globalMirrorsFailed'));
     }
 });

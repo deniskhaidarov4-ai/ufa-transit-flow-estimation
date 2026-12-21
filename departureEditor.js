@@ -24,6 +24,7 @@
 // Selecting a From/To stop therefore NEVER reorders the route or moves a stop.
 
 import { state } from './state.js';
+import { t } from './i18n.js';
 import { openEditor, resolveEditorHost, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
@@ -281,14 +282,17 @@ function collectProblems(draft) {
 // that belongs to a different stop.
 function summarySlots(slots, spec) {
     const minutes = (Array.isArray(slots) ? slots : []).map(Number).filter(Number.isFinite).sort((a, b) => a - b);
-    if (!minutes.length) return 'no departures yet';
+    if (!minutes.length) return t('ui.dep.noDeparturesYet');
     let worst = 0;
     for (let i = 1; i < minutes.length; i++) worst = Math.max(worst, minutes[i] - minutes[i - 1]);
     const wait = expectedWaitMinutes(minutes, spec.span);
-    return minutes.length + ' departures · first slot ' + minutesToTime(minutes[0]) +
-        ' · last slot ' + minutesToTime(minutes[minutes.length - 1]) +
-        ' · worst gap ' + Math.round(worst) + ' min' +
-        (Number.isFinite(wait) ? ' · average wait ' + wait.toFixed(1) + ' min' : '');
+    return t('ui.dep.summary', {
+        count: minutes.length,
+        first: minutesToTime(minutes[0]),
+        last: minutesToTime(minutes[minutes.length - 1]),
+        worst: Math.round(worst),
+        wait: Number.isFinite(wait) ? t('ui.dep.avgWaitPart', { wait: wait.toFixed(1) }) : ''
+    });
 }
 
 function renderRows(current, choices) {
@@ -303,10 +307,10 @@ function renderRows(current, choices) {
     const endIds = choices && choices.usable ? choices.endChoices : [choices && choices.lastId].filter(Boolean);
     const roleLabel = (id, role) => {
         const tags = [];
-        if (id === (role === 'start' ? choices.firstId : choices.lastId)) tags.push(role === 'start' ? 'first stop' : 'last stop');
-        if ((choices.endStopIds || []).includes(id)) tags.push('end stop');
+        if (id === (role === 'start' ? choices.firstId : choices.lastId)) tags.push(t(role === 'start' ? 'ui.dep.tagFirstStop' : 'ui.dep.tagLastStop'));
+        if ((choices.endStopIds || []).includes(id)) tags.push(t('ui.duty.tagEndStop'));
         const declared = role === 'start' ? choices.startDeclared : choices.endDeclared;
-        if (Array.isArray(declared) && declared.includes(id)) tags.push(role === 'start' ? 'starting boundary' : 'ending boundary');
+        if (Array.isArray(declared) && declared.includes(id)) tags.push(t(role === 'start' ? 'ui.duty.tagStartBoundary' : 'ui.duty.tagEndBoundary'));
         return tags.length ? ' (' + tags.join(', ') + ')' : '';
     };
     const option = (id, selected, role) => '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') + '>' +
@@ -483,6 +487,10 @@ function renderDepartures(draft, ui) {
         : '<div class="hint small">No starting or ending boundary is marked. Add the S or E mark on the route stop list to let a generated block enter or leave service there; a full timetable may also start or end a row mid-route.</div>';
 
     const standNote = standsNote(current, choices);
+    const serviceModeText = (m) => {
+        const key = m === 'timetable' || m === 'basic' || m === 'fleet' || m === 'headway' ? m : 'timetable';
+        return t('serviceMode.' + key);
+    };
     const derivedBanner = isDerived ? (
         current.spec.dutiesMode === true
             ? ('<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
@@ -490,7 +498,7 @@ function renderDepartures(draft, ui) {
                 'They are read-only here so the two views cannot disagree — edit the duties to change them.' +
               '</div>')
             : ('<div class="hint small" style="border-left:3px solid #6c757d;padding:6px 8px;margin:6px 0;">' +
-            'These times are DERIVED from the ' + escapeHtml(current.spec.mode) + ' service above' +
+            'These times are DERIVED from the ' + escapeHtml(serviceModeText(current.spec.mode)) + ' service above' +
             (current.spec.mode === 'fleet' ? ' (' + (current.spec.fleetSize || 0) + ' buses on a ' +
                 (current.cycleMinutes ? Math.round(current.cycleMinutes) + '-minute cycle' : 'cycle that cannot be derived') + ')' : '') +
             '. They are read-only: editing the expansion of a frequency would silently turn it into a timetable.' +
@@ -501,7 +509,7 @@ function renderDepartures(draft, ui) {
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="field-label" for="departureRouteSelect">Route</label>
             <select id="departureRouteSelect" style="min-width:240px;">${routeOptions}</select>
-            <span class="hint small">${escapeHtml(current.spec.mode)} · ${escapeHtml(summarySlots(current.slots, current.spec))}</span>
+            <span class="hint small">${escapeHtml(serviceModeText(current.spec.mode))} · ${escapeHtml(summarySlots(current.slots, current.spec))}</span>
         </div>
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f6f7f9;padding:6px 8px;border-radius:6px;margin:4px 0;">
             <label class="field-label">Save for</label>
@@ -558,7 +566,7 @@ export function openDepartureEditor(preselect = null, options = {}) {
     const routes = routeEntries();
     if (!routes.length) {
         if (!editorHostHint(host, 'There are no routes yet. Draw a route on the map first, then give it a departure list.')) {
-            alert('There are no routes yet. Draw a route first.');
+            alert(t('ui.alert.noRoutesYet'));
         }
         return null;
     }

@@ -14,6 +14,7 @@
 // and a vehicle is not yet a result: unmet demand arrives in 2.4.3.
 
 import { state } from './state.js';
+import { t, tp } from './i18n.js';
 import { normalizeService, serviceStats, validateService, expectedWaitMinutes, MIN_HEADWAY_MIN, expandDepartures, fleetHeadwayMinutes, basicPlan, basicWallMinutes } from './serviceSchedule.js';
 import { routeFleet } from './busKinematics.js';
 import { dutyReport } from './duties.js';
@@ -192,7 +193,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
     const routes = routeEntries();
     if (!routes.length) {
         if (!editorHostHint(host, 'There are no routes yet. Draw a route on the map first, then give it a service.')) {
-            alert('There are no routes yet. Draw a route first, then give it a service.');
+            alert(t('ui.alert.noRoutesYetService'));
         }
         return null;
     }
@@ -600,9 +601,9 @@ function serviceDayLine(route, svc, cycleMinutes, shiftReport = null, tripMinute
     if (!day) {
         const hasDepartures = expandDepartures(svc, { cycleMinutes }).out.length > 0;
         const why = hasDepartures
-            ? 'this route has no drivable path yet, so when its last run ends cannot be computed'
-            : 'this service expands to no departures, so there is no last run to follow';
-        return `<div class="hint small" id="serviceDayReadout">Service end — <b>—</b> ${escapeHtml(why)}.</div>`;
+            ? t('ui.sch.whyNoPath')
+            : t('ui.sch.whyNoDepartures');
+        return `<div class="hint small" id="serviceDayReadout">${escapeHtml(t('ui.sch.serviceEndPrefix'))} <b>—</b> ${escapeHtml(why)}.</div>`;
     }
     // A route that returns to its first stop is a LOOP, and "leaves Stop 1 … reaches Stop 1" is a
     // sentence a planner has to decode. Say it as the round trip it is; a one-way run keeps the two
@@ -651,15 +652,23 @@ function serviceDayLine(route, svc, cycleMinutes, shiftReport = null, tripMinute
             const arrive = best ? best.arrive : stop.arriveMin;
             const depart = best ? best.depart : stop.departMin;
             const stand = Math.max(0, depart - arrive);
-            return `at ${escapeHtml(nameOf(stop.stopId))} it arrives ${clock(arrive)} and leaves ${clock(depart)}${stand ? ` after ${Math.round(stand)} min standing` : ''}`;
+            return t('ui.sch.farEnd', {
+                stop: escapeHtml(nameOf(stop.stopId)),
+                arrive: clock(arrive),
+                depart: clock(depart),
+                stand: stand ? t('ui.sch.farEndStand', { min: Math.round(stand) }) : ''
+            });
         })
         .join('; ');
     const lastRunLine = lastStartsAtFirst
         ? (loop
-            ? `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(lastDeparture)} and is back there at ${clock(lastArrival)}`
-            : `the last bus leaves ${escapeHtml(nameOf(day.firstStopId))} at ${clock(lastDeparture)} and reaches ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`)
-        : `the last run starts at ${escapeHtml(nameOf(lastRun.startStopId))} at ${clock(lastDeparture)} and `
-            + `${loop ? 'is back at' : 'reaches'} ${escapeHtml(nameOf(day.endStopId))} at ${clock(lastArrival)}`;
+            ? t('ui.sch.lastLoop', { stop: escapeHtml(nameOf(day.firstStopId)), depart: clock(lastDeparture), arrive: clock(lastArrival) })
+            : t('ui.sch.lastOneWay', { stop: escapeHtml(nameOf(day.firstStopId)), depart: clock(lastDeparture), end: escapeHtml(nameOf(day.endStopId)), arrive: clock(lastArrival) }))
+        : t('ui.sch.lastStartsMid', {
+            start: escapeHtml(nameOf(lastRun.startStopId)), depart: clock(lastDeparture),
+            verb: t(loop ? 'ui.sch.isBackAt' : 'ui.sch.reaches'),
+            end: escapeHtml(nameOf(day.endStopId)), arrive: clock(lastArrival)
+        });
     // A Basic day with no end box is not compared with the stored placeholder: the promise is the
     // shift-rules limit, and the fleet/frequency decide where inside it the last run actually ends.
     const openEnd = svc.mode === 'basic' && svc.spanEndOpen === true;
@@ -668,13 +677,18 @@ function serviceDayLine(route, svc, cycleMinutes, shiftReport = null, tripMinute
         : null;
     const pastWindow = plannedRuns && svc.mode !== 'timetable' && !openEnd && lastArrival > Number(svc.span[1]);
     const windowLine = openEnd
-        ? `The end box is blank, so the shift rules allow until ${clock(openLimit)}; the fleet and interval place the last arrival at ${clock(lastArrival)}.`
-        : 'The two boxes above are the service itself: the first departure at a start boundary and the last arrival at an end boundary.';
+        ? t('ui.sch.windowOpen', { limit: clock(openLimit), last: clock(lastArrival) })
+        : t('ui.sch.windowFixed');
+    const pastMin = pastWindow ? Math.round(lastArrival - Number(svc.span[1])) : null;
     return `<div class="hint small" id="serviceDayReadout" style="margin:-2px 0 8px;">
-        Service runs <b>${clock(firstDeparture)} → ${clock(lastArrival)}</b>: ${lastRunLine}
-        (${Math.round(Number.isFinite(tripMinutes) ? tripMinutes : day.travelMinutes)} min ${loop ? 'round trip' : 'run'}, ${runCount} run${runCount === 1 ? '' : 's'}).
-        ${farEnds ? `The latest call at the other end stop: ${farEnds}. ` : ''}${windowLine}
-        ${pastWindow ? `<b>The plan's last arrival is ${Math.round(lastArrival - Number(svc.span[1]))} min after the box</b>: the timetable says what it does; change the box or the plan to make them agree.` : ''}
+        ${escapeHtml(t('ui.sch.serviceRunsPrefix'))} <b>${clock(firstDeparture)} → ${clock(lastArrival)}</b>: ${lastRunLine}
+        ${escapeHtml(t('ui.sch.serviceRunsBody', {
+            trip: Math.round(Number.isFinite(tripMinutes) ? tripMinutes : day.travelMinutes),
+            kind: t(loop ? 'ui.sch.roundTrip' : 'ui.duty.tlKindRun'),
+            runs: tp('ui.sch.runCountWord', runCount)
+        }))}.
+        ${farEnds ? escapeHtml(t('ui.sch.latestCall', { list: farEnds })) + ' ' : ''}${escapeHtml(windowLine)}
+        ${pastMin != null ? escapeHtml(t('ui.sch.pastWindow', { min: pastMin })) : ''}
     </div>`;
 }
 
@@ -716,7 +730,7 @@ function dwellTable(entry, dwell) {
             for that. Time there lengthens the cycle, so it raises the fleet a frequency needs; how the
             time is spent does not matter.
             Blank means the department default of ${DEFAULT_DWELL_MINUTES} min.
-            This route adds <b>${dwell.totalMinutes} min</b> per cycle over ${dwell.pauseCount} pause${dwell.pauseCount === 1 ? '' : 's'}.
+            This route adds <b>${dwell.totalMinutes} min</b> per cycle over ${tp('ui.sch.pauseWord', dwell.pauseCount)}.
         </div>
         <table class="block-table">
             <thead><tr><th>End stop</th><th>Applies</th><th>Standing (min)</th></tr></thead>
@@ -879,30 +893,33 @@ function renderSchedule(draft) {
     // and the worst holes by name. All of it comes from the report, so the pane and the duty plan can
     // never disagree about which stop lost its departures.
     const holeTitle = (() => {
-        const parts = ['The largest headway of the day: the widest interval between two departures the plan makes at one stop'
-            + (worstGap && worstGap.stopName ? ' — here at ' + worstGap.stopName : '') + ' (garage runs excluded)'];
+        let text = t('ui.sch.holeBase', {
+            stop: worstGap && worstGap.stopName ? t('ui.sch.holeStopAt', { stop: worstGap.stopName }) : ''
+        });
         if (headway && headway.intervalMin != null) {
-            parts.push('the plan runs at about ' + Math.round(headway.intervalMin) + ' min');
+            text += t('ui.sch.holeRunsAt', { min: Math.round(headway.intervalMin) });
         }
         const holes = headway && Array.isArray(headway.holes) ? headway.holes.slice(0, 4) : [];
         if (holes.length) {
-            parts.push(holes.length + ' of ' + headway.holeCount + ' hole' + (headway.holeCount === 1 ? '' : 's')
-                + ' over 1.5× that interval: '
-                + holes.map(hole => {
-                    // A HOLE IS ON A LEG, so it is named by both ends (owner, 2026-12-08). A stop
-                    // name alone hid that a short branch's departure was being counted as service.
-                    const nameOf = (id) => {
-                        const stop = id && state.stopDatabase && state.stopDatabase[id];
-                        return (stop && stop.name) || id || '?';
-                    };
-                    const leg = hole.fromStopId && hole.toStopId
-                        ? nameOf(hole.fromStopId) + ' → ' + nameOf(hole.toStopId)
-                        : nameOf(hole.stopId);
-                    return hole.minutes + ' min on ' + leg + ' (' + clockOfDay(hole.fromMinute)
-                        + '–' + clockOfDay(hole.toMinute) + ')';
-                }).join('; '));
+            const list = holes.map(hole => {
+                const nameOf = (id) => {
+                    const stop = id && state.stopDatabase && state.stopDatabase[id];
+                    return (stop && stop.name) || id || '?';
+                };
+                const leg = hole.fromStopId && hole.toStopId
+                    ? nameOf(hole.fromStopId) + ' → ' + nameOf(hole.toStopId)
+                    : nameOf(hole.stopId);
+                return t('ui.sch.holeItem', {
+                    min: hole.minutes, leg,
+                    from: clockOfDay(hole.fromMinute), to: clockOfDay(hole.toMinute)
+                });
+            }).join('; ');
+            text += t('ui.sch.holeList', {
+                shown: holes.length, total: headway.holeCount,
+                holes: tp('ui.sch.holeWord', headway.holeCount), list
+            });
         }
-        return escapeHtml(parts.join(' · '));
+        return escapeHtml(text);
     })();
     // A staggered day is not served by the whole fleet at once, so "every X min" must come from the
     // plan's own waves instead of cycle / fleet (route 74: 5.8 min shown against a real 11.6).
@@ -1134,9 +1151,9 @@ function renderSchedule(draft) {
                            placeholder="${plannedFleet == null ? '' : plannedFleet}">
                     <span class="hint small">${view.fleetSize == null
                         ? (plannedFleet == null
-                            ? 'derived from the departures once the day can be planned'
-                            : `derived from these departures: ${plannedFleet} bus${plannedFleet === 1 ? '' : 'es'}`)
-                        : `these departures are assigned to ${view.fleetSize} bus${view.fleetSize === 1 ? '' : 'es'}`}</span>
+                            ? t('ui.sch.derivedLater')
+                            : t('ui.sch.derivedFromDepartures', { count: plannedFleet, buses: tp('ui.sch.busWord', plannedFleet) }))
+                        : t('ui.sch.assignedToBuses', { count: view.fleetSize, buses: tp('ui.sch.busWord', view.fleetSize) })}</span>
                 </div>
                 <div class="hint small">
                     Leave <b>Vehicles</b> blank and the fleet comes from the departures: the plan works out how

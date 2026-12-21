@@ -1,4 +1,5 @@
 import { state, POI_CATEGORIES, getAttractionMass } from './state.js';
+import { t } from './i18n.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier, escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
@@ -176,7 +177,7 @@ export function renamePlace(place, nextName = null) {
     let input = nextName;
     if (input === null || input === undefined) {
         if (typeof prompt !== 'function') return null;
-        input = prompt(`Rename place "${currentName}":`, currentName);
+        input = prompt(t('ui.alert.renamePlacePrompt', { name: currentName }), currentName);
     }
     if (input === null || input === undefined) return null;
     const trimmed = String(input).trim();
@@ -291,8 +292,8 @@ export function renderCoveragePotential() {
     const rowPlaces = places.filter(p => usedIds.has(p.id));
 
     if (rowPlaces.length === 0) {
-        container.innerHTML = '<div class="hint">No non-zero place pairs to display.</div>';
-        if (summaryEl) summaryEl.innerHTML = `<b>Total coverage potential:</b> 0 index units across 0 places.`;
+        container.innerHTML = `<div class="hint">${escapeHtml(t('ui.places.noPairs'))}</div>`;
+        if (summaryEl) summaryEl.innerHTML = `<b>${escapeHtml(t('ui.places.totalCoverageA'))}</b> ${escapeHtml(t('ui.places.totalCoverageZero'))}`;
         if (footerEl) footerEl.innerHTML = '';
         return;
     }
@@ -325,12 +326,12 @@ export function renderCoveragePotential() {
     container.innerHTML = parts.join('');
 
     if (summaryEl) {
-        summaryEl.innerHTML = `<b>Total coverage potential:</b> ${totalTrips.toLocaleString()} index units across ${rowPlaces.length} place${rowPlaces.length === 1 ? '' : 's'}.`
+        summaryEl.innerHTML = `<b>${escapeHtml(t('ui.places.totalCoverageA'))}</b> ${escapeHtml(t(rowPlaces.length === 1 ? 'ui.places.totalCoverageOne' : 'ui.places.totalCoverageMany', { total: totalTrips.toLocaleString(), count: rowPlaces.length }))}`
             + `<div style="margin-top: 6px; font-size: 12px; color: #856404; background: #fff3cd; padding: 6px 8px; border-radius: 4px;">`
-            + `This is a POP × POI accessibility index, not person-trips and not ridership. `
-            + `The demand model is the primary allocation; this view is retained for coverage analysis and legacy comparison.</div>`;
+            + `${escapeHtml(t('ui.places.coverageNoteA'))} `
+            + `${escapeHtml(t('ui.places.coverageNoteB'))}</div>`;
     }
-    if (footerEl) footerEl.innerHTML = '* includes stops with estimated, baseline, or migrated place data.';
+    if (footerEl) footerEl.innerHTML = escapeHtml(t('ui.places.coverageFooter'));
 
     container.querySelectorAll('th[data-place-id]').forEach(th => {
         th.addEventListener('click', () => {
