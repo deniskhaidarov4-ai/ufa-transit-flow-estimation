@@ -203,7 +203,9 @@ function getSegmentPath(fromStopId, toStopId) {
     const override = state.segmentOverrides ? state.segmentOverrides[key] : null;
     if (override && Array.isArray(override.path)) return override.path;
     const cached = state.segmentCache ? state.segmentCache[key] : null;
-    return Array.isArray(cached) ? cached : null;
+    if (Array.isArray(cached)) return cached;
+    const fallback = state.segmentFallbackCache ? state.segmentFallbackCache[key] : null;
+    return Array.isArray(fallback) ? fallback : null;
 }
 
 // The rule busKinematics.buildRoutePath uses to decide whether a cached polyline is usable. Kept

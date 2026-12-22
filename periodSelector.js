@@ -18,6 +18,7 @@ import { setPeriod, activePeriodId, periodWindows, getNetworkSummary, allocation
 import { forceRecalculation } from './render.js';
 import { t } from './i18n.js';
 import { DEFAULT_PERIODS } from './periods.js';
+import { setBusyLabel } from './busy.js';
 
 // The four built-in windows carry a dictionary key. A workspace may edit a window's label or emoji;
 // then it is data typed by the planner and stays as typed, in any language.
@@ -130,29 +131,36 @@ export async function choosePeriod(id) {
     // day was already in `state.allocatedCache` by then, so that figure was a cache hit (1 ms) beside
     // a cold period solve (seconds) and read as if a window cost thousands of times the whole day.
     setPeriod(next);
-    const start = performance.now();
-    let summary = null;
+    setBusyLabel('period', 'Solving the selected period');
     try {
-        // Include a pending Voronoi result in this one solve instead of solving twice.
-        if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
-            await window.waitForVoronoiIdle();
+        const start = performance.now();
+        let summary = null;
+        try {
+            // Include a pending Voronoi result in this one solve instead of solving twice.
+            if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
+                await window.waitForVoronoiIdle();
+            }
+            // Let the corner flag paint before the blocking period solve starts.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            summary = getNetworkSummary();
+        } catch (e) {
+            console.error('Period solve failed:', e);
         }
-        summary = getNetworkSummary();
-    } catch (e) {
-        console.error('Period solve failed:', e);
-    }
-    const ms = performance.now() - start;
-    lastCost = next === 'daily' ? null : { id: next, ms };
+        const ms = performance.now() - start;
+        lastCost = next === 'daily' ? null : { id: next, ms };
 
-    renderPeriodSelector();
-    try {
-        window.drawAllRoutes?.();
-        window.recalculateModel?.();
-    } catch (e) {
-        console.warn('Period redraw failed:', e);
+        renderPeriodSelector();
+        try {
+            window.drawAllRoutes?.();
+            window.recalculateModel?.();
+        } catch (e) {
+            console.warn('Period redraw failed:', e);
+        }
+        window.saveState?.();
+        return { id: next, ms, summary };
+    } finally {
+        setBusyLabel('period', null);
     }
-    window.saveState?.();
-    return { id: next, ms, summary };
 }
 
 export function initPeriodSelector() {

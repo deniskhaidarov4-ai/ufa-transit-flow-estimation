@@ -392,6 +392,10 @@ export const state = {
     modelVersion: 1,
     gridsVersion: 0,          // v2.3.11.1 — bumped by computeEffectiveGrids, read by drawActiveGridLayer
     segmentCache: {},
+    // Session-only fallback road geometry (e.g. a pinned old path after a stop move).
+    // Never written to the workspace payload; it keeps the map connected while the
+    // accurate path is retried or reloaded.
+    segmentFallbackCache: {},
     segmentOverrides: {},
     // v30: station groups for the Metro canonical stops. An array of
     // { id, label, stopIds }; empty means no explicit groups. Never persisted

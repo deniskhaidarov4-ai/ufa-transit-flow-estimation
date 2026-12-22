@@ -337,13 +337,14 @@ window.commitSegmentDraw = function() {
     }
 
     // 2. Save the override for this segment
-    const path = state.drawingVertices.map(v => [v.lng, v.lat]);
+    const path = state.drawingVertices.map(v => [v.lat, v.lng]);
     state.segmentOverrides[key] = {
         path,
         needsReview: false,
         reviewReason: null
     };
     if (state.segmentCache[key]) delete state.segmentCache[key];
+    if (state.segmentFallbackCache && state.segmentFallbackCache[key]) delete state.segmentFallbackCache[key];
 
     // 3. Invalidate adjacent automatic segments across ALL routes.
     //    Collect the set of affected routes for cross-route propagation.

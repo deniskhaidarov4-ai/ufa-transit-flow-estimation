@@ -4,13 +4,59 @@ import { getRawJSONPopulation } from './grid.js';
 import { getBaselineData, getEffectivePopulation } from './baseline.js';
 import { fetchOverpassBatch } from './overpass.js';
 
+// Segment paths are stored in Leaflet/model order: [lat, lon]. OSRM returns GeoJSON
+// geometry in [lon, lat], so fetchRoadPath converts it before returning. A short-lived
+// build saved some paths in GeoJSON order; repair any such path once, when it is read,
+// by comparing its endpoints with the two stops it connects.
+const _orientedRoadPaths = new WeakSet();
+
+export function repairRoadPathOrientation(path, prevId, nextId) {
+    if (!Array.isArray(path) || path.length < 2) return path;
+    if (_orientedRoadPaths.has(path)) return path;
+    const from = state.stopDatabase?.[prevId];
+    const to = state.stopDatabase?.[nextId];
+    if (!from || !to) return path;
+    const fromLat = Number(from.trajectoryLat !== undefined && from.trajectoryLat !== null ? from.trajectoryLat : from.lat);
+    const fromLon = Number(from.trajectoryLon !== undefined && from.trajectoryLon !== null ? from.trajectoryLon : from.lon);
+    const toLat = Number(to.trajectoryLat !== undefined && to.trajectoryLat !== null ? to.trajectoryLat : to.lat);
+    const toLon = Number(to.trajectoryLon !== undefined && to.trajectoryLon !== null ? to.trajectoryLon : to.lon);
+    const first = path[0];
+    const last = path[path.length - 1];
+    if (![fromLat, fromLon, toLat, toLon, Number(first?.[0]), Number(first?.[1]), Number(last?.[0]), Number(last?.[1])].every(Number.isFinite)) {
+        return path;
+    }
+    const normalErr = getDistance(Number(first[0]), Number(first[1]), fromLat, fromLon)
+        + getDistance(Number(last[0]), Number(last[1]), toLat, toLon);
+    const swappedErr = getDistance(Number(first[1]), Number(first[0]), fromLat, fromLon)
+        + getDistance(Number(last[1]), Number(last[0]), toLat, toLon);
+    _orientedRoadPaths.add(path);
+    if (normalErr > 0.05 && swappedErr < normalErr * 0.25 && swappedErr < 0.5) {
+        const fixed = path.map(point => (Array.isArray(point) && point.length >= 2 ? [point[1], point[0]] : point));
+        _orientedRoadPaths.add(fixed);
+        return fixed;
+    }
+    return path;
+}
+
 export function getSegmentGeometry(prevId, nextId) {
     const key = `${prevId}||${nextId}`;
-    if (state.segmentOverrides && state.segmentOverrides[key]) {
-        return state.segmentOverrides[key].path;
+    const override = state.segmentOverrides && state.segmentOverrides[key];
+    if (override) {
+        const fixed = repairRoadPathOrientation(override.path, prevId, nextId);
+        if (fixed !== override.path) override.path = fixed;
+        return fixed;
     }
     if (state.segmentCache && state.segmentCache[key]) {
-        return state.segmentCache[key];
+        const cached = state.segmentCache[key];
+        const fixed = repairRoadPathOrientation(cached, prevId, nextId);
+        if (fixed !== cached) state.segmentCache[key] = fixed;
+        return fixed;
+    }
+    if (state.segmentFallbackCache && state.segmentFallbackCache[key]) {
+        const fallback = state.segmentFallbackCache[key];
+        const fixed = repairRoadPathOrientation(fallback, prevId, nextId);
+        if (fixed !== fallback) state.segmentFallbackCache[key] = fixed;
+        return fixed;
     }
     return null;
 }
@@ -173,14 +219,56 @@ export async function fetchStopData(lat, lon) {
     return result;
 }
 
-export async function fetchRoadPath(s1, s2) {
+const ROAD_PATH_TIMEOUT_MS = 7000;
+
+export async function fetchRoadPath(s1, s2, signal = null) {
     const url = `https://router.project-osrm.org/route/v1/driving/${s1.lon},${s1.lat};${s2.lon},${s2.lat}?overview=full&geometries=geojson`;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer = null;
+    const onAbort = () => { if (controller) controller.abort(); };
+    if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
-        const response = await fetch(url);
-        const data = await response.json();
-        if (data.routes && data.routes.length > 0) {
-            return data.routes[0].geometry.coordinates;  // already [lon, lat] GeoJSON order
-        }
-    } catch (e) { }
-    return null;
+        const work = (async () => {
+            const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+            if (response && response.ok === false) return null;
+            const data = await response.json();
+            const coords = data?.routes?.[0]?.geometry?.coordinates;
+            if (!Array.isArray(coords) || coords.length < 2) return null;
+            // OSRM GeoJSON coordinates are [lon, lat]; the app stores and draws [lat, lon].
+            const path = [];
+            for (const point of coords) {
+                if (!Array.isArray(point) || point.length < 2) continue;
+                const lat = Number(point[1]);
+                const lon = Number(point[0]);
+                if (Number.isFinite(lat) && Number.isFinite(lon)) path.push([lat, lon]);
+            }
+            if (path.length < 2) return null;
+            // Guard against a reversed route: OSRM normally returns s1 -> s2 order.
+            const p1Lat = Number(s1.lat), p1Lon = Number(s1.lon), p2Lat = Number(s2.lat), p2Lon = Number(s2.lon);
+            if ([p1Lat, p1Lon, p2Lat, p2Lon].every(Number.isFinite)) {
+                const first = path[0], last = path[path.length - 1];
+                const forwardErr = getDistance(first[0], first[1], p1Lat, p1Lon) + getDistance(last[0], last[1], p2Lat, p2Lon);
+                const reverseErr = getDistance(first[0], first[1], p2Lat, p2Lon) + getDistance(last[0], last[1], p1Lat, p1Lon);
+                if (forwardErr > 0.05 && reverseErr < forwardErr * 0.25 && reverseErr < 0.5) path.reverse();
+            }
+            return path;
+        })();
+        // Race even if a fetch implementation ignores AbortController, so a stalled
+        // request always resolves to null and the shared queue can move on.
+        const timeout = new Promise(resolve => {
+            timer = setTimeout(() => {
+                if (controller) controller.abort();
+                resolve(null);
+            }, ROAD_PATH_TIMEOUT_MS);
+        });
+        return await Promise.race([work, timeout]);
+    } catch (e) {
+        return null;
+    } finally {
+        if (timer) clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+    }
 }

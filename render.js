@@ -10,6 +10,7 @@ import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 import { t, translateUi } from './i18n.js';
+import { setBusyLabel } from './busy.js';
 
 let _allocationSolvePromise = null;
 let _manualRecalcPromise = null;
@@ -67,16 +68,21 @@ export function ensureAllocationFresh(options = {}) {
             paintFresh();
             return true;
         }
-        renderPendingAllocation();
-        // Let the pending state paint before the blocking solve starts.
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        if (state.activeOperatorName && state.activeRouteName) {
-            computeRouteOD(state.activeOperatorName, state.activeRouteName);
-        } else {
-            getNetworkSummary();
+        setBusyLabel('allocation', 'Recalculating network loads');
+        try {
+            renderPendingAllocation();
+            // Let the pending state and the corner flag paint before the blocking solve starts.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (state.activeOperatorName && state.activeRouteName) {
+                computeRouteOD(state.activeOperatorName, state.activeRouteName);
+            } else {
+                getNetworkSummary();
+            }
+            paintFresh();
+            return true;
+        } finally {
+            setBusyLabel('allocation', null);
         }
-        paintFresh();
-        return true;
     })().finally(() => { _allocationSolvePromise = null; });
     return _allocationSolvePromise;
 }

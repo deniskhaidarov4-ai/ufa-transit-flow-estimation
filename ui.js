@@ -4,6 +4,9 @@ import { modeLabel, normalizeMode } from './transitModes.js';
 import { routeTitle } from './routeIdentity.js';
 import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
 import { t, applyI18n } from './i18n.js';
+import { setBusyLabel } from './busy.js';
+
+let _uiRefreshTimer = null;
 
 window.addEventListener('stateUpdated', () => { updateUI(); syncSlidersToDOM(); });
 // A language switch repaints only the sidebar labels and tooltips this module owns. It must not
@@ -32,7 +35,6 @@ window.toggleSection = toggleSection;
 
 export function updateUI(options = {}) {
     initLayerGroups(); 
-    populateGlobalCalibration();
     
     const headerEl = document.getElementById('activeRouteHeader'); 
     const noRouteMsg = document.getElementById('noRouteMessage'); 
@@ -140,14 +142,29 @@ export function updateUI(options = {}) {
     const wsIdText = document.getElementById('wsIdText');
     if (wsIdText) wsIdText.innerText = state.activeWorkspaceId || '—';
 
-    drawAllRoutes(); recalculateModel(options);
+    // The calibration summary solves β0, and the map/model repaint can block the main thread for
+    // hundreds of milliseconds on a large workspace. Defer that block by one task so the corner
+    // flag paints first; coalesce repeated updates into the newest one.
+    setBusyLabel('ui', 'Recalculating model');
+    if (_uiRefreshTimer) clearTimeout(_uiRefreshTimer);
+    _uiRefreshTimer = setTimeout(() => {
+        _uiRefreshTimer = null;
+        try {
+            populateGlobalCalibration();
+            drawAllRoutes(); recalculateModel(options);
 
-    // 2.4.7: a model edit that repaints the map must also repaint the view the planner is looking
-    // at. tabs.js owns that decision (active tab only, debounced), so this file needs no import
-    // from it and the map-only path stays exactly as it was.
-    if (typeof window.refreshTabViews === 'function') {
-        try { window.refreshTabViews(); } catch (e) { console.warn('Tab refresh failed:', e); }
-    }
+            // 2.4.7: a model edit that repaints the map must also repaint the view the planner is
+            // looking at. tabs.js owns that decision (active tab only, debounced), so this file
+            // needs no import from it and the map-only path stays exactly as it was.
+            if (typeof window.refreshTabViews === 'function') {
+                try { window.refreshTabViews(); } catch (e) { console.warn('Tab refresh failed:', e); }
+            }
+        } catch (e) {
+            console.error('UI refresh failed:', e);
+        } finally {
+            setBusyLabel('ui', null);
+        }
+    }, 0);
 }
 window.updateUI = updateUI;
 

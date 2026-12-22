@@ -223,9 +223,10 @@ document.getElementById('reviewCancelBtn')?.addEventListener('click', () => {
 });
 
 document.getElementById('reviewOsrmBtn')?.addEventListener('click', () => {
-    if (_activeReviewKey && state.segmentOverrides[_activeReviewKey]) {
-        delete state.segmentOverrides[_activeReviewKey];
-        import('./math.js').then(m => m.bumpSegmentCacheVersion());
+    const key = _activeReviewKey;
+    if (key && state.segmentOverrides[key]) {
+        delete state.segmentOverrides[key];
+        import('./network.js').then(m => m.refreshRoadSegment(key));
         drawAllRoutes(); recalculateModel(); saveState();
     }
     document.getElementById('needsReviewModal').classList.remove('show');

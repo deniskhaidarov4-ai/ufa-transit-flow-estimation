@@ -483,12 +483,12 @@ function candidatePaths(workspace, stopA, stopB) {
 }
 
 function toLonLatPolyline(path, start, end) {
-  // path is already [lon, lat] (GeoJSON order) from cache/overrides;
-  // no flip needed. Pin endpoints to canonical station coordinates.
+  // Workspace cache/overrides use [lat, lon]; metro geometry uses GeoJSON [lon, lat].
+  // Pin endpoints to canonical station coordinates.
   const first = [start.lon, start.lat];
   const last = [end.lon, end.lat];
   if (path.length < 2) return [first, last];
-  const coords = [...path];
+  const coords = path.map(point => [Number(point[1]), Number(point[0])]);
   coords[0] = first;
   coords[coords.length - 1] = last;
   return coords;

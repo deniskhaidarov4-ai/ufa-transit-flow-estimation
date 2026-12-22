@@ -1175,7 +1175,10 @@ export function drawAllRoutes() {
                         bumpStopVersion(id);
                         // v2.3.11.1 (A8) — capture version for stale-fetch guard.
                         const expectedVersion = state.stopDatabase[id]?.dataVersion;
-                        invalidateSegmentsForStop(id);
+                        // Refresh snapshots old geometry before clearing caches, so the
+                        // route keeps road-shaped segments while OSRM rebuilds them.
+                        if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
+                        else invalidateSegmentsForStop(id);
                         drawAllRoutes();
                         window.saveState?.();
                         if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
@@ -1206,7 +1209,6 @@ export function drawAllRoutes() {
                                 }
                             })();
                         }
-                        if (window.refreshAffectedSegments) window.refreshAffectedSegments(id);
                     });
                 } else if (marker.dragging) marker.dragging.disable();
 

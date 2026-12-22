@@ -29,17 +29,28 @@ export function bumpSegmentCacheVersion() {
     invalidate(KINDS.ROUTE_TRAVEL);
 }
 
-export function invalidateSegmentsForStop(stopId) {
+export function invalidateSegmentsForStop(stopId, options = {}) {
+    const keepOverrides = !!options.keepOverrides;
     for (const key in state.segmentCache) {
         const parts = key.split('||');
         if (parts[0] === stopId || parts[1] === stopId) {
             delete state.segmentCache[key];
         }
     }
-    for (const key in state.segmentOverrides) {
-        const parts = key.split('||');
-        if (parts[0] === stopId || parts[1] === stopId) {
-            delete state.segmentOverrides[key];
+    if (state.segmentFallbackCache) {
+        for (const key in state.segmentFallbackCache) {
+            const parts = key.split('||');
+            if (parts[0] === stopId || parts[1] === stopId) {
+                delete state.segmentFallbackCache[key];
+            }
+        }
+    }
+    if (!keepOverrides) {
+        for (const key in state.segmentOverrides) {
+            const parts = key.split('||');
+            if (parts[0] === stopId || parts[1] === stopId) {
+                delete state.segmentOverrides[key];
+            }
         }
     }
     const s = state.stopDatabase[stopId];

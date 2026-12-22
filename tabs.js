@@ -3541,6 +3541,8 @@ async function buildPivot(force = false) {
         records = loaded.records;
         note = loaded.note || '';
     } else {
+        setBusyLabel('pivot', 'Computing figures');
+        await new Promise((resolve) => setTimeout(resolve, 0));
         let data = null;
         try {
             data = await collectAnswerData({ force });
@@ -3549,6 +3551,8 @@ async function buildPivot(force = false) {
             status.textContent = `Could not read the route rows: ${e?.message || e}`;
             renderPivot(null);
             return;
+        } finally {
+            if (seq === _pivotSeq) setBusyLabel('pivot', null);
         }
         if (seq !== _pivotSeq) return;
         if (!data.ready) {
@@ -3675,37 +3679,43 @@ function captureRouteHour(records = []) {
 // pivot prints. It is deliberately not every raw stop call: that would multiply the payload by the
 // number of departures, while the figures the owner compares are route-level and the default pivot.
 export async function captureScenarioBaselineStats() {
-    const data = await collectAnswerData({ force: true });
-    if (!data || !data.ready) return null;
-    const keptRoutes = filterStatsRoutes(data.routes);
-    const keptRecords = filterStatsRecords(data.records, keptRoutes);
-    const figures = reportFigures(data);
-    return {
-        version: 1,
-        capturedAt: Date.now(),
-        period: data.period ? data.period.label : '',
-        network: figures.network.map(f => ({ label: f.label, value: f.value })),
-        assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
-        routes: keptRoutes.map(r => ({
-            key: `${r.opKey}||${r.routeKey}`,
-            opKey: r.opKey,
-            routeKey: r.routeKey,
-            category: r.category || 'current',
-            riders: r.riders,
-            boardings: r.boardings,
-            peakLoad: r.peakLoad,
-            loadFactor: r.loadFactor,
-            unmet: r.unmet,
-            vehicles: r.vehicles,
-            costPerPax: (() => {
-                try {
-                    const c = routeOperatingCost(r.opKey, r.routeKey, data.capacityReports && data.capacityReports.get(`${r.opKey}||${r.routeKey}`));
-                    return c && c.ok === true && Number.isFinite(Number(c.costPerCarriedPassenger)) ? Number(c.costPerCarriedPassenger) : null;
-                } catch (e) { return null; }
-            })()
-        })),
-        routeHour: captureRouteHour(keptRecords)
-    };
+    setBusyLabel('answers', 'Capturing baseline figures');
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const data = await collectAnswerData({ force: true });
+        if (!data || !data.ready) return null;
+        const keptRoutes = filterStatsRoutes(data.routes);
+        const keptRecords = filterStatsRecords(data.records, keptRoutes);
+        const figures = reportFigures(data);
+        return {
+            version: 1,
+            capturedAt: Date.now(),
+            period: data.period ? data.period.label : '',
+            network: figures.network.map(f => ({ label: f.label, value: f.value })),
+            assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
+            routes: keptRoutes.map(r => ({
+                key: `${r.opKey}||${r.routeKey}`,
+                opKey: r.opKey,
+                routeKey: r.routeKey,
+                category: r.category || 'current',
+                riders: r.riders,
+                boardings: r.boardings,
+                peakLoad: r.peakLoad,
+                loadFactor: r.loadFactor,
+                unmet: r.unmet,
+                vehicles: r.vehicles,
+                costPerPax: (() => {
+                    try {
+                        const c = routeOperatingCost(r.opKey, r.routeKey, data.capacityReports && data.capacityReports.get(`${r.opKey}||${r.routeKey}`));
+                        return c && c.ok === true && Number.isFinite(Number(c.costPerCarriedPassenger)) ? Number(c.costPerCarriedPassenger) : null;
+                    } catch (e) { return null; }
+                })()
+            })),
+            routeHour: captureRouteHour(keptRecords)
+        };
+    } finally {
+        setBusyLabel('answers', null);
+    }
 }
 
 function baselineForReport(data, figures, routes) {
@@ -4171,6 +4181,7 @@ export async function buildReport({ force = false } = {}) {
     if (!host) return;
     setBusyLabel('report', 'Building report');
     try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
         const data = await collectAnswerData({ force });
         if (seq !== _reportSeq) return;
         // The Stats filters are part of "the same numbers": a report printed with the visible
@@ -4532,9 +4543,11 @@ function ensureTabData(force = false) {
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
     if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
-    const ready = (typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
-        ? window.ensureAllocationFresh().catch((e) => console.error('Allocation refresh failed:', e))
-        : Promise.resolve();
+    // Let the corner flag paint before a cold solve or a synchronous all-route build starts.
+    const ready = new Promise((resolve) => setTimeout(resolve, 0))
+        .then(() => ((typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
+            ? window.ensureAllocationFresh().catch((e) => console.error('Allocation refresh failed:', e))
+            : Promise.resolve()));
     ready
         .then(() => (seq === _answerSeq ? collectAnswerData({ force }) : null))
         .then((data) => {
