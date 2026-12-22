@@ -214,6 +214,7 @@ async function run() {
         assert(initial.length === 3, `expected 3 route rows, got ${initial.length}`);
         assert(count() === '0 of 3 selected', `initial count was "${count()}"`);
         for (const row of initial) {
+            assert(row.getBoundingClientRect().height <= 50, `collapsed route row is ${row.getBoundingClientRect().height}px tall`);
             assert(row.querySelector('[data-scheme-route]'), 'row has no select checkbox');
             assert(row.querySelector('.scheme-route-swatch'), 'row has no color swatch');
             assert(row.querySelector('.scheme-route-style-label')?.textContent.trim(), 'row has no style label');
