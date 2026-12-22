@@ -512,19 +512,41 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         return typeof eligible === 'function' ? !!eligible(origin, destination) : true;
     };
 
-    // Place-pair distance/ramp cache. Access candidates are stops/places, so
-    // the pair space is tiny (~places²), while zone pairs are millions.
-    const pairRampCache = new Map();
-    const pairRamp = (originPlace, destinationPlace) => {
-        const key = `${originPlace.id}||${destinationPlace.id}`;
-        let cached = pairRampCache.get(key);
+    // Place-pair distance, ramp and period-share cache. Access candidates are stops/places, so
+    // the pair space is tiny (~places²), while zone pairs are millions. The period split of a
+    // leg depends only on the two places (destination profile and their distance), so it is
+    // resolved once per ordered pair rather than on every origin/destination visit.
+    const pairInfoCache = new Map();
+    const pairInfo = (originPlace, destinationPlace, destinationId) => {
+        const key = `${originPlace.id}||${destinationId}`;
+        let cached = pairInfoCache.get(key);
         if (cached) return cached;
         const a = originPlace?.centroid;
         const b = destinationPlace?.centroid;
         const km = (a && b) ? getDistance(a.lat, a.lon, b.lat, b.lon) : null;
-        cached = { km, ramp: km == null ? 1 : tripLengthMultiplier(km) };
-        pairRampCache.set(key, cached);
+        const ramp = km == null ? 1 : tripLengthMultiplier(km);
+        const shares = ramp > 0 ? periodInfo.byPlace.get(destinationId) : null;
+        let arriving = null;
+        if (shares) {
+            const shift = journeyShiftSlots(km);
+            arriving = shift > 0 ? departureSlotShares(destinationId, shares.inSlots, shift, periodList) : shares.in;
+        }
+        cached = { ramp, arriving, leaving: shares ? shares.out : null };
+        pairInfoCache.set(key, cached);
         return cached;
+    };
+    // Place-pair period flows are accumulated per directed pair in first-touch order, then
+    // written into the period matrices once after the stream. Every cell receives the same
+    // additions in the same order as before, so the output stays bit-identical.
+    const periodCount = periodList.length;
+    const periodAcc = {};
+    const periodOrders = periodList.map(() => []);
+    const periodAccFor = (fromId, toId) => {
+        let row = periodAcc[fromId];
+        if (!row) { row = {}; periodAcc[fromId] = row; }
+        let acc = row[toId];
+        if (!acc) { acc = new Float64Array(periodCount); row[toId] = acc; }
+        return acc;
     };
 
     const onOrigin = (originResult, i) => {
@@ -574,10 +596,14 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
             }
             for (const c of valid) {
                 const candidateTours = toursAtDest * (c.weight / weightSum);
-                const { km, ramp } = pairRamp(c.place, destPlace);
+                // The journey time moves the DEPARTURE earlier, because the destination's
+                // incoming profile says when people must BE there, not when they leave home
+                // (owner, 2026-02-19). Each pair has its own journey, so a distant origin
+                // leaves earlier and the network's peak spreads instead of spiking.
+                const info = pairInfo(c.place, destPlace, dp);
                 // Short-trip ramp is applied at the access-place level, never to
                 // zone centroids. Tours below the ramp are walk/other, not transit.
-                const tours = candidateTours * ramp;
+                const tours = candidateTours * info.ramp;
                 shortTripExcludedTours += candidateTours - tours;
                 if (!(tours > 0)) continue;
                 // One tour = outbound i→j plus return j→i.
@@ -585,24 +611,27 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
                 addFlow(matrix, dp, c.placeId, tours);
                 // The tour itself, counted once, in its own direction.
                 addFlow(tourMatrix, c.placeId, dp, tours);
-                const shares = periodInfo.byPlace.get(dp);
-                if (shares) {
-                    // The journey time moves the DEPARTURE earlier, because the destination's
-                    // incoming profile says when people must BE there, not when they leave home
-                    // (owner, 2026-02-19). Each pair has its own journey, so a distant origin
-                    // leaves earlier and the network's peak spreads instead of spiking.
-                    const shift = journeyShiftSlots(km);
-                    const departing = shift > 0
-                        ? departureSlotShares(dp, shares.inSlots, shift, periodList)
-                        : shares.in;
-                    for (let p = 0; p < periodList.length; p++) {
+                const departing = info.arriving;
+                if (departing) {
+                    const leaving = info.leaving;
+                    let accForward = null;
+                    let accBack = null;
+                    for (let p = 0; p < periodCount; p++) {
                         // The leg towards the place is timed by its incoming profile, shifted back
                         // by the journey; the leg back is timed by its outgoing profile, unshifted,
                         // because that leg starts when the place releases people.
                         const arriving = departing[p];
-                        if (arriving > 0) addFlow(periodMatrices[p], c.placeId, dp, tours * arriving);
-                        const leaving = shares.out[p];
-                        if (leaving > 0) addFlow(periodMatrices[p], dp, c.placeId, tours * leaving);
+                        if (arriving > 0) {
+                            if (!accForward) accForward = periodAccFor(c.placeId, dp);
+                            if (accForward[p] === 0) periodOrders[p].push(c.placeId, dp, accForward);
+                            accForward[p] += tours * arriving;
+                        }
+                        const leavingShare = leaving[p];
+                        if (leavingShare > 0) {
+                            if (!accBack) accBack = periodAccFor(dp, c.placeId);
+                            if (accBack[p] === 0) periodOrders[p].push(dp, c.placeId, accBack);
+                            accBack[p] += tours * leavingShare;
+                        }
                     }
                 }
             }
@@ -669,6 +698,16 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         if (!reuseAttraction) {
             originTourEntry.attraction = Float64Array.from(attractionToursByZone);
             originTourEntry.eligibleAttraction = Float64Array.from(eligibleAttractionToursByZone);
+        }
+    }
+    for (let p = 0; p < periodCount; p++) {
+        const order = periodOrders[p];
+        const m = periodMatrices[p];
+        for (let i = 0; i < order.length; i += 3) {
+            const fromId = order[i];
+            const toId = order[i + 1];
+            if (!m[fromId]) m[fromId] = {};
+            m[fromId][toId] = order[i + 2][p];
         }
     }
 
