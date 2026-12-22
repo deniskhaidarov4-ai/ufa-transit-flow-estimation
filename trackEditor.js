@@ -25,7 +25,7 @@ import { t } from './i18n.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
     defaultCurveRules, newTrackLineId, newTrackNodeId, newTrackSegmentId,
-    normalizeRouteStopPositions, normalizeTrackLines, routeDesignSpeedKmH
+    normalizeRouteStopPositions, normalizeTrackLines, normalizeLineStops, lineStopOf, routeDesignSpeedKmH
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
@@ -251,34 +251,42 @@ function lineShape() {
 }
 
 // Stops attached to the edited line with a stored chainage. Their lat/lon stays at its saved
-// place while the draft shape changes, so the editor draws a see-through orthogonal line from
-// each attached stop to the nearest point on the draft geometry.
+// place while the draft shape changes, so the editor draws a see-through line at a straight
+// angle from each attached stop to the nearest point on the draft geometry.
 function attachedStopConnectorSegments(geometry = null) {
-    if (!editor || !editor.lineId) return [];
+    if (!editor) return [];
     const mode = normalizeMode(editor.mode);
     const shape = lineShape();
     const rule = currentRule();
     const speed = editor.speedKmH;
     const built = geometry && geometry.ok ? geometry : geometryNow();
+    if (!built || !built.ok) return [];
     const seen = new Set();
     const segments = [];
-    for (const op of Object.values(state.operators || {})) {
-        for (const route of Object.values((op && op.routes) || {})) {
-            if (!route || normalizeMode(route.mode) !== mode) continue;
-            if (!routeLineSequenceOf(route).some(item => item.lineId === editor.lineId)) continue;
-            const positions = routeStopPositionsOf(route);
-            for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
-                const stopId = ref && ref.id;
-                if (!stopId || seen.has(stopId)) continue;
-                const row = positions[stopId];
-                if (!row || row.lineId !== editor.lineId) continue;
-                const stop = state.stopDatabase && state.stopDatabase[stopId];
-                if (!stop || !Number.isFinite(Number(stop.lat)) || !Number.isFinite(Number(stop.lon))) continue;
-                const lat = Number(stop.lat), lon = Number(stop.lon);
-                const snap = projectStopOnLine(shape, rule, lat, lon, speed, built);
-                if (!snap.ok || snap.distanceM < 0.05) continue;
-                seen.add(stopId);
-                segments.push([[lat, lon], [snap.lat, snap.lon]]);
+    const addStop = (stopId) => {
+        if (!stopId || seen.has(stopId)) return;
+        const stop = state.stopDatabase && state.stopDatabase[stopId];
+        if (!stop || !Number.isFinite(Number(stop.lat)) || !Number.isFinite(Number(stop.lon))) return;
+        const lat = Number(stop.lat), lon = Number(stop.lon);
+        const snap = projectStopOnLine(shape, rule, lat, lon, speed, built);
+        if (!snap.ok || snap.distanceM < 0.05) return;
+        seen.add(stopId);
+        segments.push([[lat, lon], [snap.lat, snap.lon]]);
+    };
+    // Stops placed by the editor on this line (draft or saved) attach directly to the line.
+    for (const row of Array.isArray(editor.stops) ? editor.stops : []) addStop(row && row.id);
+    if (editor.lineId) {
+        for (const op of Object.values(state.operators || {})) {
+            for (const route of Object.values((op && op.routes) || {})) {
+                if (!route || normalizeMode(route.mode) !== mode) continue;
+                if (!routeLineSequenceOf(route).some(item => item.lineId === editor.lineId)) continue;
+                const positions = routeStopPositionsOf(route);
+                for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+                    const stopId = ref && ref.id;
+                    const row = stopId ? positions[stopId] : null;
+                    if (!row || row.lineId !== editor.lineId) continue;
+                    addStop(stopId);
+                }
             }
         }
     }
@@ -302,6 +310,69 @@ function otherLinesOfMode() {
 
 function findTrackLine(id) {
     return (Array.isArray(state.trackLines) ? state.trackLines : []).find(line => line && line.id === id) || null;
+}
+
+// Stop ids the map must show while the editor is open: every stop attached to the edited line,
+// so a newly placed stop is visible even with the inventory layer off.
+function syncEditorStopIds() {
+    const ids = new Set();
+    if (editor) {
+        for (const row of Array.isArray(editor.stops) ? editor.stops : []) {
+            if (row && row.id) ids.add(row.id);
+        }
+    }
+    state._geometryEditorStopIds = ids;
+}
+
+// Copy the line's attached stops into every route that runs on this line and already lists the
+// stop. The route keeps its line sequence and the stop position points at this line.
+function syncLineStopsIntoRoutes(targetLine) {
+    if (!targetLine || !Array.isArray(targetLine.stops) || !targetLine.stops.length) return 0;
+    let touchedRoutes = 0;
+    for (const opKey of Object.keys(state.operators || {})) {
+        const routes = state.operators[opKey] && state.operators[opKey].routes || {};
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+            const sequence = routeLineSequenceOf(route);
+            if (!sequence.some(item => item.lineId === targetLine.id)) continue;
+            const positions = routeStopPositionsOf(route);
+            let touched = false;
+            for (const ref of Array.isArray(route.stopRefs) ? route.stopRefs : []) {
+                const stopId = ref && ref.id;
+                const row = stopId ? lineStopOf(targetLine, stopId) : null;
+                if (!row) continue;
+                const existing = positions[stopId];
+                if (existing && existing.lineId !== targetLine.id) continue;
+                if (!existing || existing.chainageM !== row.chainageM) {
+                    positions[stopId] = { lineId: targetLine.id, chainageM: row.chainageM };
+                    touched = true;
+                }
+            }
+            if (!touched) continue;
+            route.lines = sequence.map(item => ({ ...item }));
+            route.stopPositions = positions;
+            delete route.lineId;
+            delete route.stopChainage;
+            touchedRoutes++;
+        }
+    }
+    return touchedRoutes;
+}
+
+// Put every attached stop's chainage back on the line from its own map position, so the
+// connector stays a straight angle to the track after the shape changes.
+function refreshLineStopChainages(targetLine) {
+    if (!targetLine || !Array.isArray(targetLine.stops)) return;
+    const mode = normalizeMode(targetLine.mode);
+    const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
+    const speed = defaultSpeed(mode);
+    for (const row of targetLine.stops) {
+        const stop = row && state.stopDatabase && state.stopDatabase[row.id];
+        if (!stop) continue;
+        const snap = projectStopOnLine(targetLine, rule, stop.lat, stop.lon, speed);
+        if (snap.ok) row.chainageM = snap.chainageM;
+    }
 }
 
 function cleanConnection(connection, selfId = null, mode = null) {
@@ -1388,8 +1459,8 @@ function renderMapPreview(geometry, options = {}) {
     }
     for (const pair of attachedStopConnectorSegments(geometry)) {
         L.polyline(pair, {
-            pane, color: '#495057', weight: 1.5, opacity: 0.35,
-            dashArray: '2 4', interactive: false, className: 'te-stop-connector'
+            pane, color: '#495057', weight: 1.5, opacity: 0.55,
+            dashArray: '5 5', interactive: false, className: 'te-stop-connector'
         }).addTo(layer);
     }
     if (keepMarkers) return;
@@ -1870,6 +1941,7 @@ function loadEditor({ mode, existing }) {
             end: cleanEndLoopConfig(existing.endLoops && existing.endLoops.end)
         } : { start: null, end: null },
         crossovers: existing ? cleanCrossoverList(existing.crossovers) : [],
+        stops: existing ? normalizeLineStops(existing.stops) : [],
         selectedNode: null,
         selectedSegment: null,
         tool: 'point',
@@ -1885,6 +1957,7 @@ function loadEditor({ mode, existing }) {
     fillEditorModeSelect(document.getElementById('te_mode'), wanted);
     fillEditorLineSelect(document.getElementById('te_line'), wanted, existing ? existing.id : null);
     state._geometryEditorOpen = true;
+    syncEditorStopIds();
     syncEditorToolToggle();
     document.getElementById('te_name').value = editor.name;
     document.getElementById('te_speed').value = editor.speedKmH;
@@ -1959,7 +2032,18 @@ function handleConnectorToolClick(latlng) {
 export function handleGeometryEditorMapClick(latlng, options = {}) {
     if (!editor || !latlng) return null;
     if (editor.tool === 'move') return { action: 'move' };
-    if (editor.tool === 'stop') return { action: 'stop', mode: editor.mode };
+    if (editor.tool === 'stop') {
+        // The stop stays at the click point and attaches to the active line at the straight
+        // angle of the nearest point on that line. No line shape yet means no attachment.
+        let attach = null;
+        const geometry = geometryNow();
+        if (geometry.ok) {
+            const clickLat = Number(latlng.lat), clickLon = Number(latlng.lng != null ? latlng.lng : latlng.lon);
+            const snap = projectStopOnLine(lineShape(), currentRule(), clickLat, clickLon, editor.speedKmH, geometry);
+            if (snap.ok) attach = { chainageM: snap.chainageM };
+        }
+        return { action: 'stop', mode: editor.mode, attach };
+    }
     if (editor.tool === 'connectors') return handleConnectorToolClick(latlng);
     let lat = Number(latlng.lat), lon = Number(latlng.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { action: 'corner' };
@@ -2177,6 +2261,48 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
     return { action: 'corner', snappedTo: snapped ? snapped.line.name : null };
 }
 
+// After Move a stop drags an attached stop, put its chainage back on the edited line so the
+// straight connector and the route positions stay right.
+window.refreshEditorStopAttachment = function(stopId) {
+    if (!editor || !editor.lineId || !stopId) return;
+    const line = findTrackLine(editor.lineId);
+    const row = lineStopOf(line, stopId);
+    const stop = state.stopDatabase && state.stopDatabase[stopId];
+    if (!row || !stop) return;
+    const mode = normalizeMode(line.mode);
+    const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
+    const snap = projectStopOnLine(line, rule, stop.lat, stop.lon, defaultSpeed(mode));
+    if (snap.ok) row.chainageM = snap.chainageM;
+    const editorRow = (Array.isArray(editor.stops) ? editor.stops : []).find(item => item && item.id === stopId);
+    if (editorRow) editorRow.chainageM = row.chainageM;
+    syncLineStopsIntoRoutes(line);
+    refreshPreview();
+};
+
+// Called after the map creates a stop in the editor's Add stop tool. The stop is recorded as a
+// child of the edited line at the chainage of its straight connector. A saved line updates at
+// once; a new draft line takes the stops when Save line writes it.
+export function registerEditorStop(stopId, attach) {
+    if (!editor || !stopId) return { ok: false, reason: 'no editor' };
+    const chainageM = Number(attach && attach.chainageM);
+    if (!Number.isFinite(chainageM) || chainageM < 0) return { ok: false, reason: 'no attachment' };
+    const rows = Array.isArray(editor.stops) ? editor.stops.slice() : [];
+    const index = rows.findIndex(row => row && row.id === stopId);
+    if (index >= 0) rows[index] = { id: stopId, chainageM };
+    else rows.push({ id: stopId, chainageM });
+    editor.stops = normalizeLineStops(rows);
+    if (editor.lineId) {
+        const line = findTrackLine(editor.lineId);
+        if (line) {
+            line.stops = editor.stops.map(row => ({ ...row }));
+            syncLineStopsIntoRoutes(line);
+        }
+    }
+    syncEditorStopIds();
+    refreshPreview();
+    return { ok: true, chainageM };
+}
+
 export function openGeometryEditor(options = {}) {
     const modal = ensureModal();
     wireModal();
@@ -2225,6 +2351,7 @@ export function closeGeometryEditor(options = {}) {
     editor = null;
     state._geometryEditorOpen = false;
     state._geometryEditorMoveStops = false;
+    state._geometryEditorStopIds = new Set();
     refreshMapMarkers();
     return true;
 }
@@ -2338,12 +2465,14 @@ async function saveTrackEditor(options = {}) {
     // saved line when the chain is malformed, such as duplicate node ids or a broken segment link.
     const savedEndLoops = cleanEditorEndLoops();
     const savedCrossovers = cleanEditorCrossovers();
+    const savedStops = normalizeLineStops(editor.stops);
     const normalizedCandidate = normalizeTrackLines([{
         id: editor.lineId || 'draft', name, mode, nodes, segments,
         ...(asBlueprint ? { blueprint: true } : {}),
         ...(editor.doubleTrack ? { doubleTrack: true } : {}),
         ...(savedEndLoops ? { endLoops: savedEndLoops } : {}),
-        ...(savedCrossovers.length ? { crossovers: savedCrossovers } : {})
+        ...(savedCrossovers.length ? { crossovers: savedCrossovers } : {}),
+        ...(savedStops.length ? { stops: savedStops } : {})
     }]);
     if (normalizedCandidate.length !== 1
         || normalizedCandidate[0].nodes.length !== nodes.length
@@ -2368,12 +2497,14 @@ async function saveTrackEditor(options = {}) {
         if (editor.doubleTrack) line.doubleTrack = true; else delete line.doubleTrack;
         if (savedEndLoops) line.endLoops = savedEndLoops; else delete line.endLoops;
         if (savedCrossovers.length) line.crossovers = savedCrossovers; else delete line.crossovers;
+        if (savedStops.length) line.stops = savedStops.map(row => ({ ...row })); else delete line.stops;
     } else {
         line = { id: newTrackLineId(), name, mode, nodes, segments };
         if (asBlueprint) line.blueprint = true;
         if (editor.doubleTrack) line.doubleTrack = true;
         if (savedEndLoops) line.endLoops = savedEndLoops;
         if (savedCrossovers.length) line.crossovers = savedCrossovers;
+        if (savedStops.length) line.stops = savedStops.map(row => ({ ...row }));
         state.trackLines.push(line);
     }
     if (cleanRule) {
@@ -2511,6 +2642,8 @@ async function saveTrackEditor(options = {}) {
                     const id = ref && ref.id;
                     const position = id ? positions[id] : null;
                     if (!position || position.lineId !== targetLine.id) continue;
+                    // An editor-attached stop keeps its own map position and straight connector.
+                    if (lineStopOf(targetLine, id)) continue;
                     const stop = state.stopDatabase[id];
                     if (!stop) continue;
                     let side = 0;
@@ -2526,7 +2659,28 @@ async function saveTrackEditor(options = {}) {
         }
         return moved;
     };
+    // Attached stops move with the line shape while keeping their sideways offset to the track.
+    if (previousLine && Array.isArray(line.stops) && line.stops.length) {
+        const oldLineMode = normalizeMode(previousLine.mode);
+        const oldLineRule = RULE_MODES.includes(oldLineMode) ? ruleFor(oldLineMode) : null;
+        const newLineMode = normalizeMode(line.mode);
+        const newLineRule = RULE_MODES.includes(newLineMode) ? ruleFor(newLineMode) : null;
+        const oldSpeed = defaultSpeed(oldLineMode);
+        const newSpeed = defaultSpeed(newLineMode);
+        for (const row of line.stops) {
+            const stop = row && state.stopDatabase && state.stopDatabase[row.id];
+            if (!stop) continue;
+            const oldPoint = pointAtChainage(previousLine, oldLineRule, row.chainageM, oldSpeed);
+            const newPoint = pointAtChainage(line, newLineRule, row.chainageM, newSpeed);
+            if (oldPoint.ok && newPoint.ok) {
+                stop.lat = Number(stop.lat) + (newPoint.lat - oldPoint.lat);
+                stop.lon = Number(stop.lon) + (newPoint.lon - oldPoint.lon);
+            }
+        }
+    }
+    refreshLineStopChainages(line);
     let movedStops = moveStopsOnLine(line);
+    syncLineStopsIntoRoutes(line);
     // A connected line whose shared point moved with this host line must move its own stops too.
     if (sync.changed) {
         for (const other of state.trackLines) {
@@ -2610,6 +2764,12 @@ async function deleteTrackEditorLine() {
     }
     const previousLines = clone(state.trackLines);
     const previousOperators = clone(state.operators || {});
+    // Railroad, subway and ferry stops are children of their line: deleting the line deletes
+    // its own stops. Tram stops stay ordinary stops, as before.
+    const childMode = normalizeMode(line.mode);
+    const childStopIds = childMode !== 'tram' && childMode !== 'bus' && Array.isArray(line.stops)
+        ? line.stops.map(row => row && row.id).filter(Boolean)
+        : [];
     state.trackLines = state.trackLines.filter(l => l && l.id !== lineId);
     for (const other of state.trackLines) {
         for (const node of Array.isArray(other.nodes) ? other.nodes : []) {
@@ -2635,6 +2795,42 @@ async function deleteTrackEditorLine() {
                     if (row && row.lineId === lineId) delete route.stopPositions[stopId];
                 }
                 if (!Object.keys(route.stopPositions).length) delete route.stopPositions;
+            }
+        }
+    }
+    if (childStopIds.length) {
+        const stillOwned = new Set();
+        for (const other of state.trackLines) {
+            for (const row of Array.isArray(other.stops) ? other.stops : []) {
+                if (row && row.id) stillOwned.add(row.id);
+            }
+        }
+        const deleteIds = new Set(childStopIds.filter(id => !stillOwned.has(id)));
+        if (deleteIds.size) {
+            for (const opKey of Object.keys(state.operators || {})) {
+                const routes = (state.operators[opKey] && state.operators[opKey].routes) || {};
+                for (const routeKey of Object.keys(routes)) {
+                    const route = routes[routeKey];
+                    if (!route || typeof route !== 'object') continue;
+                    if (Array.isArray(route.stopRefs)) {
+                        const keptRefs = route.stopRefs.filter(ref => !(ref && deleteIds.has(ref.id)));
+                        if (keptRefs.length !== route.stopRefs.length) route.stopRefs = keptRefs;
+                    }
+                    for (const key of ['startBoundaries', 'endBoundaries']) {
+                        if (Array.isArray(route[key])) route[key] = route[key].filter(id => !deleteIds.has(id));
+                    }
+                    if (route.stopPositions && typeof route.stopPositions === 'object') {
+                        for (const stopId of deleteIds) delete route.stopPositions[stopId];
+                        if (!Object.keys(route.stopPositions).length) delete route.stopPositions;
+                    }
+                    if (route.stopDwell && typeof route.stopDwell === 'object') {
+                        for (const stopId of deleteIds) delete route.stopDwell[stopId];
+                    }
+                }
+            }
+            for (const stopId of deleteIds) {
+                const stop = state.stopDatabase[stopId];
+                if (stop && (stop.stopType || 'bus') === childMode) delete state.stopDatabase[stopId];
             }
         }
     }

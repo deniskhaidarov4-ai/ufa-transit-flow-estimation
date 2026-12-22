@@ -1,6 +1,6 @@
 import { state, zeroPoiFields, copyPoiFields } from './state.js';
 import { t } from './i18n.js';
-import { map, drawAllRoutes, buildUsedStopIdSet } from './map.js';
+import { map, drawAllRoutes } from './map.js';
 import { recalculateModel, bumpStopVersion, invalidateSegmentsForStop, bumpSegmentCacheVersion } from './math.js';
 import { fetchStopData } from './api.js';
 import { saveState, queueHistoryAction } from './firebase.js';
@@ -220,13 +220,17 @@ window.toggleBoundary = function(index, kind) {
 // One old name, kept for a caller that has not been updated: a v22 "block" mark is a starting mark.
 window.toggleBlockBoundary = function(index) { return window.toggleBoundary(index, 'start'); };
 
-window.toggleStopMode = function(stopId) {
+// Change one stop between tram and bus. An explicit mode picks the button the planner pressed;
+// without one the stop flips, so old callers keep working. Bus and tram stop behaviour is unchanged.
+window.toggleStopMode = function(stopId, mode) {
     if (!window.canEditWorkspace()) return;
     const s = state.stopDatabase[stopId];
     if (!s || s.isWaypoint) return;
-    const usedIds = buildUsedStopIdSet();
-    if (usedIds.has(stopId)) return alert(t('ui.alert.stopTypeAttached'));
-    s.stopType = s.stopType === "tram" ? "bus" : "tram";
+    const next = mode === 'tram' || mode === 'bus'
+        ? mode
+        : (s.stopType === 'tram' ? 'bus' : 'tram');
+    if ((s.stopType || 'bus') === next) return;
+    s.stopType = next;
     saveState(); drawAllRoutes(); map.closePopup();
 };
 
@@ -375,6 +379,11 @@ window.deleteStopGlobally = function(stopId) {
     if (affectedRoute) deletedStop.routeKey = affectedRoute;
     queueHistoryAction('stop_remove', deletedStop);
     delete state.stopDatabase[stopId]; 
+    for (const line of Array.isArray(state.trackLines) ? state.trackLines : []) {
+        if (!line || !Array.isArray(line.stops)) continue;
+        const kept = line.stops.filter(row => !(row && row.id === stopId));
+        if (kept.length) line.stops = kept; else delete line.stops;
+    }
     if (state._insertAfterStopId === stopId) setInsertAfterAnchor(null);
     bumpSegmentCacheVersion();
     queueHistoryAction('stop_remove_from_route', { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId, routeKey: state.activeRouteName });    saveState(); drawAllRoutes(); recalculateModel({ deferAllocation: true }); 

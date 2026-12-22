@@ -12,8 +12,8 @@ import { getInteractionMode } from './interactionMode.js';
 import { queueHistoryAction } from './firebase.js';
 import { syncStopWithLine, routeLineSequenceOf } from './trackCurves.js';
 import { routeDesignSpeedKmH } from './trackModel.js';
-import { stopTypeForMode } from './transitModes.js';
-import { handleGeometryEditorMapClick } from './trackEditor.js';
+import { stopTypeForMode, normalizeMode } from './transitModes.js';
+import { handleGeometryEditorMapClick, registerEditorStop } from './trackEditor.js';
 
 function nearExistingStop(lat, lon) {
     for (let id in state.stopDatabase) {
@@ -81,6 +81,9 @@ map.on('click', async (e) => {
         const lat = e.latlng.lat; const lon = e.latlng.lng;
         if (nearExistingStop(lat, lon)) return;
         const newId = createStopRecord(lat, lon, { stopType: geometryClick.mode });
+        // The stop stays where the planner clicked and attaches to the active editor line at a
+        // straight angle; the editor draws the dashed connector to the track.
+        if (geometryClick.attach) registerEditorStop(newId, geometryClick.attach);
         window.saveState?.();
         drawAllRoutes();
         if (window.updateRetryButton) window.updateRetryButton();
@@ -109,6 +112,13 @@ map.on('click', async (e) => {
     const lat = e.latlng.lat; const lon = e.latlng.lng;
     const isShiftClick = e.originalEvent.shiftKey;
     const makeWaypoint = isShiftClick && hasMyRoute;
+
+    // Railroad, subway and ferry stops belong to their line geometry; the geometry editor creates
+    // them. The ordinary Add Stop tool stays for bus and tram stops.
+    if (!makeWaypoint && hasMyRoute && activeRoute && ['railroad', 'subway', 'ferry'].includes(normalizeMode(activeRoute.mode))) {
+        if (window.showModeToast) window.showModeToast('Create railroad, subway and ferry stops in the geometry editor.');
+        return;
+    }
 
     if (!makeWaypoint && nearExistingStop(lat, lon)) return;
 

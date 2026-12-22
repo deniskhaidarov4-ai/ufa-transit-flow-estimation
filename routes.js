@@ -5,7 +5,7 @@ import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions } from './trackModel.js';
+import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions, lineStopOf } from './trackModel.js';
 import { projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems } from './trackCurves.js';
 
 function fillModeSelect(select, selected) {
@@ -302,6 +302,19 @@ function renderRouteStopsReport() {
             stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, t('ui.routeLines.chainage', { line: lineName, meters: Math.round(stored.chainageM) }), false));
             continue;
         }
+        // A stop placed on a line in the geometry editor already belongs to that line: its
+        // chainage is shown with no manual Move to line button.
+        let attached = null;
+        for (const entry of sequence) {
+            const line = findLineById(entry.lineId);
+            const row = lineStopOf(line, ref.id);
+            if (row) { attached = { line, row }; break; }
+        }
+        if (attached) {
+            const lineName = attached.line ? (attached.line.name || attached.line.id) : '';
+            stopsHost.appendChild(stopRow(ref.id, stop.name || ref.id, t('ui.routeLines.chainage', { line: lineName, meters: Math.round(attached.row.chainageM) }), false));
+            continue;
+        }
         const coord = draft.stopCoords && draft.stopCoords[ref.id] ? draft.stopCoords[ref.id] : stop;
         let best = null;
         for (const entry of sequence) {
@@ -442,6 +455,16 @@ export function applyRouteSettingsLineDraft(op, rte, route, requestedMode, previ
         if (move && Number.isFinite(Number(move.lat)) && Number.isFinite(Number(move.lon))) {
             stop.lat = Number(move.lat);
             stop.lon = Number(move.lon);
+        }
+        // A stop that is a child of one of the chosen lines keeps that line and chainage.
+        if (!positions[stopId] && lines.length) {
+            for (const entry of lines) {
+                const row = lineStopOf(lineFor(entry.lineId), stopId);
+                if (row) {
+                    positions[stopId] = { lineId: entry.lineId, chainageM: Number(row.chainageM) };
+                    break;
+                }
+            }
         }
         if (positions[stopId] || !lines.length) continue;
         const best = nearestLine(stop.lat, stop.lon);

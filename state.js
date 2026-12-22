@@ -191,7 +191,10 @@ export { POI_CATEGORIES };
 // v39 = END LOOP OFFSET (owner, 2026-12-22). Each end loop may carry `offsetM`, a sideways shift of
 //      its turning point from the track axis. Old loops have no field and read offset 0, so no
 //      shape or chainage moves.
-export const SCHEMA_VERSION = 39;
+// v40 = LINE STOPS (owner, 2026-12-22). A track line may carry `stops: [{ id, chainageM }]`, the
+//      stops attached to that line. Old lines have no field and read no stops, so no geometry,
+//      route or chainage moves.
+export const SCHEMA_VERSION = 40;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {

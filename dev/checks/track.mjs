@@ -827,9 +827,9 @@ check('adding a segment at the end keeps every earlier segment geometry unchange
 });
 
 check('schema v36: old corner lines migrate to explicit nodes and segments, absent stays absent', () => {
-    assert.equal(SCHEMA_VERSION, 39, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 40, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
-    assert.equal(versions[versions.length - 1], 38, 'the last migration key must be 38');
+    assert.equal(versions[versions.length - 1], 39, 'the last migration key must be 39');
     const before = {
         schemaVersion: 35,
         modelConstants: { speedKmH: 20 },
@@ -980,7 +980,7 @@ check('step 8: trolleybus duty rules stay separate from bus duty rules', () => {
 });
 
 check('schema v37: single-line route data becomes a line sequence and stop positions', () => {
-    assert.equal(SCHEMA_VERSION, 39, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 40, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const before = {
         schemaVersion: 36,
         modelConstants: { speedKmH: 20 },

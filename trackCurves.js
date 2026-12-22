@@ -1848,8 +1848,37 @@ function routeLineSnap(route, lat, lon, curveRules, trackLines, routeSpeedKmH) {
     return { ok: true, sequence, best };
 }
 
+// A stop attached to one of the route's lines keeps that line's stored chainage. The stop keeps
+// its own map position (an editor stop sits off the line with a straight connector).
+function attachedLineStopForRoute(route, stopId, trackLines) {
+    if (!route || !stopId) return null;
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return null;
+    const mode = normalizeMode(route.mode);
+    const available = Array.isArray(trackLines) ? trackLines : [];
+    for (const item of sequence) {
+        const line = available.find(l => l && l.id === item.lineId && normalizeMode(l.mode) === mode);
+        if (!line || !Array.isArray(line.stops)) continue;
+        const row = line.stops.find(s => s && s.id === stopId);
+        if (row) return { line, chainageM: Number(row.chainageM) };
+    }
+    return null;
+}
+
 export function syncStopWithLine(route, stop, curveRules, trackLines, routeSpeedKmH = 20) {
     if (!route || !stop) return { ok: false, reason: 'no-line' };
+    const sequence = routeLineSequenceOf(route);
+    if (!sequence.length) return { ok: false, reason: 'no-line' };
+    const attached = attachedLineStopForRoute(route, stop.id, trackLines);
+    if (attached && Number.isFinite(attached.chainageM)) {
+        const positions = routeStopPositionsOf(route);
+        positions[stop.id] = { lineId: attached.line.id, chainageM: attached.chainageM };
+        route.lines = sequence.map(item => ({ ...item }));
+        route.stopPositions = positions;
+        delete route.lineId;
+        delete route.stopChainage;
+        return { ok: true, snapped: true, onLine: true, attached: true, lineId: attached.line.id, chainageM: attached.chainageM, distanceM: 0 };
+    }
     const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
     if (!found.ok) return found;
     const { line, snap } = found.best;
@@ -1882,6 +1911,14 @@ export function syncRouteStopsWithLines(route, stopDb, curveRules, trackLines, r
         const stop = stopDb && stopDb[id];
         if (!stop || stop.isWaypoint) continue;
         if (positions[id] && lineIds.has(positions[id].lineId)) continue;
+        // A stop already attached to one of the route's lines keeps its stored chainage and its
+        // map position; the editor connector stays a straight line to the track.
+        const lineAttached = attachedLineStopForRoute(route, id, trackLines);
+        if (lineAttached && Number.isFinite(lineAttached.chainageM)) {
+            positions[id] = { lineId: lineAttached.line.id, chainageM: lineAttached.chainageM };
+            attached++;
+            continue;
+        }
         const found = routeLineSnap(route, stop.lat, stop.lon, curveRules, trackLines, routeSpeedKmH);
         if (!found.ok || !found.best.snap.ok || found.best.snap.distanceM > 40) continue;
         stop.lat = found.best.snap.lat;

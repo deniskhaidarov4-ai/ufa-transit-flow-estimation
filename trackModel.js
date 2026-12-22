@@ -180,6 +180,29 @@ export function normalizeRouteLineSequence(raw) {
     return out;
 }
 
+// Stops attached to a line: [{ id, chainageM }]. The stop record stays in stopDatabase; the line
+// owns the attachment and its chainage in metres from the first node. Invalid rows are dropped.
+export function normalizeLineStops(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const id = typeof item.id === 'string' ? item.id.trim() : '';
+        const chainageM = Number(item.chainageM);
+        if (!id || seen.has(id) || !Number.isFinite(chainageM) || chainageM < 0) continue;
+        seen.add(id);
+        out.push({ id, chainageM });
+    }
+    return out;
+}
+
+// One line's attachment row for a stop, or null when the stop is not a child of this line.
+export function lineStopOf(line, stopId) {
+    if (!line || !Array.isArray(line.stops) || !stopId) return null;
+    return line.stops.find(row => row && row.id === stopId) || null;
+}
+
 // Stop positions on a route: stopId -> { lineId, chainageM }. A chainage is metres from the
 // first node of that line. Invalid rows are dropped.
 export function normalizeRouteStopPositions(raw) {
@@ -273,6 +296,10 @@ export function normalizeTrackLines(raw) {
         usedIds.add(id);
         const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : defaultTrackLineName(mode, out);
         const line = { id, name, mode, nodes, segments };
+        const rawStops = (Array.isArray(item.stops) ? item.stops : null)
+            || (Array.isArray(source.stops) ? source.stops : null);
+        const stops = normalizeLineStops(rawStops);
+        if (stops.length) line.stops = stops;
         if (item.needsReview === true || source.needsReview === true) line.needsReview = true;
         if (item.blueprint === true || source.blueprint === true) line.blueprint = true;
         if (item.doubleTrack === true || source.doubleTrack === true) line.doubleTrack = true;

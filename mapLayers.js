@@ -1119,12 +1119,20 @@ export function drawAllRoutes() {
         const insertAnchorName = state._insertAfterStopId && activeStopIdSet.has(state._insertAfterStopId)
             ? (state.stopDatabase[state._insertAfterStopId]?.name || state._insertAfterStopId)
             : '';
+        const lineStopIdSet = new Set();
+        for (const line of Array.isArray(state.trackLines) ? state.trackLines : []) {
+            for (const row of Array.isArray(line && line.stops) ? line.stops : []) {
+                if (row && row.id) lineStopIdSet.add(row.id);
+            }
+        }
 
         for (let id in state.stopDatabase) {
             try {
                 const s = state.stopDatabase[id];
                 if (isNaN(s.lat) || isNaN(s.lon)) continue;
-                const renderable = state.inventoryMode || activeStopIdSet.has(id) || connectableStopIdSet.has(id);
+                const renderable = state.inventoryMode || activeStopIdSet.has(id) || connectableStopIdSet.has(id)
+                    || lineStopIdSet.has(id)
+                    || (state._geometryEditorOpen && state._geometryEditorStopIds instanceof Set && state._geometryEditorStopIds.has(id));
                 if (!renderable) continue;
                 let isUsedByActive = false;
                 if (state.activeRouteName && state.activeOperatorName) {
@@ -1137,7 +1145,14 @@ export function drawAllRoutes() {
                     ? `<b>${escapeHtml(s.name || 'Waypoint')}</b> (Waypoint)<br>`
                     : renderPopupData(s);
                 if (canEditGlobally) {
-                    if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
+                    // Only bus and tram stops can change kind here. Stops of the other modes are
+                    // created and kept by the custom geometry editor.
+                    const kind = s.stopType || 'bus';
+                    if (!s.isWaypoint && (kind === 'tram' || kind === 'bus')) {
+                        const isTram = kind === 'tram';
+                        popupHTML += `<button class="popup-btn toggle-stop-mode-btn${isTram ? ' active' : ''}" data-id="${id}" data-stop-mode="tram" aria-pressed="${isTram ? 'true' : 'false'}">🚋 Make Tram</button>`;
+                        popupHTML += `<button class="popup-btn toggle-stop-mode-btn${!isTram ? ' active' : ''}" data-id="${id}" data-stop-mode="bus" aria-pressed="${!isTram ? 'true' : 'false'}">🚌 Make Bus</button>`;
+                    }
                     if (canEditActive && !s.isWaypoint && stopFitsRoute(s, activeRoute) && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
                     if (isUsedByActive && canEditActive) {
                         const isInsertAnchor = state._insertAfterStopId === id;
@@ -1225,6 +1240,9 @@ export function drawAllRoutes() {
 
                         delete stop.exclusivePopulation;
                         bumpStopVersion(id);
+                        if (state._geometryEditorOpen && typeof window.refreshEditorStopAttachment === 'function') {
+                            window.refreshEditorStopAttachment(id);
+                        }
                         // v2.3.11.1 (A8) — capture version for stale-fetch guard.
                         const expectedVersion = state.stopDatabase[id]?.dataVersion;
                         // Refresh snapshots old geometry before clearing caches, so the
@@ -1280,7 +1298,7 @@ export function drawAllRoutes() {
                     const popupEl = marker.getPopup()?.getElement();
                     if (!popupEl) return;
                     popupEl.querySelector('.insert-after-btn')?.addEventListener('click', () => { window.setInsertAfterStop(id); map.closePopup(); });
-                    popupEl.querySelector('.toggle-stop-mode-btn')?.addEventListener('click', () => window.toggleStopMode(id));
+                    popupEl.querySelectorAll('.toggle-stop-mode-btn').forEach(btn => btn.addEventListener('click', () => window.toggleStopMode(id, btn.getAttribute('data-stop-mode'))));
                     popupEl.querySelector('.toggle-stop-type-btn')?.addEventListener('click', () => window.toggleStopType(id));
                     popupEl.querySelector('.rename-stop-btn')?.addEventListener('click', () => window.renameStop(id));
                     popupEl.querySelector('.remove-stop-btn')?.addEventListener('click', () => window.removeStopFromRoute(id));

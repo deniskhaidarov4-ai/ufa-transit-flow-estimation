@@ -39,6 +39,7 @@ import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
 import { drawAllRoutes, trackGeometryLayer, globalMarkerLayer } from '../map.js';
 import '../mapInteraction.js';
+import '../stops.js';
 
 const rows = document.getElementById('rows');
 const summary = document.getElementById('summary');
@@ -970,6 +971,139 @@ async function run() {
     for (let i = 0; i < 399; i++) delete state.stopDatabase[`bulk_check_${i}`];
     state.inventoryMode = false;
     map.setView([54.708, 55.92], 13, { animate: false });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    // Stop popup mode buttons: a tram stop offers BOTH Make Tram (active) and Make Bus, and
+    // pressing Make Bus changes its kind. A railroad stop never offers the tram/bus buttons.
+    state.inventoryMode = true;
+    map.setView([54.708, 55.92], 13, { animate: false });
+    state.stopDatabase.pop_tram = { id: 'pop_tram', name: 'Popup tram', lat: 54.707, lon: 55.921, stopType: 'tram' };
+    state.stopDatabase.pop_rail = { id: 'pop_rail', name: 'Popup rail', lat: 54.7075, lon: 55.9215, stopType: 'railroad' };
+    drawAllRoutes();
+    const markerAt = (id) => {
+        const s = state.stopDatabase[id];
+        if (!s) return null;
+        return globalMarkerLayer.getLayers().find(layer => {
+            if (!layer || typeof layer.getLatLng !== 'function') return false;
+            const p = layer.getLatLng();
+            return Math.abs(p.lat - s.lat) < 1e-6 && Math.abs(p.lng - s.lon) < 1e-6;
+        }) || null;
+    };
+    const tramMarker = markerAt('pop_tram');
+    const tramPopupHtml = tramMarker && tramMarker.getPopup() ? String(tramMarker.getPopup().getContent()) : '';
+    const railMarker = markerAt('pop_rail');
+    const railPopupHtml = railMarker && railMarker.getPopup() ? String(railMarker.getPopup().getContent()) : '';
+    record('stop popup offers both Make Tram and Make Bus, with the current kind active', () => {
+        assert(/Make Tram/.test(tramPopupHtml), 'tram stop popup must show Make Tram');
+        assert(/Make Bus/.test(tramPopupHtml), 'tram stop popup must show Make Bus as well');
+        assert(/toggle-stop-mode-btn active" data-id="pop_tram" data-stop-mode="tram"/.test(tramPopupHtml), 'Make Tram must be active on a tram stop');
+        assert(/data-id="pop_tram" data-stop-mode="bus"/.test(tramPopupHtml), 'Make Bus must be present on a tram stop');
+        assert(!/Make Tram|Make Bus/.test(railPopupHtml), 'a railroad stop must not offer tram/bus buttons');
+        return 'tram popup has both buttons, Make Tram active; railroad popup has none';
+    });
+    if (tramMarker && tramMarker.getPopup()) {
+        tramMarker.openPopup();
+        await wait(40);
+        const popupEl = tramMarker.getPopup().getElement();
+        popupEl?.querySelector('[data-stop-mode="bus"]')?.click();
+        await wait(40);
+    }
+    record('pressing Make Bus changes a tram stop into a bus stop', () => {
+        assert(state.stopDatabase.pop_tram && state.stopDatabase.pop_tram.stopType === 'bus',
+            `expected pop_tram to become bus, got ${state.stopDatabase.pop_tram && state.stopDatabase.pop_tram.stopType}`);
+        return 'stopType changed to bus';
+    });
+    delete state.stopDatabase.pop_tram;
+    delete state.stopDatabase.pop_rail;
+    state.inventoryMode = false;
+    drawAllRoutes();
+
+    // Editor Add stop: the stop stays at the click point, attaches to the active line and draws a
+    // dashed straight-angle connector. The route options show its chainage with no Move to line.
+    const tramLine = state.trackLines.find(l => l && l.id === 'line_check');
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    const lineSelect = document.getElementById('te_line');
+    if (lineSelect) {
+        lineSelect.value = 'line_check';
+        lineSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(80);
+    }
+    document.getElementById('te_tool_stop')?.click();
+    await wait(40);
+    const beforeAttachedIds = new Set(Object.keys(state.stopDatabase));
+    const attachedClick = clickMapAt(54.712, 55.904);
+    await wait(60);
+    const attachedId = Object.keys(state.stopDatabase).find(id => !beforeAttachedIds.has(id));
+    const attachedStop = attachedId && state.stopDatabase[attachedId];
+    const attachedRow = attachedStop && tramLine && (tramLine.stops || []).find(row => row && row.id === attachedId);
+    const connectorsNow = [...document.querySelectorAll('path.te-stop-connector')];
+    record('editor Add stop attaches the stop to the active line with a dashed straight connector', () => {
+        assert(attachedStop, 'expected the editor stop to exist');
+        assert(attachedStop.stopType === 'tram', `expected a tram stop, got ${attachedStop.stopType}`);
+        assert(Math.abs(attachedStop.lat - attachedClick.lat) < 1e-3 && Math.abs(attachedStop.lon - attachedClick.lon) < 1e-3,
+            'the stop must stay at the click point, not snap onto the line');
+        assert(attachedRow && Number.isFinite(attachedRow.chainageM), 'the line must store the stop attachment chainage');
+        assert(connectorsNow.length > 0, 'expected a dashed connector from the stop to the line');
+        const dash = connectorsNow[0].getAttribute('stroke-dasharray') || '';
+        assert(dash.length > 0, 'the stop connector must be dashed');
+        return `attached at chainage ${Math.round(attachedRow.chainageM)} m with dashed connector`;
+    });
+    route.lines = [{ lineId: tramLine.id }];
+    route.stopRefs.push({ id: attachedId, isEndStop: false });
+    const { applyRouteSettingsLineDraft } = await import('../routes.js');
+    applyRouteSettingsLineDraft('TestOp', 'T1', route, 'tram', 'tram');
+    const attachedPos = route.stopPositions && route.stopPositions[attachedId];
+    record('an editor-attached stop joins route positions without a manual Move to line step', () => {
+        assert(attachedPos && attachedPos.lineId === tramLine.id,
+            `apply must store the stop on the editor line, got ${JSON.stringify(attachedPos)}`);
+        assert(Math.abs(attachedPos.chainageM - attachedRow.chainageM) < 0.5,
+            `apply must keep the line chainage ${attachedRow.chainageM}, got ${attachedPos && attachedPos.chainageM}`);
+        return `route position stored on ${tramLine.id} at ${Math.round(attachedPos.chainageM)} m`;
+    });
+    route.stopRefs = route.stopRefs.filter(ref => !ref || ref.id !== attachedId);
+    if (route.stopPositions) delete route.stopPositions[attachedId];
+    delete state.stopDatabase[attachedId];
+    if (tramLine) delete tramLine.stops;
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+
+    // A railroad stop placed in the editor is a child of its line, and deleting the line deletes it.
+    const childLine = {
+        id: 'child_line', name: 'Child line', mode: 'railroad',
+        nodes: [{ id: 'cl1', lat: 54.70, lon: 55.90 }, { id: 'cl2', lat: 54.72, lon: 55.90 }],
+        segments: [{ id: 'cs1', kind: 'straight', from: 'cl1', to: 'cl2' }]
+    };
+    state.trackLines.push(childLine);
+    openGeometryEditor({ mode: 'railroad' });
+    await wait(60);
+    const childSelect = document.getElementById('te_line');
+    if (childSelect) {
+        childSelect.value = 'child_line';
+        childSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(80);
+    }
+    document.getElementById('te_tool_stop')?.click();
+    await wait(40);
+    const beforeChildIds = new Set(Object.keys(state.stopDatabase));
+    clickMapAt(54.703, 55.915);
+    await wait(60);
+    const childId = Object.keys(state.stopDatabase).find(id => !beforeChildIds.has(id));
+    const childRow = childId && (childLine.stops || []).find(row => row && row.id === childId);
+    record('a railroad editor stop is a child of its line geometry', () => {
+        assert(childId && state.stopDatabase[childId], 'expected the railroad stop to exist');
+        assert(state.stopDatabase[childId].stopType === 'railroad', 'expected a railroad stop');
+        assert(childRow && Number.isFinite(childRow.chainageM), 'the line must own the stop row with its chainage');
+        return 'railroad stop stored on the line';
+    });
+    document.getElementById('te_delete_line')?.click();
+    await wait(220);
+    record('deleting a railroad line deletes its child stops', () => {
+        assert(!state.trackLines.some(l => l && l.id === 'child_line'), 'the railroad line must be deleted');
+        assert(!state.stopDatabase[childId], 'the child railroad stop must be deleted with its line');
+        return 'line and child stop removed';
+    });
     document.getElementById('te_cancel')?.click();
     await wait(40);
 

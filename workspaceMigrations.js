@@ -625,6 +625,13 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
         return payload;
+    },
+    // v39 -> v40: a line may carry attached stops [{ id, chainageM }]. Old lines have no field and
+    // read no stops, so no node, segment, route or chainage moves.
+    39: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
+        return payload;
     }
 };
 
