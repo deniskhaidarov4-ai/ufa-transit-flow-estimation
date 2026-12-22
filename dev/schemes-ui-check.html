@@ -307,6 +307,97 @@ async function run() {
         return `${ids.length} control ids preserved`;
     });
 
+    record('stop list rows stay compact and open controls only for the selected stop', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const modeSel = document.getElementById('schemeModeSel');
+        if (modeSel.value !== 'thermometer') {
+            modeSel.value = 'thermometer';
+            modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        S.selectedNodeKey = null;
+        S.manual = {};
+        debug.render();
+        const rows = () => [...document.querySelectorAll('#schemeStopList .scheme-stop-row:not(.scheme-stop-all)')];
+        const initial = rows();
+        assert(initial.length >= 2, `expected at least 2 stop rows, got ${initial.length}`);
+        for (const row of initial) {
+            const toggle = row.querySelector('.scheme-stop-toggle');
+            assert(toggle, 'compact stop row must have a summary toggle');
+            assert(toggle.getAttribute('aria-expanded') === 'false', 'stop row must start collapsed');
+            assert(row.querySelectorAll('[data-manual]').length === 0, 'unselected stop row must not show mark controls');
+            assert(!/\bpin\b/i.test(row.textContent), 'pin label must be renamed to Highlight');
+        }
+
+        const key = initial[0].dataset.stopRow;
+        initial[0].querySelector('.scheme-stop-toggle').click();
+        assert(S.selectedNodeKey === key, 'clicking the stop summary must select the stop');
+        let selected = rows().filter((row) => row.classList.contains('is-selected'));
+        assert(selected.length === 1 && selected[0].dataset.stopRow === key, 'only the clicked stop row must be selected');
+        const settings = selected[0].querySelector('.scheme-stop-settings');
+        assert(settings, 'selected stop must show its settings');
+        for (const kind of ['highlight', 'hiddenLabel', 'tag', 'side', 'rotation']) {
+            assert(settings.querySelector(`[data-manual="${kind}"]`), `selected stop has no ${kind} control`);
+        }
+        const highlight = settings.querySelector('[data-manual="highlight"]');
+        assert(highlight.closest('label').textContent.trim() === 'Highlight', 'highlight control must be labelled Highlight');
+        for (const row of rows()) {
+            if (row.dataset.stopRow !== key) assert(row.querySelectorAll('[data-manual]').length === 0, 'other stop rows must stay compact');
+        }
+
+        highlight.checked = true;
+        highlight.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.manual[key]?.highlight === true, 'Highlight change must be saved');
+        selected = rows().find((row) => row.dataset.stopRow === key);
+        assert(selected.classList.contains('is-selected'), 'selected stop must stay open after a mark change');
+        assert(selected.querySelector('[data-manual="highlight"]').checked, 'Highlight checkbox must stay checked');
+        assert(selected.querySelector('.scheme-stop-marks')?.textContent.includes('Highlight'), 'summary must show the Highlight mark');
+
+        const tag = selected.querySelector('[data-manual="tag"]');
+        tag.value = 'Test';
+        tag.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(S.manual[key]?.tag === 'Test', 'tag input must be saved');
+        selected = rows().find((row) => row.dataset.stopRow === key);
+        assert(selected.querySelector('.scheme-stop-marks')?.textContent.includes('Tag: Test'), 'summary must show the tag');
+
+        const side = selected.querySelector('[data-manual="side"]');
+        side.value = 'left';
+        side.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.manual[key]?.side === 'left', 'side select must be saved');
+        selected = rows().find((row) => row.dataset.stopRow === key);
+        const rotation = selected.querySelector('[data-manual="rotation"]');
+        rotation.value = '45';
+        rotation.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.manual[key]?.rotation === 45, 'rotation select must be saved');
+
+        selected = rows().find((row) => row.dataset.stopRow === key);
+        selected.querySelector('[data-manual="clear"]').click();
+        assert(!S.manual[key], 'Clear mark must remove all stop marks');
+        assert(S.selectedNodeKey === null, 'Clear mark must clear the selected row');
+        assert(rows().every((row) => row.querySelectorAll('[data-manual]').length === 0), 'controls must hide after Clear mark');
+        return 'compact rows; controls only for selected stop; pin renamed to Highlight';
+    });
+
+    record('Editor puts selected-stop fields above the tool settings', () => {
+        const changes = document.getElementById('schemeChangesPanel');
+        const selectionText = document.getElementById('schemeEditSelectionText');
+        const fields = document.getElementById('schemeEditMarkerFields');
+        const toolRow = document.getElementById('schemeEditorToolRow');
+        assert(changes && selectionText && fields && toolRow, 'missing Editor panel element');
+        const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+        assert(follows(changes, selectionText), 'selected-stop heading must come after Changes');
+        assert(follows(selectionText, fields), 'selected-stop fields must follow their heading');
+        assert(follows(fields, toolRow), 'selected-stop fields must come before the Editing tool settings');
+        for (const id of [
+            'markerShapeSelect', 'markerRotationSlider', 'routeMarkerSelect', 'routeMarkerShapeSelect',
+            'routeMarkerRotationSlider', 'editorLabelSide', 'editorLabelAngle', 'editorLabelRotation',
+            'editorLabelDx', 'editorLabelDy', 'schemeResetStopBtn', 'schemeDeleteWaypointBtn',
+        ]) {
+            assert(document.querySelectorAll('#' + id).length === 1, `${id} must exist once in the Editor`);
+        }
+        return 'selected-stop fields come after Changes and before Editing tool';
+    });
+
     record('Editor replaces mode checkboxes with one tool picker', () => {
         const oldIds = [
             'schemeWaypointAddMode', 'schemeSegmentMoveMode', 'schemeReorderMode',

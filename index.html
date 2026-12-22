@@ -676,6 +676,68 @@
                                     <span class="scheme-field-label">Changes</span>
                                     <div id="schemeChangesList" class="scheme-changes-list"><div class="scheme-note">No changes yet.</div></div>
                                 </div>
+                                <div id="schemeEditSelectionText" class="scheme-note">Click a stop on the canvas to select it.</div>
+                                <div id="schemeEditMarkerFields" style="display:none; flex-direction:column; gap:6px;">
+                                    <div id="schemeEditShapeRow" class="scheme-field"><span class="scheme-field-label">Marker shape</span>
+                                        <select id="markerShapeSelect" aria-label="Marker shape">
+                                            <option value="default">Default</option>
+                                            <option value="dot">Circle</option>
+                                            <option value="square">Square</option>
+                                            <option value="triangle">Triangle</option>
+                                        </select>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Marker rotation: <span id="markerRotationVal">60°</span></span>
+                                        <input type="range" id="markerRotationSlider" min="0" max="345" step="15" value="60" aria-label="Marker rotation">
+                                        <div id="markerRotationNote" class="scheme-note">Global rotation</div>
+                                    </div>
+                                    <div id="schemeEditRouteMarkerRow" class="scheme-field" style="display:none; flex-direction:column; gap:6px;">
+                                        <span class="scheme-field-label">Individual route marker</span>
+                                        <select id="routeMarkerSelect" aria-label="Individual route marker"></select>
+                                        <span class="scheme-field-label">Route marker shape</span>
+                                        <select id="routeMarkerShapeSelect" aria-label="Route marker shape" disabled>
+                                            <option value="default">Default</option>
+                                            <option value="dot">Circle</option>
+                                            <option value="square">Square</option>
+                                            <option value="triangle">Triangle</option>
+                                        </select>
+                                        <span class="scheme-field-label">Route marker rotation: <span id="routeMarkerRotationVal">—</span></span>
+                                        <input type="range" id="routeMarkerRotationSlider" min="0" max="345" step="15" value="0" aria-label="Route marker rotation" disabled>
+                                        <div id="routeMarkerRotationNote" class="scheme-note">Select a route marker to change its shape or rotation.</div>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Label position</span>
+                                        <select id="editorLabelSide" aria-label="Label position">
+                                            <option value="auto">Auto</option>
+                                            <option value="right">Right</option>
+                                            <option value="left">Left</option>
+                                            <option value="above">Above</option>
+                                            <option value="below">Below</option>
+                                        </select>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Label rotation around marker: <span id="editorLabelAngleVal">auto</span></span>
+                                        <input type="range" id="editorLabelAngle" min="0" max="345" step="15" value="0" aria-label="Label rotation around marker">
+                                        <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="editorLabelAngleAuto" checked> Auto-place by label position</label>
+                                        <div id="editorLabelAngleNote" class="scheme-note"></div>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Text rotation inside label: <span id="editorLabelRotationVal">auto</span></span>
+                                        <input type="range" id="editorLabelRotation" min="0" max="345" step="15" value="0" aria-label="Text rotation inside label">
+                                        <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="editorLabelRotationAuto" checked> Use global text rotation</label>
+                                        <div id="editorLabelRotationNote" class="scheme-note"></div>
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Label nudge X: <span id="editorLabelDxVal">0 px</span></span>
+                                        <input type="range" id="editorLabelDx" min="-40" max="40" step="2" value="0" aria-label="Label nudge X">
+                                    </div>
+                                    <div class="scheme-field"><span class="scheme-field-label">Label nudge Y: <span id="editorLabelDyVal">0 px</span></span>
+                                        <input type="range" id="editorLabelDy" min="-40" max="40" step="2" value="0" aria-label="Label nudge Y">
+                                        <div class="scheme-note">Moves only the label. Route lines and markers keep their spacing.</div>
+                                    </div>
+                                    <div id="schemeEditOffsetText" class="scheme-note"></div>
+                                    <div class="scheme-edit-row">
+                                        <button type="button" class="scenario-btn" id="schemeSnapCapsuleBtn" title="Round this capsule rotation to the nearest 15° step" disabled>Reset capsule rotation to 15°</button>
+                                        <button type="button" class="scenario-btn" id="schemeResetMarkersBtn" title="Restore the default evenly spaced marker slots for this stop group" disabled>Restore equidistant markers</button>
+                                        <button type="button" class="scenario-btn" id="schemeResetStopBtn">Reset this stop</button>
+                                        <button type="button" class="scenario-btn" id="schemeDeleteWaypointBtn" title="Delete selected waypoint(s), or all waypoints between two selected stops" style="display:none;" disabled>Delete waypoint</button>
+                                    </div>
+                                </div>
                                 <div class="scheme-edit-row">
                                     <button type="button" class="scenario-btn is-primary" id="schemeEditorDownloadSvg">Download .svg</button>
                                     <button type="button" class="scenario-btn" id="schemeEditorDownloadPng">Download .png</button>
@@ -760,68 +822,6 @@
                                 <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                                     <input type="checkbox" id="schemeShowAngles" checked> Show angle between blue guidelines and colored lines; bold segment guides also show the angle from horizontal 0°
                                 </label>
-                                <div id="schemeEditSelectionText" class="scheme-note">Click a stop on the canvas to select it.</div>
-                                <div id="schemeEditMarkerFields" style="display:none; flex-direction:column; gap:6px;">
-                                    <div id="schemeEditShapeRow" class="scheme-field"><span class="scheme-field-label">Marker shape</span>
-                                        <select id="markerShapeSelect" aria-label="Marker shape">
-                                            <option value="default">Default</option>
-                                            <option value="dot">Circle</option>
-                                            <option value="square">Square</option>
-                                            <option value="triangle">Triangle</option>
-                                        </select>
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Marker rotation: <span id="markerRotationVal">60°</span></span>
-                                        <input type="range" id="markerRotationSlider" min="0" max="345" step="15" value="60" aria-label="Marker rotation">
-                                        <div id="markerRotationNote" class="scheme-note">Global rotation</div>
-                                    </div>
-                                    <div id="schemeEditRouteMarkerRow" class="scheme-field" style="display:none; flex-direction:column; gap:6px;">
-                                        <span class="scheme-field-label">Individual route marker</span>
-                                        <select id="routeMarkerSelect" aria-label="Individual route marker"></select>
-                                        <span class="scheme-field-label">Route marker shape</span>
-                                        <select id="routeMarkerShapeSelect" aria-label="Route marker shape" disabled>
-                                            <option value="default">Default</option>
-                                            <option value="dot">Circle</option>
-                                            <option value="square">Square</option>
-                                            <option value="triangle">Triangle</option>
-                                        </select>
-                                        <span class="scheme-field-label">Route marker rotation: <span id="routeMarkerRotationVal">—</span></span>
-                                        <input type="range" id="routeMarkerRotationSlider" min="0" max="345" step="15" value="0" aria-label="Route marker rotation" disabled>
-                                        <div id="routeMarkerRotationNote" class="scheme-note">Select a route marker to change its shape or rotation.</div>
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Label position</span>
-                                        <select id="editorLabelSide" aria-label="Label position">
-                                            <option value="auto">Auto</option>
-                                            <option value="right">Right</option>
-                                            <option value="left">Left</option>
-                                            <option value="above">Above</option>
-                                            <option value="below">Below</option>
-                                        </select>
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Label rotation around marker: <span id="editorLabelAngleVal">auto</span></span>
-                                        <input type="range" id="editorLabelAngle" min="0" max="345" step="15" value="0" aria-label="Label rotation around marker">
-                                        <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="editorLabelAngleAuto" checked> Auto-place by label position</label>
-                                        <div id="editorLabelAngleNote" class="scheme-note"></div>
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Text rotation inside label: <span id="editorLabelRotationVal">auto</span></span>
-                                        <input type="range" id="editorLabelRotation" min="0" max="345" step="15" value="0" aria-label="Text rotation inside label">
-                                        <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="editorLabelRotationAuto" checked> Use global text rotation</label>
-                                        <div id="editorLabelRotationNote" class="scheme-note"></div>
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Label nudge X: <span id="editorLabelDxVal">0 px</span></span>
-                                        <input type="range" id="editorLabelDx" min="-40" max="40" step="2" value="0" aria-label="Label nudge X">
-                                    </div>
-                                    <div class="scheme-field"><span class="scheme-field-label">Label nudge Y: <span id="editorLabelDyVal">0 px</span></span>
-                                        <input type="range" id="editorLabelDy" min="-40" max="40" step="2" value="0" aria-label="Label nudge Y">
-                                        <div class="scheme-note">Moves only the label. Route lines and markers keep their spacing.</div>
-                                    </div>
-                                    <div id="schemeEditOffsetText" class="scheme-note"></div>
-                                    <div class="scheme-edit-row">
-                                        <button type="button" class="scenario-btn" id="schemeSnapCapsuleBtn" title="Round this capsule rotation to the nearest 15° step" disabled>Reset capsule rotation to 15°</button>
-                                        <button type="button" class="scenario-btn" id="schemeResetMarkersBtn" title="Restore the default evenly spaced marker slots for this stop group" disabled>Restore equidistant markers</button>
-                                        <button type="button" class="scenario-btn" id="schemeResetStopBtn">Reset this stop</button>
-                                        <button type="button" class="scenario-btn" id="schemeDeleteWaypointBtn" title="Delete selected waypoint(s), or all waypoints between two selected stops" style="display:none;" disabled>Delete waypoint</button>
-                                    </div>
-                                </div>
                                 <div id="schemeRouteOrderRow" class="scheme-field" style="display:none;">
                                     <span class="scheme-field-label">Local route order</span>
                                     <div class="scheme-edit-row">

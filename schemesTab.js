@@ -2626,7 +2626,9 @@ function wireEvents() {
 
         if (row && !t.dataset?.manual) {
 
-            S.selectedNodeKey = row.dataset.stopRow;
+            const key = row.dataset.stopRow;
+
+            S.selectedNodeKey = S.selectedNodeKey === key ? null : key;
 
             renderStopList();
 
@@ -6107,6 +6109,32 @@ function renderStopList() {
 
         const m = S.manual[n.key] || {};
 
+        const selected = S.selectedNodeKey === n.key;
+
+        const meta = [];
+
+        if (m.highlight) meta.push('Highlight');
+
+        if (m.hiddenLabel) meta.push('Hidden');
+
+        if (m.tag) meta.push(`Tag: ${m.tag}`);
+
+        if (m.side && m.side !== 'auto') meta.push(m.side);
+
+        if (m.rotation != null) meta.push(`${m.rotation}°`);
+
+        const summary = `<button type="button" class="scheme-stop-toggle" data-stop-toggle="${esc(n.key)}" aria-expanded="${selected}">
+
+          <span class="scheme-stop-chevron" aria-hidden="true">${selected ? '▾' : '▸'}</span>
+
+          <b>${esc(n.label)}</b>
+
+          ${meta.length ? `<span class="scheme-stop-marks">${esc(meta.join(' · '))}</span>` : ''}
+
+        </button>`;
+
+        if (!selected) return `<div class="scheme-stop-row" data-stop-row="${esc(n.key)}">${summary}</div>`;
+
         const sides = SIDES.map((s) => `<option value="${s}"${(m.side || 'auto') === s ? ' selected' : ''}>${s}</option>`).join('');
 
         const rots = ['auto', ...Array.from({ length: 24 }, (_, k) => String(k * 15))];
@@ -6119,23 +6147,33 @@ function renderStopList() {
 
         }).join('');
 
-        const sel = S.selectedNodeKey === n.key ? ' is-selected' : '';
+        return `<div class="scheme-stop-row is-selected" data-stop-row="${esc(n.key)}">
 
-        return `<div class="scheme-stop-row${sel}" data-stop-row="${esc(n.key)}">
+          ${summary}
 
-          <label><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> pin</label>
+          <div class="scheme-stop-settings">
 
-          <b>${esc(n.label)}</b>
+            <div class="scheme-stop-checks">
 
-          <input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="tag e.g. Ж/Д" style="width:90px;">
+              <label class="scheme-stop-check"><input type="checkbox" data-manual="highlight" data-node-key="${esc(n.key)}"${m.highlight ? ' checked' : ''}> Highlight</label>
 
-          <select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select>
+              <label class="scheme-stop-check"><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> Hide label</label>
 
-          <select data-manual="rotation" data-node-key="${esc(n.key)}" aria-label="Label rotation" title="Label rotation">${rotOpts}</select>
+            </div>
 
-          <label><input type="checkbox" data-manual="hiddenLabel" data-node-key="${esc(n.key)}"${m.hiddenLabel ? ' checked' : ''}> hide label</label>
+            <div class="scheme-stop-grid">
 
-          <button type="button" class="scenario-btn" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
+              <label class="scheme-stop-field scheme-stop-field-wide"><span>Tag</span><input type="text" data-manual="tag" data-node-key="${esc(n.key)}" value="${esc(m.tag || '')}" placeholder="e.g. Ж/Д"></label>
+
+              <label class="scheme-stop-field"><span>Side</span><select data-manual="side" data-node-key="${esc(n.key)}" aria-label="Label side">${sides}</select></label>
+
+              <label class="scheme-stop-field"><span>Rotation</span><select data-manual="rotation" data-node-key="${esc(n.key)}" aria-label="Label rotation" title="Label rotation">${rotOpts}</select></label>
+
+              <button type="button" class="scenario-btn scheme-stop-clear" data-manual="clear" data-node-key="${esc(n.key)}">Clear mark</button>
+
+            </div>
+
+          </div>
 
         </div>`;
 
