@@ -1916,6 +1916,7 @@ export const UI_PAIRS = [
     ["ui.geom.pointNotRemoved","Point not removed: {reason}","Точка не удалена: {reason}","code"],
     ["ui.geom.newPositionDoesNotFit","the new position does not fit","новая позиция не подходит","code"],
     ["ui.geom.pointNotMovedRestored","Point not moved: {reason}. The previous shape is restored.","Точка не перемещена: {reason}. Предыдущая форма восстановлена.","code"],
+    ["ui.geom.invalidInput","Invalid input","Неверный ввод","code"],
     ["ui.geom.pointMoved","Point {point} moved.","Точка {point} перемещена.","code"],
     ["ui.geom.movingPoint","Moving point {point}. Release to keep this shape.","Перемещение точки {point}. Отпустите, чтобы сохранить эту форму.","code"],
     ["ui.geom.pointDoesNotBuildHere","Point {point} does not build here. Release to restore the previous shape.","Точка {point} здесь не строится. Отпустите, чтобы вернуть предыдущую форму.","code"],

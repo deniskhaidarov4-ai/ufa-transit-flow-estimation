@@ -32,8 +32,9 @@ chainage, while a far click and a shift-click waypoint stay where they are.</div
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script type="module">
-import { state } from '../state.js';
+import { state, SCHEMA_VERSION } from '../state.js';
 import { defaultCurveRules } from '../trackModel.js';
+import { applyHydratedWorkspace } from '../hydration.js';
 import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
@@ -1107,7 +1108,131 @@ async function run() {
     document.getElementById('te_cancel')?.click();
     await wait(40);
 
-    route.lines = [{ lineId: 'line_check' }];
+    // Regression: a saved custom line with attached stops feeds a route, survives a snapped-back
+    // coordinate edit and a real saved-shape load, then a valid geometry edit moves the stops and
+    // updates route positions. Deleting the line clears route references but keeps tram stops.
+    state.stopDatabase.reg_stop_a = { id: 'reg_stop_a', name: 'Regression stop A', lat: 54.7302, lon: 55.9048, stopType: 'tram' };
+    state.stopDatabase.reg_stop_b = { id: 'reg_stop_b', name: 'Regression stop B', lat: 54.7298, lon: 55.9084, stopType: 'tram' };
+    const regLine = {
+        id: 'reg_line', name: 'Regression tram line', mode: 'tram', blueprint: true,
+        nodes: [{ id: 'reg_n1', lat: 54.73, lon: 55.90 }, { id: 'reg_n2', lat: 54.73, lon: 55.92 }],
+        segments: [{ id: 'reg_s1', kind: 'straight', from: 'reg_n1', to: 'reg_n2' }]
+    };
+    const regSnapA = projectStopOnLine(regLine, state.curveRules.tram, state.stopDatabase.reg_stop_a.lat, state.stopDatabase.reg_stop_a.lon, 20);
+    const regSnapB = projectStopOnLine(regLine, state.curveRules.tram, state.stopDatabase.reg_stop_b.lat, state.stopDatabase.reg_stop_b.lon, 20);
+    regLine.stops = [
+        { id: 'reg_stop_a', chainageM: regSnapA.chainageM ?? 0 },
+        { id: 'reg_stop_b', chainageM: regSnapB.chainageM ?? 0 }
+    ];
+    state.trackLines.push(regLine);
+    const openRegLine = async () => {
+        openGeometryEditor({ mode: 'tram' });
+        await wait(60);
+        const select = document.getElementById('te_line');
+        if (!select) return;
+        select.value = 'reg_line';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(80);
+    };
+    state.operators.TestOp.routes.R1 = {
+        number: 'R1', name: 'Regression route', mode: 'tram', lines: [{ lineId: 'reg_line' }],
+        stopPositions: {}, stopRefs: [{ id: 'reg_stop_a' }, { id: 'reg_stop_b' }],
+        visible: true, category: 'current', color: '0d6efd', annualRidership: 0
+    };
+    const regRoute = state.operators.TestOp.routes.R1;
+    applyRouteSettingsLineDraft('TestOp', 'R1', regRoute, 'tram', 'tram');
+    record('saved custom line with attached stops feeds a route', () => {
+        assert(regSnapA.ok && regSnapB.ok, 'the fixture stops must project onto the line');
+        assert(regRoute.stopPositions?.reg_stop_a?.lineId === 'reg_line'
+            && regRoute.stopPositions?.reg_stop_b?.lineId === 'reg_line', 'both attached stops must join route positions');
+        assert(Math.abs(regRoute.stopPositions.reg_stop_a.chainageM - regSnapA.chainageM) < 0.5,
+            `stop A chainage must stay ${regSnapA.chainageM}, got ${regRoute.stopPositions.reg_stop_a.chainageM}`);
+        return 'route positions stored on reg_line';
+    });
+    await openRegLine();
+    const regBeforeNodes = JSON.parse(JSON.stringify(regLine.nodes));
+    const regBeforeStopA = { ...state.stopDatabase.reg_stop_a };
+    const regBeforeStopB = { ...state.stopDatabase.reg_stop_b };
+    const regBeforePos = JSON.parse(JSON.stringify(regRoute.stopPositions));
+    const regEndLatInput = document.querySelector('[data-te-lat="1"]');
+    const regEndLatOld = Number(regEndLatInput.value);
+    regEndLatInput.value = String(regEndLatOld + 0.001);
+    regEndLatInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(60);
+    record('a coordinate edit that snaps back says Invalid input and keeps the saved line', () => {
+        const status = (document.getElementById('te_status') || {}).textContent || '';
+        const shownLat = Number((document.querySelector('[data-te-lat="1"]') || {}).value);
+        assert(status === 'Invalid input', `expected Invalid input, got "${status}"`);
+        assert(Number.isFinite(shownLat) && Math.abs(shownLat - regEndLatOld) < 1e-9,
+            `the table must show the old latitude ${regEndLatOld}, got ${shownLat}`);
+        assert(JSON.stringify(regLine.nodes) === JSON.stringify(regBeforeNodes), 'the saved line nodes must not change');
+        const stopA = state.stopDatabase.reg_stop_a;
+        assert(Math.abs(stopA.lat - regBeforeStopA.lat) < 1e-12 && Math.abs(stopA.lon - regBeforeStopA.lon) < 1e-12,
+            'an attached stop must not move on invalid input');
+        return 'status is Invalid input; point and stop stay put';
+    });
+    const regStartLatInput = document.querySelector('[data-te-lat="0"]');
+    regStartLatInput.value = String(Number(regStartLatInput.value) + 0.001);
+    regStartLatInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(80);
+    document.getElementById('te_save_blueprint')?.click();
+    await wait(300);
+    record('geometry edit moves attached stops and keeps route positions valid', () => {
+        const movedLine = state.trackLines.find(l => l && l.id === 'reg_line');
+        const movedRoute = state.operators.TestOp.routes.R1;
+        assert(movedLine && movedLine.nodes[0].lat > regBeforeNodes[0].lat + 0.0008, 'the saved line must take the moved start point');
+        for (const [id, before] of [['reg_stop_a', regBeforeStopA], ['reg_stop_b', regBeforeStopB]]) {
+            const stop = state.stopDatabase[id];
+            const north = (stop.lat - before.lat) * 111320;
+            assert(north > 80 && Math.abs((stop.lon - before.lon) * 77000) < 2,
+                `${id} must move north with the line, moved ${north.toFixed(1)} m`);
+        }
+        for (const id of ['reg_stop_a', 'reg_stop_b']) {
+            const pos = movedRoute.stopPositions && movedRoute.stopPositions[id];
+            assert(pos && pos.lineId === 'reg_line' && Number.isFinite(pos.chainageM),
+                `${id} must keep a line position after the edit`);
+            assert(Math.abs(pos.chainageM - regBeforePos[id].chainageM) < 0.5,
+                `${id} chainage must stay near ${regBeforePos[id].chainageM}, got ${pos.chainageM}`);
+        }
+        return 'line, attached stops and route positions follow the edit';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    const savedPayload = JSON.parse(JSON.stringify({
+        schemaVersion: SCHEMA_VERSION,
+        workspaceName: 'Map stop check', stopDatabase: state.stopDatabase, nextStopId: state.nextStopId || 100,
+        operators: state.operators, activeRouteName: state.activeRouteName, activeOperatorName: state.activeOperatorName,
+        trackLines: state.trackLines, curveRules: state.curveRules, modelConstants: state.modelConstants
+    }));
+    applyHydratedWorkspace(savedPayload);
+    record('line, attachments and route positions survive the saved-workspace load path', () => {
+        const loadedLine = state.trackLines.find(l => l && l.id === 'reg_line');
+        const loadedRoute = state.operators.TestOp.routes.R1;
+        assert(loadedLine && loadedLine.stops?.length === 2, 'the loaded line must keep its two stop rows');
+        assert(loadedLine.stops.some(row => row.id === 'reg_stop_a' && Number.isFinite(row.chainageM))
+            && loadedLine.stops.some(row => row.id === 'reg_stop_b' && Number.isFinite(row.chainageM)),
+            'loaded stop rows must keep ids and chainage');
+        assert(loadedRoute && loadedRoute.lines?.some(e => e.lineId === 'reg_line'), 'the loaded route must keep its line');
+        assert(loadedRoute.stopPositions?.reg_stop_a?.lineId === 'reg_line'
+            && loadedRoute.stopPositions?.reg_stop_b?.lineId === 'reg_line', 'loaded route must keep stop positions');
+        return 'loaded payload keeps line stops and route positions';
+    });
+    await openRegLine();
+    document.getElementById('te_delete_line')?.click();
+    await wait(240);
+    record('deleting the line clears route references and keeps tram stops', () => {
+        assert(!state.trackLines.some(l => l && l.id === 'reg_line'), 'the custom line must be deleted');
+        const routeAfter = state.operators.TestOp.routes.R1;
+        assert(!routeAfter.lines && !routeAfter.stopPositions, 'route line sequence and positions must clear');
+        assert(state.stopDatabase.reg_stop_a && state.stopDatabase.reg_stop_b, 'ordinary tram stops must remain');
+        return 'line and route references removed; stops kept';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    delete state.stopDatabase.reg_stop_a;
+    delete state.stopDatabase.reg_stop_b;
+    delete state.operators.TestOp.routes.R1;
+    state.operators.TestOp.routes.T1.lines = [{ lineId: 'line_check' }];
     result.mode = result.fail ? 'failed' : 'done';
     const ok = result.fail === 0;
     summary.className = 'summary ' + (ok ? 'ok' : 'bad');

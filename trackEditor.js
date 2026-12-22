@@ -1183,6 +1183,13 @@ function commitNodeCoordinates(index, lat, lon) {
         setStatusText(t('ui.geom.pointNotMovedRestored', { reason: moved.reason || t('ui.geom.newPositionDoesNotFit') }), '#c92a2a');
         return false;
     }
+    const movedNode = moved.line.nodes[index];
+    if (movedNode && Math.abs(Number(movedNode.lat) - Number(old.lat)) < 1e-12
+        && Math.abs(Number(movedNode.lon) - Number(old.lon)) < 1e-12) {
+        renderTables();
+        setStatusText(t('ui.geom.invalidInput'), '#c92a2a');
+        return false;
+    }
     clearMovedConnections(oldNodes, moved.line.nodes);
     pushUndo(before);
     editor.nodes = moved.line.nodes;
