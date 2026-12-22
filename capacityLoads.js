@@ -28,7 +28,7 @@
 // only to a later same-pair departure and rejects them if none exists. So
 // boarded + unmet + spilled = the window's riders, exactly.
 
-import { vehicleCapacities, assessLoad } from './demandLevels.js';
+import { vehicleCapacities, assessLoad, levelBands, loadLevelFromBands } from './demandLevels.js';
 import { MINUTES_PER_DAY } from './demandProfiles.js';
 import { runsServingStop } from './serviceSchedule.js';
 
@@ -137,6 +137,10 @@ function legRows(leg) {
 export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells, stopIndices, spanStarts, spanEnds } = {}) {
     const caps = vehicleCapacities(vehicle);
     const capacityKnown = caps.total > 0;
+    // The vehicle's band table is fixed for this call: build it once, not at every stop and stop
+    // of every departure.
+    const bands = capacityKnown ? levelBands(vehicle) : [];
+    const levelFor = (value) => loadLevelFromBands(value, bands);
     const { entries, tailWeight } = departureWeights(departures, window);
     const legsInOrder = (Array.isArray(legs) ? legs : []).map((leg, position) => ({
         legIndex: leg && leg.legIndex != null ? leg.legIndex : 0,
@@ -201,6 +205,42 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         return Number.isFinite(offset) ? entries[index].minute + offset : null;
     };
 
+    // Each stop's destination mix is the same for every departure: the solver's cells (or the
+    // alight-demand fallback) do not change with the clock. Build the shares once per leg and
+    // stop so the departure loop does not rescan the cells for every run.
+    const destinationShares = legsInOrder.map((leg, legPosition) => {
+        const legCells = Array.isArray(cells) ? cells[legPosition] : null;
+        return leg.rows.map((row, stopPosition) => {
+            const shares = [];
+            let total = 0;
+            const from = legCells ? legCells[row.stopId] : null;
+            if (from) {
+                for (const dest in from) {
+                    const amount = Math.max(0, Number(from[dest]) || 0);
+                    if (amount > 0) { shares.push([dest, amount]); total += amount; }
+                }
+            }
+            if (!(total > 0)) {
+                shares.length = 0;
+                let ahead = 0;
+                for (let k = stopPosition + 1; k < leg.rows.length; k++) ahead += Math.max(0, Number(leg.rows[k].alight) || 0);
+                if (ahead > 0) {
+                    for (let k = stopPosition + 1; k < leg.rows.length; k++) {
+                        const amount = Math.max(0, Number(leg.rows[k].alight) || 0);
+                        if (amount <= 0) continue;
+                        const dest = leg.rows[k].stopId;
+                        const existing = shares.find(item => item[0] === dest);
+                        if (existing) existing[1] += amount;
+                        else shares.push([dest, amount]);
+                        total += amount;
+                    }
+                }
+            }
+            if (total > 0) for (const item of shares) item[1] = item[1] / total;
+            return { shares, total };
+        });
+    });
+
     let boarded = 0;
     let unmet = 0;
     let spilled = 0;
@@ -254,49 +294,18 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     const strandedByStop = [];
     // Riders refused by one departure wait for the next run that calls at the SAME stop. This is the
     // later-departure half of 2.4.5; allocation.js layers cross-route reassignment on top. The queue
-    // is keyed by leg and stop POSITION, not by stop id: a loop leg may visit one stop twice, and a
-    // rider refused at the first visit must not be teleported onto the second.
-    const waiting = new Map();
+    // is indexed by leg and stop POSITION, not by stop id: a loop leg may visit one stop twice, and a
+    // rider refused at the first visit must not be teleported onto the second. Arrays avoid a string
+    // key per stop per departure.
+    const waitingGrid = legsInOrder.map(leg => new Array(leg.rows.length).fill(null));
     // When the riders still queued at a stop first arrived there. A competing route can only carry
     // them on a departure strictly after that clock; using the route's LAST departure would refuse a
     // rider who has been standing at the stop since the morning. Cleared when the queue empties.
-    const waitingSince = new Map();
+    const waitingSinceGrid = legsInOrder.map(leg => new Array(leg.rows.length).fill(null));
+    // One destination map reused across departures and legs; cleared where a leg starts.
+    const carried = new Map();
     const departureRows = [];
 
-    // Who the riders at this stop are, BY DESTINATION, as absolute head counts. The new arrivals use
-    // the solver's cells (or the alighting demand ahead when it has none); the queue brings its own
-    // destinations. Both are shared in the same proportion, because a refusal is proportional.
-    function wantedByDestination(row, legCells, leg, stopPosition, newWants, queued) {
-        const byDest = new Map();
-        if (queued) for (const [dest, count] of queued) byDest.set(dest, (byDest.get(dest) || 0) + count);
-        if (!(newWants > 0)) return byDest;
-        const shares = new Map();
-        let total = 0;
-        const from = legCells ? legCells[row.stopId] : null;
-        if (from) {
-            for (const dest in from) {
-                const amount = Math.max(0, Number(from[dest]) || 0);
-                if (amount > 0) { shares.set(dest, amount); total += amount; }
-            }
-        }
-        if (!(total > 0)) {
-            let ahead = 0;
-            for (let k = stopPosition + 1; k < leg.rows.length; k++) ahead += Math.max(0, Number(leg.rows[k].alight) || 0);
-            if (ahead > 0) {
-                for (let k = stopPosition + 1; k < leg.rows.length; k++) {
-                    const amount = Math.max(0, Number(leg.rows[k].alight) || 0);
-                    if (amount <= 0) continue;
-                    const dest = leg.rows[k].stopId;
-                    shares.set(dest, (shares.get(dest) || 0) + amount);
-                    total += amount;
-                }
-            }
-        }
-        if (total > 0) {
-            for (const [dest, amount] of shares) byDest.set(dest, (byDest.get(dest) || 0) + newWants * (amount / total));
-        }
-        return byDest;
-    }
 
     for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
         const entry = entries[entryIndex];
@@ -315,7 +324,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             // to a rider refused upstream still "gets off" and drains the bus before the end of the
             // run: on route 39 the tail then read "0 on board" while the segment table reported 394
             // riders crossing the last link. With it, an alighting is the people who actually boarded.
-            const carried = new Map();
+            carried.clear();
             const stopsOut = [];
             for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
                 const row = leg.rows[stopPosition];
@@ -344,11 +353,10 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     : Math.min(onboard, legCells ? destinedHere : row.alight * weight);
                 if (legCells) carried.delete(row.stopId);
                 const arriving = onboard - alight;
-                const key = `${legPosition}::${stopPosition}`;
                 const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
                 const stopMinute = Number.isFinite(offset) ? entry.minute + offset : null;
-                const queuedSince = waitingSince.get(key) ?? null;
-                const queued = waiting.get(key) || null;
+                const queuedSince = waitingSinceGrid[legPosition][stopPosition];
+                const queued = waitingGrid[legPosition][stopPosition];
                 let queuedTotal = 0;
                 if (queued) for (const count of queued.values()) queuedTotal += count;
                 const newWants = row.board * weight;
@@ -360,23 +368,59 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const refused = Math.max(0, wants - got);
                 // Who is waiting here, by destination. The queue and the new arrivals are both shared
                 // in the same proportion, which is what proportional pass-up means in head counts.
-                const byDest = wantedByDestination(row, legCells, leg, stopPosition, newWants, queued);
-                let knownWants = 0;
-                for (const count of byDest.values()) knownWants += count;
+                // Who the riders at this stop are, BY DESTINATION, as absolute head counts. The
+                // new arrivals use the precomputed shares; the queue brings its own destinations.
+                // Both are shared in the same proportion, because a refusal is proportional.
+                const shareInfo = destinationShares[legPosition][stopPosition];
                 let placedBoarded = 0;
                 let placedRefused = 0;
-                const nextQueue = new Map();
-                if (knownWants > 0 && wants > 0) {
-                    const boardFactor = got / wants;
-                    const refusedFactor = refused / wants;
-                    for (const [dest, count] of byDest) {
-                        const boardedHere = count * boardFactor;
-                        if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
-                        placedBoarded += boardedHere;
-                        const refusedHere = count * refusedFactor;
-                        if (refusedHere > 0) {
-                            nextQueue.set(dest, (nextQueue.get(dest) || 0) + refusedHere);
-                            placedRefused += refusedHere;
+                let nextQueue = null;
+                if (!queued) {
+                    // The common case: no backlog at this stop. Walk the fixed destination shares
+                    // directly instead of building a Map first.
+                    if (newWants > 0 && wants > 0 && shareInfo.shares.length) {
+                        const boardFactor = got / wants;
+                        const refusedFactor = refused / wants;
+                        const shares = shareInfo.shares;
+                        for (let s = 0; s < shares.length; s++) {
+                            const dest = shares[s][0];
+                            const count = newWants * shares[s][1];
+                            const boardedHere = count * boardFactor;
+                            if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
+                            placedBoarded += boardedHere;
+                            const refusedHere = count * refusedFactor;
+                            if (refusedHere > 0) {
+                                if (!nextQueue) nextQueue = new Map();
+                                nextQueue.set(dest, (nextQueue.get(dest) || 0) + refusedHere);
+                                placedRefused += refusedHere;
+                            }
+                        }
+                    }
+                } else {
+                    const byDest = new Map();
+                    for (const [dest, count] of queued) byDest.set(dest, (byDest.get(dest) || 0) + count);
+                    if (newWants > 0) {
+                        for (let s = 0; s < shareInfo.shares.length; s++) {
+                            const dest = shareInfo.shares[s][0];
+                            const count = newWants * shareInfo.shares[s][1];
+                            byDest.set(dest, (byDest.get(dest) || 0) + count);
+                        }
+                    }
+                    let knownWants = 0;
+                    for (const count of byDest.values()) knownWants += count;
+                    if (knownWants > 0 && wants > 0) {
+                        const boardFactor = got / wants;
+                        const refusedFactor = refused / wants;
+                        for (const [dest, count] of byDest) {
+                            const boardedHere = count * boardFactor;
+                            if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
+                            placedBoarded += boardedHere;
+                            const refusedHere = count * refusedFactor;
+                            if (refusedHere > 0) {
+                                if (!nextQueue) nextQueue = new Map();
+                                nextQueue.set(dest, (nextQueue.get(dest) || 0) + refusedHere);
+                                placedRefused += refusedHere;
+                            }
                         }
                     }
                 }
@@ -388,11 +432,11 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     strandedByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, count: strandedHere, sinceMinute: stopMinute });
                 }
                 if (queuedTotal > 0) reboarded += got * (queuedTotal / wants);
-                waiting.delete(key);
-                waitingSince.delete(key);
-                if (nextQueue.size) {
-                    waiting.set(key, nextQueue);
-                    waitingSince.set(key, queuedSince ?? stopMinute);
+                waitingGrid[legPosition][stopPosition] = null;
+                waitingSinceGrid[legPosition][stopPosition] = null;
+                if (nextQueue && nextQueue.size) {
+                    waitingGrid[legPosition][stopPosition] = nextQueue;
+                    waitingSinceGrid[legPosition][stopPosition] = queuedSince ?? stopMinute;
                 }
                 onboard = arriving + got;
 
@@ -415,7 +459,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     unmet: refused,
                     onboard,
                     // A level is a projection of the head count through the department's own scale.
-                    level: capacityKnown ? assessLoad(onboard, vehicle).level : null,
+                    level: capacityKnown ? levelFor(onboard) : null,
                     passUp: capacityKnown && refused > 0
                 });
             }
@@ -423,7 +467,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         }
 
         boarded += depBoarded;
-        const depLevel = capacityKnown ? assessLoad(depPeak, vehicle).level : null;
+        const depLevel = capacityKnown ? levelFor(depPeak) : null;
         if (depPeak > peakLoad) { peakLoad = depPeak; peakMinute = entry.minute; peakLevel = depLevel; }
         if (capacityKnown) {
             if (depPeak >= caps.total) saturated++;
@@ -448,15 +492,24 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     // model never knew, which cannot be queued honestly.
     let waitingTotal = 0;
     const unmetByStop = [];
-    for (const [key, queue] of waiting) {
-        let count = 0;
-        for (const value of queue.values()) count += value;
-        waitingTotal += count;
-        if (!(count > 0)) continue;
-        const [legPosition, stopPosition] = key.split('::').map(Number);
+    for (let legPosition = 0; legPosition < waitingGrid.length; legPosition++) {
         const leg = legsInOrder[legPosition];
-        const row = leg && leg.rows[stopPosition];
-        if (row) unmetByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, count, sinceMinute: waitingSince.get(key) ?? null });
+        const rowQueues = waitingGrid[legPosition];
+        for (let stopPosition = 0; stopPosition < rowQueues.length; stopPosition++) {
+            const queue = rowQueues[stopPosition];
+            if (!queue) continue;
+            let count = 0;
+            for (const value of queue.values()) count += value;
+            waitingTotal += count;
+            if (!(count > 0)) continue;
+            const row = leg && leg.rows[stopPosition];
+            if (row) {
+                unmetByStop.push({
+                    legIndex: leg.legIndex, stopId: row.stopId, count,
+                    sinceMinute: waitingSinceGrid[legPosition][stopPosition] ?? null
+                });
+            }
+        }
     }
     for (const item of strandedByStop) unmetByStop.push(item);
     const finalUnmet = capacityKnown ? waitingTotal + stranded : null;

@@ -1,8 +1,9 @@
 // firestore.dev.rules — the DEV project's copy of the ruleset.
 //
-// STATUS: current, PUBLISHED to `ufa-transit-estimator-dev`, and behaviourally
-// IDENTICAL to firestore.rules (the production file) — the two differ only in
-// comments. Production ran the fixed set WITHOUT the 2.3.13.1 chunk rules until
+// STATUS: UNPUBLISHED change (2026-12-21): adds config/i18n, global-admin write only.
+// Published dev rules still lack this block until the owner pastes this file into
+// the Firebase console. It stays behaviourally IDENTICAL to firestore.rules — the
+// two differ only in comments. Production ran the fixed set WITHOUT the 2.3.13.1 chunk rules until
 // 2026-02-11; the owner has since published this same set there, so both projects
 // now enforce one policy. Keep the files in step: a change to one must be made to
 // the other, or the dev Space stops being a truthful rehearsal of production.
@@ -72,7 +73,8 @@ service cloud.firestore {
 
     // Who may read the app's user registry and edit the app-wide roles: the
     // emails in config/roles.admins, read from the STORED document. The project
-    // owner address is a permanent bootstrap so the list can always be seeded.
+    // owner address is a permanent bootstrap global admin, so the list can always
+    // be seeded and never locked out.
     function globalAdminEmails() {
       return (
         exists(/databases/$(database)/documents/config/roles)
@@ -83,7 +85,8 @@ service cloud.firestore {
 
     function isGlobalAdmin() {
       return signedIn() && emailOf() != null
-        && emailOf() in globalAdminEmails();
+        && (emailOf() == "deniskhaidarov4@gmail.com"
+            || emailOf() in globalAdminEmails());
     }
 
     // The app-wide roles, from the STORED config/roles document.
@@ -183,12 +186,26 @@ service cloud.firestore {
       }
     }
 
+    // Saved English/Russian dictionary. Anyone may read it (guests need translated
+    // text); ONLY a global admin may write it. This must be its own match and the
+    // generic /config/{docId} write below must exclude docId == 'i18n', because
+    // Firestore ORs allow rules across every matching path.
+    match /config/i18n {
+      allow read: if true;
+      allow create, update: if isGlobalAdmin()
+        && request.resource.data.keys().hasOnly(['en', 'ru'])
+        && request.resource.data.keys().hasAll(['en', 'ru'])
+        && request.resource.data.en is map
+        && request.resource.data.ru is map;
+    }
+
     match /config/{docId} {
       allow read: if signedIn();
       // The bootstrap address, or any admin already in the list: that is how a
       // second global admin is added without editing the rules again.
       // Non-App-owner admins may not write app_owner or owner into the access map.
-      allow write: if signedIn() && (
+      // config/i18n is excluded here: it is governed by the admin-only match above.
+      allow write: if signedIn() && docId != 'i18n' && (
         emailOf() == "deniskhaidarov4@gmail.com"
         || (docId == 'roles' && isGlobalAdmin()
           && request.resource.data.access is map

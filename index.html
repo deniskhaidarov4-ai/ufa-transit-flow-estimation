@@ -243,6 +243,7 @@
                 <div id="periodButtons" style="display:flex;gap:4px;flex-wrap:wrap;"></div>
             </div>
             <div id="periodNote" style="font-size:10px;color:#495057;margin-top:4px;"></div>
+            <button id="recalculateBtn" class="mini-btn" type="button" style="width:100%;margin-top:6px;" title="Clear cached figures and recompute the model from current inputs" data-i18n-title="sidebar.recalculateTitle" data-i18n="sidebar.recalculate">↻ Recalculate</button>
         </div>
 
         <div class="workspace-selector">
@@ -418,6 +419,7 @@
             <button id="tabBtn-stats" class="tab-btn" data-tab="stats" role="tab" aria-selected="false" aria-controls="tabPanel-stats" data-i18n="tab.stats">📊 Stats</button>
             <button id="tabBtn-calibration" class="tab-btn" data-tab="calibration" role="tab" aria-selected="false" aria-controls="tabPanel-calibration" data-i18n="tab.calibration">⚖️ Calibration</button>
             <button id="tabBtn-demandDistribution" class="tab-btn" data-tab="demandDistribution" role="tab" aria-selected="false" aria-controls="tabPanel-demandDistribution" data-i18n="tab.demandDistribution">🧭 Demand distribution</button>
+            <button id="tabBtn-dictionary" class="tab-btn" data-tab="dictionary" role="tab" aria-selected="false" aria-controls="tabPanel-dictionary" data-i18n="tab.dictionary">📖 Dictionary</button>
             <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
             <button id="tabBtn-roles" class="tab-btn" data-tab="roles" role="tab" aria-selected="false" aria-controls="tabPanel-roles" style="display: none;" data-i18n="tab.roles">👥 Roles &amp; Users</button>
             <!-- Owner only, revealed by refreshRolesTab() once the session resolves. -->
@@ -1162,6 +1164,9 @@
                     </div>
                 </div>
             </section>
+            <section id="tabPanel-dictionary" class="tab-panel" data-tab="dictionary" role="tabpanel" aria-labelledby="tabBtn-dictionary" aria-hidden="true">
+                <div id="dictionaryHost" class="editor-host"></div>
+            </section>
             <section id="tabPanel-roles" class="tab-panel" data-tab="roles" role="tabpanel" aria-labelledby="tabBtn-roles" aria-hidden="true">
                 <div id="rolesUsersHost" class="editor-host"><div class="view-note">Loading roles…</div></div>
             </section>
@@ -1172,7 +1177,7 @@
         </div>
     </div>
 
-    <div id="busyIndicator" class="busy-indicator">⟳ Recalculating…</div>
+    <div id="busyIndicator" class="busy-indicator" role="status" aria-live="polite"></div>
 
     <div id="drawingWidget">
         <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #dee2e6; padding-bottom: 8px;">

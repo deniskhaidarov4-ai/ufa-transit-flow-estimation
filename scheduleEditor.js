@@ -31,6 +31,7 @@ import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { openBusPreview } from './busPreview.js';
 import { FARE_COLLECTION_MODES, FARE_COLLECTION_LABELS, FARE_COLLECTION_HINTS, normalizeFareCollection } from './dwellModel.js';
+import { invalidate, KINDS } from './invalidation.js';
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 function dutyRulesFor(route) {
@@ -281,10 +282,12 @@ export function openScheduleEditor(preselect = null, options = {}) {
         onSave: (d) => {
             const dayId = state.activeDayTypeId || 'default';
             const scope = d.saveScope === 'all' ? 'all' : 'day';
+            let wrote = false;
             for (const entry of d.routes) {
                 const key = `${entry.opKey}||${entry.routeKey}`;
                 const draftEntry = d.routeState[key];
                 if (!draftEntry || !draftEntry.dirty) continue;
+                wrote = true;
                 const route = entry.route;
                 const existing = route.service && typeof route.service === 'object' && 'base' in route.service
                     ? route.service
@@ -325,6 +328,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
                 // Standing time is written straight onto the route by the field handler, because it
                 // belongs to an END STOP rather than to this dialog's draft (like segment times).
             }
+            if (wrote) invalidate(KINDS.ROUTE_SERVICE, 'service');
             saveWorkspace();
             return null;
         }
@@ -407,10 +411,12 @@ export function openScheduleEditor(preselect = null, options = {}) {
         } else if (act === 'clear-dwell') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             if (entry) entry.route.stopDwell = {};
+            invalidate(KINDS.ROUTE_TRAVEL, 'dwell');
             ui.refresh();
         } else if (act === 'reset-segment') {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             applySegmentTime(entry.route, target.dataset.from, target.dataset.to, null);
+            invalidate(KINDS.ROUTE_TRAVEL, 'segment-time');
             ui.refresh();
         }
     });
@@ -481,6 +487,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
             svc.vehicleId = event.target.value || null;
         } else if (field === 'fare-collection') {
             current.fareCollection = normalizeFareCollection(event.target.value);
+            invalidate(KINDS.ROUTE_SERVICE, 'fare-collection');
         } else if (field === 'span-from') {
             const minutes = timeToMinutes(event.target.value);
             if (!Number.isFinite(minutes)) return;
@@ -544,6 +551,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             if (!entry) return;
             entry.route.stopDwell = setStopDwell(entry.route, event.target.dataset.stop, raw === '' ? null : raw);
+            invalidate(KINDS.ROUTE_TRAVEL, 'dwell');
         } else if (field === 'timetable') {
             svc.departures = parseTimes(event.target.value);
             // This is the bulk path: it describes full-route runs, so every per-run From/To span is
@@ -556,6 +564,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
             // this dialog's draft, because it is not per-route data.
             const entry = draft.routes.find(r => `${r.opKey}||${r.routeKey}` === draft.selectedKey);
             applySegmentTime(entry.route, event.target.dataset.from, event.target.dataset.to, event.target.value);
+            invalidate(KINDS.ROUTE_TRAVEL, 'segment-time');
             ui.refresh();
         }
         ui.refresh();

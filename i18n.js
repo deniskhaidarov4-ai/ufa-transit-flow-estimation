@@ -51,6 +51,7 @@ export const DICTIONARY = {
         'tab.demandDistribution': '🧭 Demand distribution',
         'tab.roles': '👥 Roles & Users',
         'tab.history': '📜 History',
+        'tab.dictionary': '📖 Dictionary',
 
         // ── scenario bar ──────────────────────────────────────────────────
         'scenario.region': 'Scenario',
@@ -106,6 +107,9 @@ export const DICTIONARY = {
         'sidebar.popError': '⚠️ Population data failed to load. Showing placeholder estimates — do not rely on these numbers.',
         'sidebar.voronoiPending': { one: 'stop pending place refinement', other: 'stops pending place refinement' },
         'sidebar.showing': 'Showing:',
+        'sidebar.recalculate': '↻ Recalculate',
+        'sidebar.recalculateTitle': 'Clear cached figures and recompute the model from current inputs',
+        'sidebar.recalculating': '↻ Recalculating…',
         'sidebar.workspace': 'Workspace:',
         'sidebar.renameWorkspaceTitle': 'Rename workspace',
         'sidebar.forkWorkspaceTitle': 'Fork current workspace into a new one',
@@ -372,6 +376,7 @@ export const DICTIONARY = {
         'tab.demandDistribution': '🧭 Распределение спроса',
         'tab.roles': '👥 Роли и пользователи',
         'tab.history': '📜 История',
+        'tab.dictionary': '📖 Словарь',
 
         // ── scenario bar ──────────────────────────────────────────────────
         'scenario.region': 'Сценарий',
@@ -427,6 +432,9 @@ export const DICTIONARY = {
         'sidebar.popError': '⚠️ Данные о населении не загрузились. Показаны примерные значения — не опирайтесь на эти числа.',
         'sidebar.voronoiPending': { one: 'точка ожидает уточнения местоположения', few: 'точки ожидают уточнения местоположения', many: 'точек ожидают уточнения местоположения', other: 'точки ожидают уточнения местоположения' },
         'sidebar.showing': 'Показано:',
+        'sidebar.recalculate': '↻ Пересчитать',
+        'sidebar.recalculateTitle': 'Очистить кэш и пересчитать модель по текущим данным',
+        'sidebar.recalculating': '↻ Пересчёт…',
         'sidebar.workspace': 'Рабочее пространство:',
         'sidebar.renameWorkspaceTitle': 'Переименовать рабочее пространство',
         'sidebar.forkWorkspaceTitle': 'Создать копию текущего рабочего пространства',
@@ -677,6 +685,13 @@ export const DICTIONARY = {
     }
 };
 
+// Snapshots before any browser-saved edits: the dictionary tab restores these on Reset.
+const _baseDictionary = { en: { ...DICTIONARY.en }, ru: { ...DICTIONARY.ru } };
+const _baseUiPairs = new Map(UI_PAIRS.map((pair) => [pair[0], [pair[1], pair[2]]]));
+const _uiPairByKey = new Map(UI_PAIRS.map((pair) => [pair[0], pair]));
+const _uiOwnerByKey = new Map(UI_PAIRS.map((pair) => [pair[0], pair[3] || 'auto']));
+const OVERRIDES_KEY = 'ufa.i18n.overrides';
+
 let _language = DEFAULT_LANGUAGE;
 
 function storageGet() {
@@ -842,8 +857,8 @@ function _buildUiIndex(owned) {
     }
     return { exact, patterns };
 }
-const _uiAll = _buildUiIndex(() => true);
-const _uiAuto = _buildUiIndex((entry) => !entry[3]);
+let _uiAll = _buildUiIndex(() => true);
+let _uiAuto = _buildUiIndex((entry) => !entry[3]);
 function _uiLookup(index, phrase, depth = 0) {
     const norm = normalizePhrase(phrase);
     const exact = index.exact.get(norm);
@@ -861,6 +876,164 @@ function _uiLookup(index, phrase, depth = 0) {
     }
     return null;
 }
+
+// ── Saved phrase edits (Dictionary tab, cached in this browser) ──────────────────
+function readOverrideStore() {
+    try {
+        if (typeof localStorage === 'undefined') return {};
+        const raw = localStorage.getItem(OVERRIDES_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) { return {}; }
+}
+
+function writeOverrideStore(store) {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.setItem(OVERRIDES_KEY, JSON.stringify(store || {}));
+    } catch (_) { /* private mode */ }
+}
+
+function rebuildUiIndexes() {
+    _uiAll = _buildUiIndex(() => true);
+    _uiAuto = _buildUiIndex((entry) => !entry[3]);
+}
+
+function applyDictionaryEntry(key, en, ru) {
+    if (typeof _baseDictionary.en[key] !== 'string' || typeof _baseDictionary.ru[key] !== 'string') return false;
+    DICTIONARY.en[key] = en;
+    DICTIONARY.ru[key] = ru;
+    const pair = _uiPairByKey.get(key);
+    if (pair) { pair[1] = en; pair[2] = ru; }
+    return true;
+}
+
+function applySavedDictionaryOverrides() {
+    const store = readOverrideStore();
+    let changed = false;
+    for (const [key, value] of Object.entries(store)) {
+        if (!Array.isArray(value) || value.length < 2) continue;
+        const [en, ru] = value;
+        if (typeof en !== 'string' || typeof ru !== 'string') continue;
+        if (applyDictionaryEntry(key, en, ru)) changed = true;
+    }
+    if (changed) rebuildUiIndexes();
+}
+
+/** Every dictionary key with its current English and Russian text, for the Dictionary tab. */
+export function dictionaryEntries() {
+    const keys = [...new Set([...Object.keys(DICTIONARY.en), ...Object.keys(DICTIONARY.ru)])].sort();
+    return keys.map((key) => {
+        const en = DICTIONARY.en[key];
+        const ru = DICTIONARY.ru[key];
+        const plural = (en && typeof en === 'object') || (ru && typeof ru === 'object');
+        const owner = _uiOwnerByKey.get(key) || 'base';
+        return { key, en, ru, plural, owner, editableEn: !plural && owner !== 'auto', editableRu: !plural };
+    });
+}
+
+/** Check edits from the Dictionary tab. Returns clean entries or the first error. */
+export function validateDictionaryEdits(changes) {
+    if (!Array.isArray(changes)) return { ok: true, entries: [] };
+    const entries = [];
+    for (const change of changes) {
+        const key = change && typeof change.key === 'string' ? change.key : '';
+        const en = change && typeof change.en === 'string' ? change.en.trim() : '';
+        const ru = change && typeof change.ru === 'string' ? change.ru.trim() : '';
+        const baseEn = _baseDictionary.en[key];
+        const baseRu = _baseDictionary.ru[key];
+        // Only plain base strings are editable; plural entries follow the shipped table.
+        if (!key || typeof baseEn !== 'string' || typeof baseRu !== 'string') return { ok: false, code: 'bad-key', key };
+        // Auto-owned English comes from page text. Only the Russian side can change.
+        const autoOwned = _uiOwnerByKey.get(key) === 'auto';
+        if (autoOwned && en !== baseEn.trim()) return { ok: false, code: 'readonly', key };
+        const storedEn = autoOwned ? baseEn : en;
+        if (!storedEn || !ru) return { ok: false, code: 'empty', key };
+        if (placeholdersOf(storedEn).join(',') !== placeholdersOf(ru).join(',')) {
+            return { ok: false, code: 'placeholder', key };
+        }
+        entries.push({ key, en: storedEn, ru });
+    }
+    return { ok: true, entries };
+}
+
+/** Current saved edits as a Firestore-ready { en, ru } map. */
+export function dictionaryOverrides() {
+    const store = readOverrideStore();
+    const en = {};
+    const ru = {};
+    for (const [key, value] of Object.entries(store)) {
+        if (!Array.isArray(value) || value.length < 2) continue;
+        if (typeof _baseDictionary.en[key] !== 'string' || typeof _baseDictionary.ru[key] !== 'string') continue;
+        if (typeof value[0] !== 'string' || typeof value[1] !== 'string') continue;
+        en[key] = value[0];
+        ru[key] = value[1];
+    }
+    return { en, ru };
+}
+
+/** The override map that saving these edits would produce, without saving anything. */
+export function previewDictionaryOverrides(changes) {
+    const result = validateDictionaryEdits(changes);
+    if (!result.ok) return result;
+    const overrides = dictionaryOverrides();
+    for (const { key, en, ru } of result.entries) {
+        if (en === _baseDictionary.en[key] && ru === _baseDictionary.ru[key]) {
+            delete overrides.en[key];
+            delete overrides.ru[key];
+        } else {
+            overrides.en[key] = en;
+            overrides.ru[key] = ru;
+        }
+    }
+    return { ok: true, count: result.entries.length, overrides };
+}
+
+function restoreDictionaryBaseline(store) {
+    for (const key of Object.keys(store)) {
+        const baseEn = _baseDictionary.en[key];
+        const baseRu = _baseDictionary.ru[key];
+        if (typeof baseEn !== 'string' || typeof baseRu !== 'string') continue;
+        DICTIONARY.en[key] = baseEn;
+        DICTIONARY.ru[key] = baseRu;
+        const pair = _uiPairByKey.get(key);
+        if (pair) {
+            const base = _baseUiPairs.get(key);
+            pair[1] = base ? base[0] : baseEn;
+            pair[2] = base ? base[1] : baseRu;
+        }
+    }
+}
+
+/** Replace the saved edits with a { en, ru } map and repaint the screen. */
+export function applyDictionaryOverrides(data) {
+    const old = readOverrideStore();
+    restoreDictionaryBaseline(old);
+    const store = {};
+    const en = data && data.en && typeof data.en === 'object' && !Array.isArray(data.en) ? data.en : {};
+    const ru = data && data.ru && typeof data.ru === 'object' && !Array.isArray(data.ru) ? data.ru : {};
+    for (const key of Object.keys(en)) {
+        if (typeof _baseDictionary.en[key] !== 'string' || typeof _baseDictionary.ru[key] !== 'string') continue;
+        if (typeof en[key] !== 'string' || typeof ru[key] !== 'string') continue;
+        const autoOwned = _uiOwnerByKey.get(key) === 'auto';
+        const storedEn = autoOwned ? _baseDictionary.en[key] : en[key];
+        if (!storedEn.trim() || !ru[key].trim()) continue;
+        if (placeholdersOf(storedEn).join(',') !== placeholdersOf(ru[key]).join(',')) continue;
+        store[key] = [storedEn, ru[key]];
+    }
+    writeOverrideStore(store);
+    for (const [key, value] of Object.entries(store)) applyDictionaryEntry(key, value[0], value[1]);
+    rebuildUiIndexes();
+    if (typeof document !== 'undefined') setLanguage(getLanguage());
+    return Object.keys(store).length;
+}
+
+export function dictionaryOverridesCount() {
+    return Object.keys(dictionaryOverrides().en).length;
+}
+
+applySavedDictionaryOverrides();
+
 /** Translate one complete English UI phrase from UI_PAIRS; returns it unchanged when English is
  *  active or no pair matches. Code uses this for engine/data phrases; the DOM pass uses the
  *  auto-owned index, which holds every pair not owned by code or static markup. */
@@ -988,6 +1161,7 @@ export function setLanguage(lang) {
     storageSet(next);
     if (typeof document !== 'undefined') {
         document.documentElement.lang = next;
+        restoreLocalized();
         applyI18n(document);
         localizeTree(document);
         syncLocalizeObserver();

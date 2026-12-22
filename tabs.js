@@ -67,7 +67,7 @@ import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 import { decodeWorkspaceData } from './workspaceCodec.js';
 
-export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
+export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
 
 // Every tab that has views, in the order its sub-view buttons appear. A tab without an entry has no
 // sub-view nav at all (Map). The first entry is the view its button opens on.
@@ -127,6 +127,8 @@ export function refreshRolesTab() {
     btn.disabled = !allowed;
     // Leaving a hidden tab active would show its panel with no way back.
     if (!allowed && _activeTab === 'roles') activateTab('map');
+    // Other views that depend on global-admin status (Dictionary editing) repaint here.
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('rolesChanged'));
 }
 
 // History tab visibility follows the same rule as the Roles tab:
@@ -297,14 +299,29 @@ function dataKey() {
 }
 
 export async function collectAnswerData({ force = false } = {}) {
+    // A load view needs current numbers. The cache key does not carry every model edit (a stop
+    // type toggle, for example), so ask the solver whether the allocation is fresh first.
+    let fresh = true;
+    try {
+        const mod = await import('./allocation.js');
+        fresh = typeof mod.allocationIsFresh === 'function' ? mod.allocationIsFresh() : true;
+    } catch (e) { fresh = true; }
+    if (!fresh && typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function') {
+        await window.ensureAllocationFresh();
+        try {
+            const mod = await import('./allocation.js');
+            fresh = typeof mod.allocationIsFresh === 'function' ? mod.allocationIsFresh() : true;
+        } catch (e) { fresh = true; }
+    }
     const key = dataKey();
-    if (!force && _dataSource && _dataSource.key === key) return _dataSource.value;
+    const allocSig = fresh ? (state.allocatedCache?.sig || '') : 'stale';
+    if (!force && fresh && _dataSource && _dataSource.key === key && _dataSource.allocSig === allocSig) return _dataSource.value;
     if (_buildPromise && _buildKey === key) return _buildPromise;
     _buildKey = key;
     const promise = (_buildPromise = buildAnswerData());
     try {
         const value = await promise;
-        _dataSource = { key, value };
+        _dataSource = { key, value, allocSig };
         return value;
     } finally {
         if (_buildPromise === promise) { _buildPromise = null; _buildKey = null; }
@@ -2254,6 +2271,9 @@ function stopScheduleSignature() {
                 JSON.stringify(route.startBoundaries || []),
                 JSON.stringify(route.endBoundaries || []),
                 JSON.stringify(route.stopDwell || null),
+                route.fareCollection || '',
+                JSON.stringify(route.lines || null),
+                JSON.stringify(route.stopPositions || null),
                 (route.stopRefs || []).map((ref) => ref ? `${ref.id}${ref.isEndStop ? '*' : ''}` : '').join(',')
             ].join('|'));
         }
@@ -2264,6 +2284,8 @@ function stopScheduleSignature() {
         JSON.stringify(state.segmentTimes || null),
         JSON.stringify(state.segmentOverrides || null),
         JSON.stringify(state.modelConstants || null),
+        JSON.stringify(state.trackLines || null),
+        JSON.stringify(state.curveRules || null),
         geometry
     ].join('~');
     return [state.activeDayTypeId || '', JSON.stringify(state.dutyRules || null), JSON.stringify(state.dutyRulesByMode || null), runtime, parts.join(';')].join('~');
@@ -3519,6 +3541,8 @@ async function buildPivot(force = false) {
         records = loaded.records;
         note = loaded.note || '';
     } else {
+        setBusyLabel('pivot', 'Computing figures');
+        await new Promise((resolve) => setTimeout(resolve, 0));
         let data = null;
         try {
             data = await collectAnswerData({ force });
@@ -3527,6 +3551,8 @@ async function buildPivot(force = false) {
             status.textContent = `Could not read the route rows: ${e?.message || e}`;
             renderPivot(null);
             return;
+        } finally {
+            if (seq === _pivotSeq) setBusyLabel('pivot', null);
         }
         if (seq !== _pivotSeq) return;
         if (!data.ready) {
@@ -3653,37 +3679,43 @@ function captureRouteHour(records = []) {
 // pivot prints. It is deliberately not every raw stop call: that would multiply the payload by the
 // number of departures, while the figures the owner compares are route-level and the default pivot.
 export async function captureScenarioBaselineStats() {
-    const data = await collectAnswerData({ force: true });
-    if (!data || !data.ready) return null;
-    const keptRoutes = filterStatsRoutes(data.routes);
-    const keptRecords = filterStatsRecords(data.records, keptRoutes);
-    const figures = reportFigures(data);
-    return {
-        version: 1,
-        capturedAt: Date.now(),
-        period: data.period ? data.period.label : '',
-        network: figures.network.map(f => ({ label: f.label, value: f.value })),
-        assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
-        routes: keptRoutes.map(r => ({
-            key: `${r.opKey}||${r.routeKey}`,
-            opKey: r.opKey,
-            routeKey: r.routeKey,
-            category: r.category || 'current',
-            riders: r.riders,
-            boardings: r.boardings,
-            peakLoad: r.peakLoad,
-            loadFactor: r.loadFactor,
-            unmet: r.unmet,
-            vehicles: r.vehicles,
-            costPerPax: (() => {
-                try {
-                    const c = routeOperatingCost(r.opKey, r.routeKey, data.capacityReports && data.capacityReports.get(`${r.opKey}||${r.routeKey}`));
-                    return c && c.ok === true && Number.isFinite(Number(c.costPerCarriedPassenger)) ? Number(c.costPerCarriedPassenger) : null;
-                } catch (e) { return null; }
-            })()
-        })),
-        routeHour: captureRouteHour(keptRecords)
-    };
+    setBusyLabel('answers', 'Capturing baseline figures');
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const data = await collectAnswerData({ force: true });
+        if (!data || !data.ready) return null;
+        const keptRoutes = filterStatsRoutes(data.routes);
+        const keptRecords = filterStatsRecords(data.records, keptRoutes);
+        const figures = reportFigures(data);
+        return {
+            version: 1,
+            capturedAt: Date.now(),
+            period: data.period ? data.period.label : '',
+            network: figures.network.map(f => ({ label: f.label, value: f.value })),
+            assumptions: figures.assumptions.map(f => ({ label: f.label, value: f.value })),
+            routes: keptRoutes.map(r => ({
+                key: `${r.opKey}||${r.routeKey}`,
+                opKey: r.opKey,
+                routeKey: r.routeKey,
+                category: r.category || 'current',
+                riders: r.riders,
+                boardings: r.boardings,
+                peakLoad: r.peakLoad,
+                loadFactor: r.loadFactor,
+                unmet: r.unmet,
+                vehicles: r.vehicles,
+                costPerPax: (() => {
+                    try {
+                        const c = routeOperatingCost(r.opKey, r.routeKey, data.capacityReports && data.capacityReports.get(`${r.opKey}||${r.routeKey}`));
+                        return c && c.ok === true && Number.isFinite(Number(c.costPerCarriedPassenger)) ? Number(c.costPerCarriedPassenger) : null;
+                    } catch (e) { return null; }
+                })()
+            })),
+            routeHour: captureRouteHour(keptRecords)
+        };
+    } finally {
+        setBusyLabel('answers', null);
+    }
 }
 
 function baselineForReport(data, figures, routes) {
@@ -4149,6 +4181,7 @@ export async function buildReport({ force = false } = {}) {
     if (!host) return;
     setBusyLabel('report', 'Building report');
     try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
         const data = await collectAnswerData({ force });
         if (seq !== _reportSeq) return;
         // The Stats filters are part of "the same numbers": a report printed with the visible
@@ -4457,12 +4490,50 @@ function renderActiveData(data, force) {
     if (_activeTab === 'stats') {
         if (view === 'pivot') { renderStatsFilters(data); buildPivot(force); }
         else if (view === 'report') buildReport({ force });
-        else if (view === 'demand') { renderStatsFilters(data); renderObservedVsPredicted(data); }
-        else if (view === 'charts') _ensureChartSelectors(data);
+        else if (view === 'demand') {
+            renderStatsFilters(data);
+            renderObservedVsPredicted(data);
+            if (_diagnosticsOpened) { try { window.refreshDiagnosticsLadder?.(); } catch (e) { console.warn('Diagnostics refresh failed:', e); } }
+        }
+        else if (view === 'charts') {
+            const out = document.getElementById('chartOutput');
+            if (out && /Loads recalculating/.test(out.textContent || '')) {
+                out.innerHTML = '<div class="hint small">Loads changed. Choose a chart to draw it again.</div>';
+                out.style.display = 'block';
+            }
+            _ensureChartSelectors(data);
+        }
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
     if (_activeTab === 'vehicles' && view === 'fleet') renderVehicleTable(data);
+}
+
+// An open load view must not keep old numbers on screen while the allocation is stale. Put a
+// pending note in the result hosts this view owns until the single solve finishes.
+function markLoadViewsPending() {
+    if (typeof document === 'undefined') return;
+    const view = currentSubview();
+    if (!tabNeedsData(_activeTab, view)) return;
+    const text = 'Loads recalculating…';
+    const put = (id) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = `<div class="hint small">${escapeHtml(text)}</div>`;
+    };
+    if (_activeTab === 'routes') {
+        put('routeTableHost');
+    } else if (_activeTab === 'stops') {
+        put(view === 'schedules' ? 'stopScheduleHost' : 'stopTableHost');
+    } else if (_activeTab === 'stats') {
+        if (view === 'pivot') put('pivotHost');
+        else if (view === 'report') put('reportHost');
+        else if (view === 'demand') { put('diagNetwork'); put('diagRoutes'); }
+        else if (view === 'charts') put('chartOutput');
+    } else if (_activeTab === 'calibration' && view === 'loads') {
+        put('obsValidationHost');
+    } else if (_activeTab === 'vehicles' && view === 'fleet') {
+        put('vehicleFleetHost');
+    }
 }
 
 function ensureTabData(force = false) {
@@ -4471,9 +4542,16 @@ function ensureTabData(force = false) {
     if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
-    collectAnswerData({ force })
+    if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
+    // Let the corner flag paint before a cold solve or a synchronous all-route build starts.
+    const ready = new Promise((resolve) => setTimeout(resolve, 0))
+        .then(() => ((typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
+            ? window.ensureAllocationFresh().catch((e) => console.error('Allocation refresh failed:', e))
+            : Promise.resolve()));
+    ready
+        .then(() => (seq === _answerSeq ? collectAnswerData({ force }) : null))
         .then((data) => {
-            if (seq !== _answerSeq) return;
+            if (!data || seq !== _answerSeq) return;
             renderActiveData(data, force);
             renderAnswersPeriodButtons();
             renderAnswersPeriodNote();
@@ -4654,6 +4732,11 @@ function activateTab(id, subview = null) {
             .catch((e) => console.error('Schemes view failed:', e));
     }
     if (_activeTab === 'history') renderHistoryUI();
+    if (_activeTab === 'dictionary') {
+        import('./dictionaryTab.js')
+            .then((m) => { m.mountDictionaryTab?.(); })
+            .catch((e) => console.error('Dictionary view failed:', e));
+    }
     ensureTabData(false);
     syncActiveEditors(_activeTab, currentSubview());
     return _activeTab;
@@ -5007,6 +5090,10 @@ export function initTabs() {
 
     // The seam ui.js calls. Kept on window so ui.js needs no import from this module.
     window.refreshTabViews = scheduleRefresh;
+    // Voronoi uses this to know whether an open view needs load numbers. The Map tab is not a
+    // load view: it keeps the pending style until the planner opens a tab that shows numbers.
+    window.isLoadViewActive = () => tabNeedsData(_activeTab, currentSubview());
+    window.markLoadViewsPending = markLoadViewsPending;
 
     // A language switch repaints the strings this module builds with t() from data it already has.
     window.addEventListener('languageChanged', () => {
@@ -5487,7 +5574,7 @@ const WINDOW_REPORT_CACHE_LIMIT = 4;
 async function _reportsForWindow(data, windowId) {
     const wanted = windowId || 'daily';
     if (wanted === (state.period || 'daily')) return data.capacityReports;
-    const key = `${dataKey()}|window=${wanted}`;
+    const key = `${dataKey()}|alloc=${(state.allocatedCache && state.allocatedCache.sig) || ''}|window=${wanted}`;
     const hit = _windowReportCache.get(key);
     if (hit) return hit;
     if (!_allocationMod) _allocationMod = await import('./allocation.js');

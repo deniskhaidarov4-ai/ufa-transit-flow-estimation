@@ -1,7 +1,8 @@
 import { state, POI_CATEGORIES } from './state.js';
 import { isCustomGeometryMode } from './transitModes.js';
-import { fetchRoadPath, fetchStopDataBatch } from './api.js';
+import { fetchRoadPath, fetchStopDataBatch, repairRoadPathOrientation } from './api.js';
 import { bumpStopVersion, getAffectedSegmentKeys, invalidateSegmentsForStop, bumpSegmentCacheVersion, recalculateModel } from './math.js';
+import { createRoadPathService, isUsableRoadPath, pinRoadPathEndpoints } from './roadPathService.js';
 import { drawAllRoutes } from './map.js';
 import { getRawJSONPopulation, isPopulationGridLoaded } from './grid.js';
 import { getBaselineData, getEffectivePopulation } from './baseline.js';
@@ -9,64 +10,146 @@ import { setBusyLabel } from './busy.js';
 import { t } from './i18n.js';
 
 // ── Path healing ──
-let isUpdatingPaths = false;
-const pendingRouteQueue = [];   // v2.3.11.1.2 — FIFO queue for multi-route refetch
+// All road geometry goes through one shared queue in roadPathService.js. A key
+// is fetched at most once at a time, requests are spaced for OSRM's rate limit,
+// transient failures retry with backoff, and a newer stop position cancels the
+// stale answer. A stalled request therefore cannot wedge later refreshes or
+// freeze the UI.
+let roadRepaintTimer = null;
+let roadSaveTimer = null;
+let roadPresentationDirty = false;
+let roadSaveDirty = false;
+
+function roadStopPoint(stop) {
+    if (!stop) return null;
+    const latValue = stop.trajectoryLat !== undefined && stop.trajectoryLat !== null ? stop.trajectoryLat : stop.lat;
+    const lonValue = stop.trajectoryLon !== undefined && stop.trajectoryLon !== null ? stop.trajectoryLon : stop.lon;
+    const lat = Number(latValue), lon = Number(lonValue);
+    return Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
+}
+
+function getRoadEndpoints(key) {
+    const parts = String(key || '').split('||');
+    if (parts.length !== 2) return null;
+    const from = roadStopPoint(state.stopDatabase?.[parts[0]]);
+    const to = roadStopPoint(state.stopDatabase?.[parts[1]]);
+    return from && to ? { from, to } : null;
+}
+
+function saveRoadNow() {
+    if (roadSaveTimer) {
+        clearTimeout(roadSaveTimer);
+        roadSaveTimer = null;
+    }
+    if (!roadSaveDirty) return;
+    roadSaveDirty = false;
+    window.saveState?.();
+}
+
+function scheduleRoadSave() {
+    roadSaveDirty = true;
+    if (roadSaveTimer) return;
+    roadSaveTimer = setTimeout(() => {
+        roadSaveTimer = null;
+        saveRoadNow();
+    }, 150);
+}
+
+function flushRoadPresentation() {
+    if (roadRepaintTimer) {
+        clearTimeout(roadRepaintTimer);
+        roadRepaintTimer = null;
+    }
+    if (roadPresentationDirty) {
+        roadPresentationDirty = false;
+        drawAllRoutes();
+        recalculateModel();
+    }
+    saveRoadNow();
+}
+
+function scheduleRoadRepaint() {
+    roadPresentationDirty = true;
+    if (roadRepaintTimer) return;
+    roadRepaintTimer = setTimeout(() => {
+        roadRepaintTimer = null;
+        flushRoadPresentation();
+    }, 0);
+}
+
+function noteRoadPathChanged(bumpVersion = true) {
+    if (bumpVersion) bumpSegmentCacheVersion();
+    scheduleRoadRepaint();
+    scheduleRoadSave();
+}
+
+const roadPaths = createRoadPathService({
+    getEndpoints: key => getRoadEndpoints(key),
+    hasOverride: key => !!state.segmentOverrides?.[key],
+    hasCachedPath: key => isUsableRoadPath(state.segmentCache?.[key]),
+    fetchPath: (from, to, signal) => fetchRoadPath(from, to, signal),
+    storePath: (key, path) => {
+        if (!state.segmentCache) state.segmentCache = {};
+        state.segmentCache[key] = path;
+        if (state.segmentFallbackCache) delete state.segmentFallbackCache[key];
+    },
+    onChanged: () => noteRoadPathChanged(true),
+    onBusyChange: busy => {
+        if (busy) {
+            state.pendingFetches++;
+            setBusyLabel('road', "Fetching road path");
+        } else {
+            state.pendingFetches = Math.max(0, (state.pendingFetches || 1) - 1);
+            setBusyLabel('road', null);
+        }
+    },
+    onFailure: (key, attempts) => {
+        console.warn(`Road path fetch failed for ${key} after ${attempts} attempts`);
+    }
+});
+
+function requestRoadKey(key, options = {}) {
+    return roadPaths.request(key, options);
+}
 
 async function doUpdateRoutePaths(op, rte) {
     const route = state.operators[op]?.routes?.[rte];
     if (!route) return;
     if (isCustomGeometryMode(route.mode)) return;
-    let pathsUpdated = false; 
-    for (let i = 0; i < route.stopRefs.length - 1; i++) {
-        const s1 = state.stopDatabase[route.stopRefs[i].id]; 
-        const s2 = state.stopDatabase[route.stopRefs[i+1].id];
+    const refs = Array.isArray(route.stopRefs) ? route.stopRefs : [];
+    const jobs = [];
+    const seen = new Set();
+    for (let i = 0; i < refs.length - 1; i++) {
+        const fromId = refs[i]?.id;
+        const toId = refs[i + 1]?.id;
+        if (!fromId || !toId) continue;
+        const s1 = state.stopDatabase[fromId];
+        const s2 = state.stopDatabase[toId];
         if (!s1 || !s2) continue;
-        const key = `${route.stopRefs[i].id}||${route.stopRefs[i+1].id}`;
-        if (!state.segmentOverrides[key] && !state.segmentCache[key]) { 
-            if (pathsUpdated) await new Promise(r => setTimeout(r, 1100)); 
-            const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-            const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-            const path = await fetchRoadPath(p1, p2); 
-            if (path) { state.segmentCache[key] = path; pathsUpdated = true; }
-        }
+        const key = `${fromId}||${toId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (state.segmentOverrides?.[key]) continue;
+        if (isUsableRoadPath(state.segmentCache?.[key])) continue;
+        jobs.push(requestRoadKey(key, { force: false }));
     }
-    if (pathsUpdated) {
-        bumpSegmentCacheVersion(); drawAllRoutes(); recalculateModel(); window.saveState?.();
-    }
+    if (jobs.length > 0) await Promise.all(jobs);
+    flushRoadPresentation();
 }
 
-// v2.3.11.1.2 (Fix B): updateRoutePaths now accepts (op, rte) so callers
-// can refetch non-active routes after a shared-waypoint edit. No-arg calls
-// default to the active route (unchanged behavior). Concurrent calls are
-// queued FIFO instead of overwriting a single pending slot.
+// updateRoutePaths keeps its (op, rte) signature for callers; the shared key
+// queue gives concurrent calls the same FIFO/rate-limited behavior without
+// blocking a newer stop move behind an older route.
 export async function updateRoutePaths(op, rte) {
     if (op === undefined) op = state.activeOperatorName;
     if (rte === undefined) rte = state.activeRouteName;
     if (!op || !rte) return;
     const route = state.operators[op]?.routes?.[rte];
     if (!route || isCustomGeometryMode(route.mode)) return;
-    if (isUpdatingPaths) {
-        pendingRouteQueue.push({ op, rte });
-        return;
-    }
-    isUpdatingPaths = true;
-    state.pendingFetches++;
-    setBusyLabel('road', "Fetching road path");
-    try {
-        await doUpdateRoutePaths(op, rte);
-        while (pendingRouteQueue.length > 0) {
-            const next = pendingRouteQueue.shift();
-            await doUpdateRoutePaths(next.op, next.rte);
-        }
-    } finally {
-        state.pendingFetches--; setBusyLabel('road', null); isUpdatingPaths = false;
-    }
+    await doUpdateRoutePaths(op, rte);
 }
 
 // ── Segment refresh ──
-let isRefreshingSegments = false;
-const pendingDirtyStops = new Set();
-
 function keyUsedByRoadRoute(key) {
     const parts = String(key || '').split('||');
     if (parts.length !== 2) return false;
@@ -84,53 +167,83 @@ function keyUsedByRoadRoute(key) {
     return false;
 }
 
-async function doRefreshForStop(stopId) {
-    if (!state.stopDatabase[stopId]) return;
-    const keys = getAffectedSegmentKeys(stopId);
-    invalidateSegmentsForStop(stopId);
-    let fetched = 0;
-    for (const key of keys) {
-        if (!keyUsedByRoadRoute(key)) continue;
-        if (state.segmentOverrides[key]) continue;
-        if (state.segmentCache[key]) continue;
-        const parts = key.split('||');
-        const s1 = state.stopDatabase[parts[0]];
-        const s2 = state.stopDatabase[parts[1]];
-        if (!s1 || !s2) continue;
-        if (fetched > 0) await new Promise(r => setTimeout(r, 1100));
-        const p1 = { lat: s1.trajectoryLat !== undefined ? s1.trajectoryLat : s1.lat, lon: s1.trajectoryLon !== undefined ? s1.trajectoryLon : s1.lon };
-        const p2 = { lat: s2.trajectoryLat !== undefined ? s2.trajectoryLat : s2.lat, lon: s2.trajectoryLon !== undefined ? s2.trajectoryLon : s2.lon };
-        const path = await fetchRoadPath(p1, p2);
-        if (path && Array.isArray(path) && path.length >= 2) { state.segmentCache[key] = path; fetched++; }
-    }
-    if (fetched > 0) bumpSegmentCacheVersion();
-    drawAllRoutes(); recalculateModel();
-    if (fetched > 0) window.saveState?.();
-}
-
 export async function refreshAffectedSegments(stopId) {
-    if (isRefreshingSegments) { pendingDirtyStops.add(stopId); invalidateSegmentsForStop(stopId); return; }
-    const needsRoad = [...getAffectedSegmentKeys(stopId)].some(keyUsedByRoadRoute);
-    if (!needsRoad) {
+    if (!state.stopDatabase?.[stopId]) return;
+    const roadKeys = [...getAffectedSegmentKeys(stopId)].filter(keyUsedByRoadRoute);
+    if (roadKeys.length === 0) {
         invalidateSegmentsForStop(stopId);
-        drawAllRoutes(); recalculateModel();
+        drawAllRoutes();
+        recalculateModel();
         return;
     }
-    isRefreshingSegments = true;
-    state.pendingFetches++;
-    setBusyLabel('road', "Fetching road path");
-    try {
-        let currentId = stopId;
-        while (currentId) {
-            try { await doRefreshForStop(currentId); } catch (e) { console.error(e); }
-            if (pendingDirtyStops.size > 0) {
-                currentId = pendingDirtyStops.values().next().value;
-                pendingDirtyStops.delete(currentId);
-            } else currentId = null;
-        }
-    } finally {
-        state.pendingFetches--; setBusyLabel('road', null); isRefreshingSegments = false;
+
+    // Snapshot old road paths before invalidation, then pin them to the new stop
+    // positions. This keeps the route connected while the fresh roads arrive.
+    const oldPaths = new Map();
+    for (const key of roadKeys) {
+        if (state.segmentOverrides?.[key]) continue;
+        const oldPath = state.segmentCache?.[key] || state.segmentFallbackCache?.[key];
+        if (oldPath) oldPaths.set(key, oldPath);
     }
+
+    const stop = state.stopDatabase[stopId];
+    const stopLat = stop ? parseFloat(stop.lat) : NaN;
+    const stopLon = stop ? parseFloat(stop.lon) : NaN;
+    for (const key of roadKeys) {
+        const override = state.segmentOverrides?.[key];
+        if (!override || !Array.isArray(override.path) || override.path.length < 2) continue;
+        if (!Number.isFinite(stopLat) || !Number.isFinite(stopLon)) continue;
+        const parts = key.split('||');
+        // Keep a drawn path visible; move its endpoint with the stop. The drag
+        // handler marks it needsReview and the modal lets the user confirm it.
+        if (parts[0] === stopId) override.path[0] = [stopLat, stopLon];
+        if (parts[1] === stopId) override.path[override.path.length - 1] = [stopLat, stopLon];
+    }
+
+    // Clear cached road paths and trajectories for this stop, but keep overrides.
+    invalidateSegmentsForStop(stopId, { keepOverrides: true });
+
+    if (!state.segmentFallbackCache) state.segmentFallbackCache = {};
+    for (const [key, oldPath] of oldPaths) {
+        const parts = key.split('||');
+        const endpoints = getRoadEndpoints(key);
+        if (!endpoints) continue;
+        const repaired = repairRoadPathOrientation(oldPath, parts[0], parts[1]);
+        const pinned = pinRoadPathEndpoints(repaired, endpoints);
+        if (pinned) state.segmentFallbackCache[key] = pinned;
+    }
+
+    // Immediate adjusted geometry/fallback; the worker replaces it with OSRM.
+    noteRoadPathChanged(true);
+
+    const jobs = [];
+    const seen = new Set();
+    for (const key of roadKeys) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (state.segmentOverrides?.[key]) continue;
+        if (!getRoadEndpoints(key)) continue;
+        jobs.push(requestRoadKey(key, { force: true, resetBackoff: true }));
+    }
+    if (jobs.length > 0) await Promise.all(jobs);
+    flushRoadPresentation();
+}
+
+export async function refreshRoadSegment(key) {
+    if (!key || typeof key !== 'string' || key.split('||').length !== 2) return false;
+    if (state.segmentOverrides?.[key]) return false;
+    if (!getRoadEndpoints(key)) return false;
+    if (state.segmentCache?.[key]) delete state.segmentCache[key];
+    noteRoadPathChanged(true);
+    const ok = await requestRoadKey(key, { force: true, resetBackoff: true });
+    flushRoadPresentation();
+    return ok;
+}
+
+if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('online', () => {
+        roadPaths.retryFailedNow();
+    });
 }
 
 // ── Population backfill ──
@@ -324,6 +437,7 @@ document.getElementById('retryMissingOsmBtn')?.addEventListener('click', async (
 
 window.updateRoutePaths = updateRoutePaths;
 window.refreshAffectedSegments = refreshAffectedSegments;
+window.refreshRoadSegment = refreshRoadSegment;
 window.backfillPopulationFromJSON = backfillPopulationFromJSON;
 window.retryMissingOsmData = retryMissingOsmData;
 window.countMissingOsmStops = countMissingOsmStops;

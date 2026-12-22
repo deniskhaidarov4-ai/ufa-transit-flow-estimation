@@ -264,11 +264,18 @@ export function placePartitionFor(zones, places, { maxAccessKm = 1.0 } = {}) {
     const list = Array.isArray(zones) ? zones : (zones?.zones || []);
     const sites = Array.isArray(places) ? places : [];
     const reach = Number(maxAccessKm) > 0 ? Number(maxAccessKm) : 1.0;
-    const sig = `${zones?.signature || 'zones'}|${sites.length}|${sites.map(p => p?.id).join(',')}|r${reach}`;
+    const sig = `${zones?.signature || 'zones'}|${sites.length}|${sites.map(p => {
+        const c = p?.centroid || {};
+        return `${p?.id}:${Number(c.lat).toFixed(6)}:${Number(c.lon).toFixed(6)}`;
+    }).join(',')}|r${reach}`;
     if (_partitionCache.sig === sig) return _partitionCache.value;
     const value = buildPlacePartition(list, sites, { maxAccessKm: reach });
     _partitionCache = { sig, value };
     return value;
+}
+
+export function clearPlacePartitionCache() {
+    _partitionCache = { sig: null, value: null };
 }
 
 /** How many places fall in each role. Used by the legend so the counts cannot drift from the paint. */

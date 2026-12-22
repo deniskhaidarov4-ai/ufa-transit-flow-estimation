@@ -37,7 +37,7 @@ import { defaultCurveRules } from '../trackModel.js';
 import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
-import { drawAllRoutes, trackGeometryLayer } from '../mapLayers.js';
+import { drawAllRoutes, trackGeometryLayer, globalMarkerLayer } from '../map.js';
 import '../mapInteraction.js';
 
 const rows = document.getElementById('rows');
@@ -189,6 +189,40 @@ async function run() {
         const pale = layers.find(l => l.options && l.options.dashArray === '5 5' && Math.abs(Number(l.options.opacity) - 0.22) < 1e-6);
         assert(pale, 'the geometry must use the pale dashed style of the editor background lines');
         return `${layers.length} polyline(s) drawn in the pale dashed style`;
+    });
+
+    // A redraw must keep rendered stop markers. The incremental marker cache reuses a marker when
+    // its signature matches, and the cleanup pass must count that marker as seen; without it,
+    // a second redraw removes every cached stop marker from the map.
+    const markerCountOnMap = () => {
+        let count = 0;
+        map.eachLayer(layer => {
+            if (layer === globalMarkerLayer) return;
+            if (layer && typeof layer.getLatLng === 'function') count += 1;
+        });
+        return count;
+    };
+    const onGlobalLayer = (id) => {
+        const s = state.stopDatabase[id];
+        if (!s) return false;
+        return globalMarkerLayer.getLayers().some(layer => {
+            if (!layer || typeof layer.getLatLng !== 'function') return false;
+            const p = layer.getLatLng();
+            return Math.abs(p.lat - s.lat) < 1e-6 && Math.abs(p.lng - s.lon) < 1e-6;
+        });
+    };
+    drawAllRoutes();
+    drawAllRoutes();
+    await wait(20);
+    record('stop markers stay on the map after a redraw', () => {
+        const ids = route.stopRefs.map(r => r.id);
+        assert(ids.length >= 4, `expected the placed stops on the active route, got ${ids.length}`);
+        for (const id of ids) {
+            assert(onGlobalLayer(id), `stop ${id} lost its marker after the second redraw`);
+        }
+        assert(markerCountOnMap() >= ids.length,
+            `expected at least ${ids.length} stop markers on the map, got ${markerCountOnMap()}`);
+        return `${ids.length} stop markers kept after two draws`;
     });
 
     // No active route: the click makes an orphan, and an orphan stays a bus stop.

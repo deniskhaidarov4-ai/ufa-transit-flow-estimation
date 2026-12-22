@@ -10,10 +10,10 @@ import { recalculateModel, solveBeta0 } from './math.js';
 import { initTabs, refreshRolesTab, refreshHistoryTab } from './tabs.js';
 import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
-import { getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
+import { getNetworkSummary, getProposedMaximalDemand, allocationIsFresh } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
-import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster } from './firebase.js';
+import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster, fetchDictionaryOverrides } from './firebase.js';
 import { updateUI, syncSlidersToDOM, populateGlobalCalibration, updateCalibSummary, toggleSection } from './ui.js';
 import { openMatrixModal } from './matrix.js';
 import './diagnostics.js';
@@ -34,7 +34,8 @@ import './drawing.js';
 import { initSimulationPanel } from './simulationPanel.js';
 import { initPeriodSelector } from './periodSelector.js';
 import { registerSaveState } from './persistence.js';
-import { initI18n, t } from './i18n.js';
+import { initI18n, t, applyDictionaryOverrides } from './i18n.js';
+import { invalidate, KINDS } from './invalidation.js';
 
 // Language first: translate the static sidebar, tab bar and scenario bar before any panel renders.
 initI18n();
@@ -99,6 +100,7 @@ const triggerGridUpdate = () => {
         await computeEffectiveGrids();
         await backfillPopulationFromJSON();
         drawAllRoutes();
+        recalculateModel();
         saveState();
     }, 250);
 };
@@ -221,9 +223,10 @@ document.getElementById('reviewCancelBtn')?.addEventListener('click', () => {
 });
 
 document.getElementById('reviewOsrmBtn')?.addEventListener('click', () => {
-    if (_activeReviewKey && state.segmentOverrides[_activeReviewKey]) {
-        delete state.segmentOverrides[_activeReviewKey];
-        import('./math.js').then(m => m.bumpSegmentCacheVersion());
+    const key = _activeReviewKey;
+    if (key && state.segmentOverrides[key]) {
+        delete state.segmentOverrides[key];
+        import('./network.js').then(m => m.refreshRoadSegment(key));
         drawAllRoutes(); recalculateModel(); saveState();
     }
     document.getElementById('needsReviewModal').classList.remove('show');
@@ -364,7 +367,16 @@ document.getElementById('deselectRouteBtn')?.addEventListener('click', () => {
     state._activeRouteMine = false;
     saveState(); window.updateUI();
 });
-document.getElementById('colorModeSelect')?.addEventListener('change', (e) => { state.globalColorMode = e.target.value; drawAllRoutes(); saveState(); });
+document.getElementById('colorModeSelect')?.addEventListener('change', (e) => {
+    state.globalColorMode = e.target.value;
+    drawAllRoutes();
+    saveState();
+    // Choosing Load Flow is an explicit request for load numbers. Waiting on Voronoi and solving
+    // here keeps the pending style from becoming a permanent placeholder on this action.
+    if (state.globalColorMode === 'flow' && !allocationIsFresh() && typeof window.ensureAllocationFresh === 'function') {
+        window.ensureAllocationFresh().then(() => drawAllRoutes()).catch((err) => console.error('Load flow solve failed:', err));
+    }
+});
 document.getElementById('catchmentToggle')?.addEventListener('change', (e) => { state.showCatchment = e.target.checked; drawAllRoutes(); saveState(); });
 document.getElementById('inventoryToggle')?.addEventListener('change', (e) => { state.inventoryMode = e.target.checked; drawAllRoutes(); saveState(); });
 // Wave 4: both calibration surfaces are TAB VIEWS now (Calibration › Calibrate model / Ridership
@@ -465,6 +477,8 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         alert(t('ui.alert.routeModeLocked'));
         return;
     }
+    // Travel inputs before the edit: a label-only Apply must not invalidate travel caches.
+    const travelBefore = [previousMode, JSON.stringify(route.lines || null), JSON.stringify(route.stopPositions || null)].join('|');
     route.mode = requestedMode;
     route.number = newName;
     route.name = newLabel;
@@ -472,6 +486,9 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     // v37: the route runs along an ordered sequence of lines. Each stop stores its line and
     // chainage. A stop farther than 40 m from every selected line stays off-line and is reported.
     applyRouteSettingsLineDraft(op, rte, route, requestedMode, previousMode);
+    const travelAfter = [requestedMode, JSON.stringify(route.lines || null), JSON.stringify(route.stopPositions || null)].join('|');
+    invalidate(KINDS.LABEL, 'route');
+    if (travelBefore !== travelAfter) invalidate(KINDS.ROUTE_TRAVEL, 'route-settings');
 
     const oldKey = `${op}||${rte}`;
     const newKey = `${newOperator}||${newName}`;
@@ -616,10 +633,11 @@ document.getElementById('model_observedTripKm')?.addEventListener('change', (e) 
     if (typeof window.setObservedTripKm === 'function') window.setObservedTripKm(v);
     refreshObservedTripStatus();
     // The peaked form derives its peak from this anchor, so an edit here moves that form's numbers
-    // even though it cannot move the released ones.
+    // (and the peaked form is the default). Repaint through the same pending path as other model
+    // edits; when the power form is in use the signature does not move, so nothing is marked stale.
     if (typeof window.refreshDeterrenceUI === 'function') window.refreshDeterrenceUI();
-    // No repaint and no recalculation: the value cannot move a number while the power form is in use,
-    // and pretending to recompute would imply it had.
+    drawAllRoutes();
+    recalculateModel();
     saveState();
 });
 window.refreshObservedTripStatus = refreshObservedTripStatus;
@@ -817,6 +835,10 @@ import('./firebase.js').then(({ fetchGlobalConfig }) => {
         console.log("Global mirrors loaded from Firebase.");
     });
 });
+
+fetchDictionaryOverrides().then((data) => {
+    if (data) applyDictionaryOverrides(data);
+}).catch((e) => console.warn('Dictionary overrides not loaded:', e));
 
 window.setBusyLabel('grid', "Loading grids");
 Promise.allSettled([loadPopulationGrid(), loadBaselineGrid()]).then(async (results) => {

@@ -18,11 +18,13 @@
 // Ferry is schematic: there are no radius rules and sharp corners are allowed.
 import { state } from './state.js';
 import { saveState } from './firebase.js';
+import { invalidate, KINDS } from './invalidation.js';
 import { map } from './leaflet.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
+import { t } from './i18n.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
-    defaultCurveRules, defaultTrackLineName, newTrackLineId, newTrackNodeId, newTrackSegmentId,
+    defaultCurveRules, newTrackLineId, newTrackNodeId, newTrackSegmentId,
     normalizeRouteStopPositions, normalizeTrackLines, routeDesignSpeedKmH
 } from './trackModel.js';
 import {
@@ -139,7 +141,7 @@ function refreshMapMarkers() {
 }
 
 const EDITOR_TOOLS = ['point', 'stop', 'move', 'connectors'];
-const POINT_TOOL_HINT = 'Click the map to add the next point. A point along the current heading continues straight; a point to the side adds a tangent curve. Click point 1 to close the loop. Drag a point to move it. Click the line to add a point on it. Double-click a point to remove it. Change a segment type or radius in the table.';
+const pointToolHint = () => t('ui.geom.pointToolHint');
 const CONNECTOR_TOOL_HINT = 'Click a line end to turn its end loop on or off. Click the line to add a crossover. Click an existing loop or crossover to remove it.';
 const CLOSED_LINE_LOOP_MSG = 'End loops need free line ends. A closed line has no free ends.';
 const CONNECTOR_OFF_LINE_MSG = 'Click a line end to turn its loop on or off, or click the line to add a crossover.';
@@ -154,12 +156,12 @@ function syncEditorToolToggle() {
     state._geometryEditorMoveStops = !!(editor && tool === 'move');
     const hint = document.getElementById('te_map_hint');
     if (hint && editor) {
-        if (tool === 'stop') hint.innerText = `Click the map to place an orphan ${modeLabel(editor.mode)} stop. The stop does not join a route.`;
-        else if (tool === 'move') hint.innerText = 'Drag a stop to move it. A click on the map does nothing.';
+        if (tool === 'stop') hint.innerText = t('ui.geom.stopToolHint', { mode: modeLabel(editor.mode) });
+        else if (tool === 'move') hint.innerText = t('ui.geom.moveToolHint');
         else if (tool === 'connectors') hint.innerText = editor.doubleTrack === true
             ? CONNECTOR_TOOL_HINT
             : 'Turn on Double track to use the Connectors tool.';
-        else hint.innerText = POINT_TOOL_HINT;
+        else hint.innerText = pointToolHint();
     }
 }
 
@@ -186,24 +188,24 @@ function ensureModal() {
         modal.className = 'modal-overlay';
         modal.innerHTML = `
             <div class="modal-content te-panel">
-              <h3 id="te_title">Geometry editor</h3>
+              <h3 id="te_title">${t('ui.geom.title')}</h3>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <div style="flex:1 1 140px;"><label style="font-size:11px; font-weight:bold; display:block;">Mode</label><select id="te_mode" style="width:100%;"></select></div>
-                <div style="flex:1 1 200px;"><label style="font-size:11px; font-weight:bold; display:block;">Line</label><select id="te_line" style="width:100%;"></select></div>
+                <div style="flex:1 1 140px;"><label style="font-size:11px; font-weight:bold; display:block;">${t('ui.geom.modeLabel')}</label><select id="te_mode" style="width:100%;"></select></div>
+                <div style="flex:1 1 200px;"><label style="font-size:11px; font-weight:bold; display:block;">${t('ui.geom.lineLabel')}</label><select id="te_line" style="width:100%;"></select></div>
               </div>
               <div class="hint small" id="te_mode_label"></div>
-              <div class="te-map-tools" role="group" aria-label="Map click tool">
-                <button type="button" class="te-tool-btn" id="te_tool_point" data-te-tool="point" aria-pressed="true">Add a point</button>
-                <button type="button" class="te-tool-btn" id="te_tool_stop" data-te-tool="stop" aria-pressed="false">Add a stop</button>
-                <button type="button" class="te-tool-btn" id="te_tool_move" data-te-tool="move" aria-pressed="false">Move a stop</button>
+              <div class="te-map-tools" role="group" aria-label="${t('ui.geom.mapClickTool')}">
+                <button type="button" class="te-tool-btn" id="te_tool_point" data-te-tool="point" aria-pressed="true">${t('ui.geom.toolPoint')}</button>
+                <button type="button" class="te-tool-btn" id="te_tool_stop" data-te-tool="stop" aria-pressed="false">${t('ui.geom.toolStop')}</button>
+                <button type="button" class="te-tool-btn" id="te_tool_move" data-te-tool="move" aria-pressed="false">${t('ui.geom.toolMove')}</button>
                 <button type="button" class="te-tool-btn" id="te_tool_connectors" data-te-tool="connectors" aria-pressed="false">Connectors</button>
               </div>
-              <div class="hint small" id="te_map_hint">${POINT_TOOL_HINT}</div>
+              <div class="hint small" id="te_map_hint">${pointToolHint()}</div>
               <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
-                <div style="flex:1 1 170px;"><label style="font-size:11px; font-weight:bold; display:block;">Line name</label><input id="te_name" type="text" style="width:100%;"></div>
-                <div style="flex:0 0 120px;"><label style="font-size:11px; font-weight:bold; display:block;">Design speed (km/h)</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
-                <button id="te_remove_corner" class="cancel-btn" type="button">Remove last point</button>
-                <button id="te_undo" class="cancel-btn" type="button" disabled>Undo</button>
+                <div style="flex:1 1 170px;"><label style="font-size:11px; font-weight:bold; display:block;">${t('ui.geom.lineName')}</label><input id="te_name" type="text" style="width:100%;"></div>
+                <div style="flex:0 0 120px;"><label style="font-size:11px; font-weight:bold; display:block;">${t('ui.geom.designSpeed')}</label><input id="te_speed" type="number" min="1" max="250" step="1" style="width:100%;"></div>
+                <button id="te_remove_corner" class="cancel-btn" type="button">${t('ui.geom.removeLastPoint')}</button>
+                <button id="te_undo" class="cancel-btn" type="button" disabled>${t('ui.undo')}</button>
               </div>
               <label style="font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;"><input id="te_double" type="checkbox"> Double track (two parallel tracks; open ends allowed)</label>
               <div id="te_loops_row" style="display:none; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px;">
@@ -228,10 +230,10 @@ function ensureModal() {
               <div id="te_status" style="font-size:12px; white-space:pre-line;"></div>
               <div id="te_summary" style="font-size:12px; color:#495057;"></div>
               <div class="modal-actions">
-                <button id="te_delete_line" class="cancel-btn" type="button" style="color:#c92a2a; display:none;">Delete line</button>
-                <button id="te_cancel" class="cancel-btn" type="button">Cancel</button>
-                <button id="te_save_blueprint" class="cancel-btn" type="button" title="Save this line even when it has open ends. Routes can use it.">Save as blueprint</button>
-                <button id="te_save" class="confirm-btn" type="button">Save line</button>
+                <button id="te_delete_line" class="cancel-btn" type="button" style="color:#c92a2a; display:none;">${t('ui.geom.deleteLine')}</button>
+                <button id="te_cancel" class="cancel-btn" type="button">${t('ui.geom.cancel')}</button>
+                <button id="te_save_blueprint" class="cancel-btn" type="button" title="${t('ui.geom.saveBlueprintTitle')}">${t('ui.geom.saveBlueprint')}</button>
+                <button id="te_save" class="confirm-btn" type="button">${t('ui.geom.saveLine')}</button>
               </div>
             </div>`;
         document.body.appendChild(modal);
@@ -680,7 +682,7 @@ function isDraftDirty() {
 
 function confirmDiscardDraft() {
     if (!isDraftDirty()) return true;
-    return window.confirm('Discard unsaved geometry changes?');
+    return window.confirm(t('ui.geom.confirmDiscard'));
 }
 
 function pushUndo(snapshot) {
@@ -695,7 +697,7 @@ function undoLastEdit() {
     restoreSnapshot(editor.undo.pop());
     renderTables();
     refreshPreview();
-    setStatusText('Undid the last edit.', '#495057');
+    setStatusText(t('ui.geom.undoDone'), '#495057');
     return true;
 }
 
@@ -729,19 +731,19 @@ function addPointOnLine(latlng) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { ok: false };
     const geometry = geometryNow();
     if (!geometry.ok) {
-        setStatusText('The line has no valid shape. Fix it before adding a point on it.', '#c92a2a');
+        setStatusText(t('ui.geom.lineNoValidAdd'), '#c92a2a');
         return { ok: false, reason: 'line-invalid' };
     }
     const snap = projectStopOnLine(lineShape(), currentRule(), lat, lon, editor.speedKmH);
     if (!snap.ok || snap.distanceM > 30) {
-        setStatusText('Click on the line to add a point on it.', '#856404');
+        setStatusText(t('ui.geom.clickLineAddPoint'), '#856404');
         return { ok: false, reason: 'off-line' };
     }
     const mPerLon = METERS_PER_DEG_LAT * Math.cos(lat * Math.PI / 180);
     const tooClose = editor.nodes.some(n =>
         Math.hypot((Number(n.lon) - snap.lon) * mPerLon, (Number(n.lat) - snap.lat) * METERS_PER_DEG_LAT) < 8);
     if (tooClose) {
-        setStatusText('A point already sits here. Drag it instead.', '#856404');
+        setStatusText(t('ui.geom.pointAlreadyHere'), '#856404');
         return { ok: false, reason: 'point already here' };
     }
     let segIndex = 0;
@@ -753,7 +755,7 @@ function addPointOnLine(latlng) {
     }
     const result = insertNodeOnLine({ nodes: editor.nodes, segments: editor.segments }, segIndex, snap.lat, snap.lon, currentRule(), editor.speedKmH);
     if (!result.ok) {
-        setStatusText('Point not added: ' + result.reason, '#c92a2a');
+        setStatusText(t('ui.geom.pointNotAdded', { reason: result.reason }), '#c92a2a');
         return { ok: false, reason: result.reason };
     }
     pushUndo(lineSnapshot());
@@ -763,7 +765,7 @@ function addPointOnLine(latlng) {
     editor.selectedSegment = null;
     renderTables();
     refreshPreview();
-    setStatusText(`Point ${result.newNodeIndex + 1} added on segment ${segIndex + 1}.`, '#2b8a3e');
+    setStatusText(t('ui.geom.pointAdded', { point: result.newNodeIndex + 1, segment: segIndex + 1 }), '#2b8a3e');
     return { ok: true };
 }
 
@@ -785,7 +787,7 @@ function changeSegmentKind(index, kind) {
     const oldSeg = editor.segments[index];
     if (oldSeg.kind === kind) return true;
     if (isClosingSegment(index)) {
-        return refuseClosingSegmentEdit('Cannot change the closing segment back to point 1. Drag a point or edit another segment instead.');
+        return refuseClosingSegmentEdit(t('ui.geom.closingSegmentRefused'));
     }
     if (!editor.nodes[index + 1]) return false;
     const before = lineSnapshot();
@@ -794,7 +796,7 @@ function changeSegmentKind(index, kind) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Cannot change a segment while the line has no valid shape.', '#c92a2a');
+        setStatusText(t('ui.geom.cannotChangeSegmentNoShape'), '#c92a2a');
         return false;
     }
     const info = geometry.segments[index];
@@ -823,7 +825,7 @@ function changeSegmentKind(index, kind) {
             restoreSnapshot(before);
             renderTables();
             refreshPreview();
-            setStatusText('This segment is too short to become a curve.', '#c92a2a');
+            setStatusText(t('ui.geom.segmentTooShortCurve'), '#c92a2a');
             return false;
         }
         const minR = rule && Number(rule.minRadiusM) > 0 ? Number(rule.minRadiusM) : 1;
@@ -847,13 +849,13 @@ function changeSegmentKind(index, kind) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Segment change refused: ' + built.errors.map(e => e.message).join(' '), '#c92a2a');
+        setStatusText(t('ui.geom.segmentChangeRefused', { reason: built.errors.map(e => e.message).join(' ') }), '#c92a2a');
         return false;
     }
     pushUndo(before);
     renderTables();
     refreshPreview();
-    setStatusText(`Segment ${index + 1} is now ${kind}.`, '#2b8a3e');
+    setStatusText(t(kind === 'curve' ? 'ui.geom.segmentNowCurve' : 'ui.geom.segmentNowStraight', { segment: index + 1 }), '#2b8a3e');
     return true;
 }
 
@@ -868,7 +870,7 @@ function changeSegmentTurn(index, value) {
     const turn = value === 'right' ? 'right' : 'left';
     if (seg.turn === turn) return true;
     if (isClosingSegment(index)) {
-        return refuseClosingSegmentEdit('Cannot change the closing curve back to point 1. Drag a point or edit another segment instead.');
+        return refuseClosingSegmentEdit(t('ui.geom.closingCurveRefused'));
     }
     if (!editor.nodes[index + 1]) return false;
     const before = lineSnapshot();
@@ -877,7 +879,7 @@ function changeSegmentTurn(index, value) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Cannot change a turn while the line has no valid shape.', '#c92a2a');
+        setStatusText(t('ui.geom.cannotChangeTurnNoShape'), '#c92a2a');
         return false;
     }
     const info = geometry.segments[index];
@@ -906,13 +908,13 @@ function changeSegmentTurn(index, value) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Turn change refused: ' + built.errors.map(e => e.message).join(' '), '#c92a2a');
+        setStatusText(t('ui.geom.turnChangeRefused', { reason: built.errors.map(e => e.message).join(' ') }), '#c92a2a');
         return false;
     }
     pushUndo(before);
     renderTables();
     refreshPreview();
-    setStatusText(`Segment ${index + 1} turns ${turn}.`, '#2b8a3e');
+    setStatusText(t('ui.geom.segmentTurns', { segment: index + 1, turn: t(turn === 'right' ? 'ui.geom.turnRightLower' : 'ui.geom.turnLeftLower') }), '#2b8a3e');
     return true;
 }
 
@@ -921,7 +923,7 @@ function changeSegmentRadius(index, value) {
     const seg = editor.segments[index];
     if (!seg || seg.kind !== 'curve') return false;
     if (isClosingSegment(index)) {
-        return refuseClosingSegmentEdit('Cannot change the radius of the closing curve back to point 1. Drag a point or edit another segment instead.');
+        return refuseClosingSegmentEdit(t('ui.geom.closingRadiusRefused'));
     }
     if (!editor.nodes[index + 1]) return false;
     const radiusM = Number(value);
@@ -930,18 +932,18 @@ function changeSegmentRadius(index, value) {
     if (!Number.isFinite(radiusM) || !(radiusM > 0)) {
         restoreSnapshot(before);
         renderTables();
-        setStatusText('Curve radius must be above zero.', '#c92a2a');
+        setStatusText(t('ui.geom.curveRadiusPositive'), '#c92a2a');
         return false;
     }
     if (rule && Number(rule.minRadiusM) > 0 && radiusM < Number(rule.minRadiusM) - 1e-9) {
         restoreSnapshot(before);
         renderTables();
-        setStatusText(`Curve radius ${Math.round(radiusM)} m is below the minimum ${Number(rule.minRadiusM)} m.`, '#c92a2a');
+        setStatusText(t('ui.geom.curveRadiusBelowMin', { radius: Math.round(radiusM), min: Number(rule.minRadiusM) }), '#c92a2a');
         return false;
     }
     if (radiusM > MAX_CURVE_RADIUS_M) {
         const converted = changeSegmentKind(index, 'straight');
-        if (converted) setStatusText(`Segment ${index + 1} became straight: radius ${Math.round(radiusM)} m is over the ${MAX_CURVE_RADIUS_M} m limit.`, '#2b8a3e');
+        if (converted) setStatusText(t('ui.geom.segmentBecameStraight', { segment: index + 1, radius: Math.round(radiusM), limit: MAX_CURVE_RADIUS_M }), '#2b8a3e');
         return converted;
     }
     const geometry = geometryNow();
@@ -949,7 +951,7 @@ function changeSegmentRadius(index, value) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Cannot change a radius while the line has no valid shape.', '#c92a2a');
+        setStatusText(t('ui.geom.cannotChangeRadiusNoShape'), '#c92a2a');
         return false;
     }
     const info = geometry.segments[index];
@@ -985,13 +987,13 @@ function changeSegmentRadius(index, value) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Radius change refused: ' + built.errors.map(e => e.message).join(' '), '#c92a2a');
+        setStatusText(t('ui.geom.radiusChangeRefused', { reason: built.errors.map(e => e.message).join(' ') }), '#c92a2a');
         return false;
     }
     pushUndo(before);
     renderTables();
     refreshPreview();
-    setStatusText(`Segment ${index + 1} radius is ${Math.round(radiusM)} m.`, '#2b8a3e');
+    setStatusText(t('ui.geom.segmentRadiusNow', { segment: index + 1, radius: Math.round(radiusM) }), '#2b8a3e');
     return true;
 }
 
@@ -999,7 +1001,7 @@ function removeNodeAt(index) {
     if (!editor || !Number.isInteger(index) || index < 0 || index >= editor.nodes.length) return;
     if (editor.nodes.length <= 1) return;
     if (isEditorLoopClosed()) {
-        setStatusText('Point not removed: the loop is closed at point 1. Drag a point to change the shape, or click the line to add a point.', '#c92a2a');
+        setStatusText(t('ui.geom.pointNotRemovedLoopClosed'), '#c92a2a');
         return;
     }
     const before = lineSnapshot();
@@ -1015,7 +1017,7 @@ function removeNodeAt(index) {
         if (!geometry.ok) {
             renderTables();
             refreshPreview();
-            setStatusText('Cannot remove a point while the line has no valid shape.', '#c92a2a');
+            setStatusText(t('ui.geom.cannotRemoveNoShape'), '#c92a2a');
             return;
         }
         const prevSeg = editor.segments[index - 1];
@@ -1044,14 +1046,14 @@ function removeNodeAt(index) {
                 restoreSnapshot(before);
                 renderTables();
                 refreshPreview();
-                setStatusText('Point not removed: the joined line needs a curve, but ' + solved.reason + '.', '#c92a2a');
+                setStatusText(t('ui.geom.pointNotRemovedNeedsCurve', { reason: solved.reason }), '#c92a2a');
                 return;
             }
             if (rule && Number(rule.minRadiusM) > 0 && solved.radiusM < Number(rule.minRadiusM) - 1e-9) {
                 restoreSnapshot(before);
                 renderTables();
                 refreshPreview();
-                setStatusText(`Point not removed: the joined curve needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.`, '#c92a2a');
+                setStatusText(t('ui.geom.pointNotRemovedCurveMin', { radius: Math.round(solved.radiusM), min: Number(rule.minRadiusM) }), '#c92a2a');
                 return;
             }
             const newEndHeading = startHeading + solved.turnSign * solved.thetaRad;
@@ -1083,7 +1085,7 @@ function removeNodeAt(index) {
             restoreSnapshot(before);
             renderTables();
             refreshPreview();
-            setStatusText('Point not removed: ' + built.errors.map(e => e.message).join(' '), '#c92a2a');
+            setStatusText(t('ui.geom.pointNotRemoved', { reason: built.errors.map(e => e.message).join(' ') }), '#c92a2a');
             return;
         }
     }
@@ -1107,7 +1109,7 @@ function commitNodeCoordinates(index, lat, lon) {
         restoreSnapshot(before);
         renderTables();
         refreshPreview();
-        setStatusText('Point not moved: ' + (moved.reason || 'the new position does not fit') + '. The previous shape is restored.', '#c92a2a');
+        setStatusText(t('ui.geom.pointNotMovedRestored', { reason: moved.reason || t('ui.geom.newPositionDoesNotFit') }), '#c92a2a');
         return false;
     }
     clearMovedConnections(oldNodes, moved.line.nodes);
@@ -1117,7 +1119,7 @@ function commitNodeCoordinates(index, lat, lon) {
     editor.selectedNode = index;
     renderTables();
     refreshPreview();
-    setStatusText(`Point ${index + 1} moved.`, '#2b8a3e');
+    setStatusText(t('ui.geom.pointMoved', { point: index + 1 }), '#2b8a3e');
     return true;
 }
 
@@ -1138,9 +1140,9 @@ function scheduleDragPreview(index) {
         const moved = editor.nodes[index];
         if (moved) nodeMarkers[index] && nodeMarkers[index].setLatLng([Number(moved.lat), Number(moved.lon)]);
         if (geometry.ok) {
-            setStatusText(`Moving point ${index + 1}. Release to keep this shape.`, '#495057');
+            setStatusText(t('ui.geom.movingPoint', { point: index + 1 }), '#495057');
         } else {
-            setStatusText(`Point ${index + 1} does not build here. Release to restore the previous shape.`, '#c92a2a');
+            setStatusText(t('ui.geom.pointDoesNotBuildHere', { point: index + 1 }), '#c92a2a');
         }
     });
 }
@@ -1208,8 +1210,8 @@ function applyDragPointFinal(index, latlng, stateAtStart) {
         restoreSnapshot(stateAtStart.before);
         renderTables();
         refreshPreview();
-        const reason = moved && moved.reason ? moved.reason : 'the new position does not fit';
-        setStatusText(`Move rejected: ${reason}. The previous shape is restored.`, '#c92a2a');
+        const reason = moved && moved.reason ? moved.reason : t('ui.geom.newPositionDoesNotFit');
+        setStatusText(t('ui.geom.moveRejected', { reason }), '#c92a2a');
         return;
     }
     clearMovedConnections(stateAtStart.before.nodes, moved.line.nodes);
@@ -1220,7 +1222,7 @@ function applyDragPointFinal(index, latlng, stateAtStart) {
     editor.selectedSegment = null;
     renderTables();
     refreshPreview();
-    setStatusText(`Point ${index + 1} moved.`, '#2b8a3e');
+    setStatusText(t('ui.geom.pointMoved', { point: index + 1 }), '#2b8a3e');
 }
 
 function renderMapPreview(geometry, options = {}) {
@@ -1399,8 +1401,9 @@ function renderMapPreview(geometry, options = {}) {
         const connection = otherLineConnectionAt(node);
         let label = '';
         if (connection) {
-            const where = connection.which === 'interior' ? 'at a shared point' : `at its ${connection.which}`;
-            label = `connects to ${connection.line.name} ${where}`;
+            label = connection.which === 'interior'
+                ? t('ui.geom.connectsToShared', { line: connection.line.name })
+                : t(connection.which === 'start' ? 'ui.geom.connectsToStart' : 'ui.geom.connectsToEnd', { line: connection.line.name });
         }
         const fill = editor.selectedNode === i ? '#ffc107' : '#dc3545';
         const border = connection ? '#198754' : '#fff';
@@ -1415,7 +1418,7 @@ function renderMapPreview(geometry, options = {}) {
         const marker = L.marker([lat, lon], {
             pane: VERTEX_PANE, icon, keyboard: false, interactive: pointTool, bubblingMouseEvents: false,
             draggable: pointTool, autoPan: true,
-            title: canCloseLoop ? 'Click to close the loop' : ''
+            title: canCloseLoop ? t('ui.geom.clickToCloseLoop') : ''
         }).addTo(vertexLayer);
         if (label && pointTool) marker.bindTooltip(`${i + 1} · ${esc(label)}`, { direction: 'right', offset: [10, 0] });
         if (pointTool) {
@@ -1444,7 +1447,7 @@ function renderMapPreview(geometry, options = {}) {
                         editor.selectedSegment = null;
                         renderTables();
                         refreshPreview();
-                        setStatusText('Cannot close the loop: point 1 needs one more point. Add a point ahead of the last point, then click point 1 again.', '#c92a2a');
+                        setStatusText(t('ui.geom.closeNeedsOneMore'), '#c92a2a');
                         return;
                     }
                     const first = editor.nodes[0];
@@ -1494,39 +1497,40 @@ function refreshPreview() {
         if (status) {
             status.style.color = '#495057';
             status.innerText = editor.nodes.length === 1
-                ? 'Place the second point to make the first straight segment.'
-                : 'Click the map to place the first point.';
+                ? t('ui.geom.placeSecondPoint')
+                : t('ui.geom.clickMapFirstPoint');
         }
     } else if (!geometry.ok) {
         if (status) {
             status.style.color = '#c92a2a';
-            status.innerText = 'Cannot build this line:\n' + geometry.errors.map(e => '• ' + e.message).join('\n');
+            status.innerText = t('ui.geom.cannotBuildLine', { errors: geometry.errors.map(e => '• ' + e.message).join('\n') });
         }
     } else if (editor.mode === 'ferry') {
         if (status) {
             status.style.color = '#2b8a3e';
-            status.innerText = 'Blueprint OK (not saved). Ferry is schematic: sharp corners are allowed and no speed cap applies.';
+            status.innerText = t('ui.geom.blueprintOkFerry');
         }
     } else {
         if (status) {
             status.style.color = '#2b8a3e';
-            status.innerText = 'Blueprint OK (not saved). The line builds with no rule errors.';
+            status.innerText = t('ui.geom.blueprintOk');
         }
     }
     if (summary) {
         if (geometry.ok) {
-            const cap = geometry.curveCapKmH != null ? `, curve speed cap ${Math.round(geometry.curveCapKmH)} km/h` : '';
+            const cap = geometry.curveCapKmH != null ? t('ui.geom.curveCap', { speed: Math.round(geometry.curveCapKmH) }) : '';
             const first = editor.nodes[0], last = editor.nodes[editor.nodes.length - 1];
             const activeLoops = lineEndLoopsOf(editorConnectorLine());
             const connectorNames = ['start', 'end'].filter(end => activeLoops[end]).map(end => `${end} loop`);
             const crossoverNames = editor.doubleTrack
                 ? cleanCrossoverList(editor.crossovers).map(c => `crossover ${Math.round(c.chainageM)} m`)
                 : [];
-            summary.innerText = `Blueprint (not saved) · Length ${Math.round(geometry.lengthM)} m${cap} · ${editor.nodes.length} points · ${editor.segments.length} segments · ${Math.round(Math.abs(last.lat - first.lat) * METERS_PER_DEG_LAT)} m north–south span${editor.doubleTrack ? ' · double track' : ''}${connectorNames.length ? ' · ' + connectorNames.join(' + ') : ''}${crossoverNames.length ? ' · ' + crossoverNames.join(' + ') : ''}`;
+            const extra = `${editor.doubleTrack ? ' · double track' : ''}${connectorNames.length ? ' · ' + connectorNames.join(' + ') : ''}${crossoverNames.length ? ' · ' + crossoverNames.join(' + ') : ''}`;
+            summary.innerText = t('ui.geom.summaryOk', { length: Math.round(geometry.lengthM), cap, points: editor.nodes.length, segments: editor.segments.length, span: Math.round(Math.abs(last.lat - first.lat) * METERS_PER_DEG_LAT) }) + extra;
         } else if (editor.nodes.length >= 2) {
-            summary.innerText = `Blueprint (not saved) · ${editor.nodes.length} points · ${editor.segments.length} segments · the line has no valid shape yet`;
+            summary.innerText = t('ui.geom.summaryNoShape', { points: editor.nodes.length, segments: editor.segments.length });
         } else {
-            summary.innerText = `Blueprint (not saved) · ${editor.nodes.length} points`;
+            summary.innerText = t('ui.geom.summaryPoints', { points: editor.nodes.length });
         }
     }
     if (saveBtn) saveBtn.disabled = !geometry.ok;
@@ -1539,8 +1543,8 @@ function renderNodeTable() {
     if (!host) return;
     if (!editor.nodes.length) {
         host.innerHTML = `<div class="te-corner-box">
-            <div class="te-section-title">Blueprint points (0)</div>
-            <div class="hint small" style="padding:8px;">No points yet. Click the map to place the first point. The first two points make a straight segment; later turns become tangent curves.</div>
+            <div class="te-section-title">${t('ui.geom.blueprintPoints', { count: 0 })}</div>
+            <div class="hint small" style="padding:8px;">${t('ui.geom.noPointsHint')}</div>
         </div>`;
         return;
     }
@@ -1550,19 +1554,19 @@ function renderNodeTable() {
         let note = '';
         if (node.connection) {
             const target = findTrackLine(node.connection.lineId);
-            if (target) note = `connected to ${target.name}`;
+            if (target) note = t('ui.geom.connectedTo', { line: target.name });
         }
         return `<tr class="${editor.selectedNode === i ? 'selected' : ''}">
-            <td style="font-weight:bold; white-space:nowrap;">${i + 1}${isEnd ? ' <span class="hint small">(end)</span>' : ''}${note ? `<div class="hint small">${esc(note)}</div>` : ''}</td>
+            <td style="font-weight:bold; white-space:nowrap;">${i + 1}${isEnd ? ` <span class="hint small">${t('ui.geom.endTag')}</span>` : ''}${note ? `<div class="hint small">${esc(note)}</div>` : ''}</td>
             <td><input type="number" data-te-lat="${i}" step="0.0001" value="${Number(node.lat).toFixed(5)}"></td>
             <td><input type="number" data-te-lon="${i}" step="0.0001" value="${Number(node.lon).toFixed(5)}"></td>
-            <td><button type="button" class="cancel-btn" data-te-remove="${i}" style="padding:2px 7px;">Remove</button></td>
+            <td><button type="button" class="cancel-btn" data-te-remove="${i}" style="padding:2px 7px;">${t('ui.geom.removePoint')}</button></td>
         </tr>`;
     }).join('');
     host.innerHTML = `<div class="te-corner-box">
-        <div class="te-section-title">Blueprint points (${editor.nodes.length})</div>
+        <div class="te-section-title">${t('ui.geom.blueprintPoints', { count: editor.nodes.length })}</div>
         <div class="te-corner-scroll"><table class="te-corner-table">
-            <thead><tr><th>#</th><th>Latitude</th><th>Longitude</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>${t('ui.geom.latitude')}</th><th>${t('ui.geom.longitude')}</th><th></th></tr></thead>
             <tbody>${rows}</tbody></table></div>
     </div>`;
 }
@@ -1581,30 +1585,30 @@ function renderSegmentTable() {
         const isCurve = seg.kind === 'curve';
         const toLabel = loopClosed && i === editor.segments.length - 1 ? 1 : i + 2;
         const radius = isCurve
-            ? `<input type="number" data-te-seg-radius="${i}" min="${minRadius}" step="1" value="${esc(Number(seg.radiusM).toFixed(1))}" title="Curve radius in metres">`
+            ? `<input type="number" data-te-seg-radius="${i}" min="${minRadius}" step="1" value="${esc(Number(seg.radiusM).toFixed(1))}" title="${t('ui.geom.radiusTitle')}">`
             : '<span class="hint small">—</span>';
         const turn = isCurve
             ? `<select data-te-seg-turn="${i}">
-                <option value="left"${seg.turn !== 'right' ? ' selected' : ''}>Left</option>
-                <option value="right"${seg.turn === 'right' ? ' selected' : ''}>Right</option>
+                <option value="left"${seg.turn !== 'right' ? ' selected' : ''}>${t('ui.geom.turnLeftOption')}</option>
+                <option value="right"${seg.turn === 'right' ? ' selected' : ''}>${t('ui.geom.turnRightOption')}</option>
               </select>`
             : '<span class="hint small">—</span>';
         return `<tr class="${editor.selectedSegment === i ? 'selected' : ''}">
             <td style="font-weight:bold;">${i + 1}</td>
             <td>${i + 1} → ${toLabel}</td>
             <td><select data-te-seg-kind="${i}">
-                <option value="straight"${!isCurve ? ' selected' : ''}>Straight</option>
-                <option value="curve"${isCurve ? ' selected' : ''}>Curve</option>
+                <option value="straight"${!isCurve ? ' selected' : ''}>${t('ui.geom.kindStraight')}</option>
+                <option value="curve"${isCurve ? ' selected' : ''}>${t('ui.geom.kindCurve')}</option>
             </select></td>
             <td>${turn}</td>
             <td>${radius}</td>
         </tr>`;
     }).join('');
     host.innerHTML = `<div class="te-corner-box">
-        <div class="te-section-title">Segments (${editor.segments.length})</div>
+        <div class="te-section-title">${t('ui.geom.segmentsTitle', { count: editor.segments.length })}</div>
         <div class="te-corner-scroll"><table class="te-corner-table te-segment-table">
             <colgroup><col style="width:24px;"><col style="width:50px;"><col><col style="width:78px;"><col style="width:90px;"></colgroup>
-            <thead><tr><th>#</th><th>Points</th><th>Type</th><th>Turn</th><th>Radius (m)</th></tr></thead>
+            <thead><tr><th>#</th><th>${t('ui.geom.points')}</th><th>${t('ui.geom.type')}</th><th>${t('ui.geom.turn')}</th><th>${t('ui.geom.radiusM')}</th></tr></thead>
             <tbody>${rows}</tbody></table></div>
     </div>`;
 }
@@ -1621,28 +1625,28 @@ function renderRules() {
     const open = editor.rulesOpen ? ' open' : '';
     if (!RULE_MODES.includes(editor.mode)) {
         host.innerHTML = `<details class="te-rules-details"${open}>
-            <summary>Curve rules for ${esc(modeLabel(editor.mode))} (none)</summary>
-            <div class="te-rules-body"><div class="hint small">Ferry track is schematic: no minimum radius, no transition curve and no curve speed cap. Sharp corners are allowed.</div></div>
+            <summary>${t('ui.geom.curveRulesNone', { mode: modeLabel(editor.mode) })}</summary>
+            <div class="te-rules-body"><div class="hint small">${t('ui.geom.ferrySchematic')}</div></div>
         </details>`;
         return;
     }
     const rule = editor.rules;
     const rows = (rule.speedByRadius || []).map((row, i) => `
         <tr>
-            <td style="padding:2px 4px;"><input type="number" data-rule-radius="${i}" min="1" step="1" value="${esc(row.radiusM)}" style="width:80px;"> m</td>
-            <td style="padding:2px 4px;"><input type="number" data-rule-speed="${i}" min="1" step="1" value="${esc(row.speedKmH)}" style="width:80px;"> km/h</td>
-            <td style="padding:2px 4px;"><button type="button" class="cancel-btn" data-rule-remove="${i}" style="padding:2px 7px;">Remove</button></td>
+            <td style="padding:2px 4px;"><input type="number" data-rule-radius="${i}" min="1" step="1" value="${esc(row.radiusM)}" style="width:80px;">${t('ui.geom.unitM')}</td>
+            <td style="padding:2px 4px;"><input type="number" data-rule-speed="${i}" min="1" step="1" value="${esc(row.speedKmH)}" style="width:80px;">${t('ui.geom.unitKmh')}</td>
+            <td style="padding:2px 4px;"><button type="button" class="cancel-btn" data-rule-remove="${i}" style="padding:2px 7px;">${t('ui.geom.removeRule')}</button></td>
         </tr>`).join('');
     host.innerHTML = `<details class="te-rules-details"${open}>
-        <summary>Curve rules for ${esc(modeLabel(editor.mode))}</summary>
+        <summary>${t('ui.geom.curveRulesFor', { mode: modeLabel(editor.mode) })}</summary>
         <div class="te-rules-body">
             <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:6px;">
-                <label>Minimum radius: <input type="number" id="te_rule_min" min="1" step="1" value="${esc(rule.minRadiusM)}" style="width:80px;"> m</label>
-                <label>Transition time: <input type="number" id="te_rule_transition" min="0" step="0.5" value="${esc(rule.transitionSeconds)}" style="width:70px;"> s</label>
+                <label>${t('ui.geom.minRadius')} <input type="number" id="te_rule_min" min="1" step="1" value="${esc(rule.minRadiusM)}" style="width:80px;">${t('ui.geom.unitM')}</label>
+                <label>${t('ui.geom.transitionTime')} <input type="number" id="te_rule_transition" min="0" step="0.5" value="${esc(rule.transitionSeconds)}" style="width:70px;">${t('ui.geom.unitS')}</label>
             </div>
-            <table style="border-collapse:collapse;"><thead><tr style="text-align:left; color:#6c757d;"><th>Radius at or below</th><th>Max speed on the arc</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-            <button type="button" class="cancel-btn" id="te_rule_add" style="margin-top:5px; padding:2px 8px;">Add speed row</button>
-            <div class="hint small" style="margin-top:4px;">A speed row below the minimum radius is refused. The minimum radius itself is a hard limit, not a speed row.</div>
+            <table style="border-collapse:collapse;"><thead><tr style="text-align:left; color:#6c757d;"><th>${t('ui.geom.radiusAtOrBelow')}</th><th>${t('ui.geom.maxSpeedArc')}</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+            <button type="button" class="cancel-btn" id="te_rule_add" style="margin-top:5px; padding:2px 8px;">${t('ui.geom.addSpeedRow')}</button>
+            <div class="hint small" style="margin-top:4px;">${t('ui.geom.speedRowHint')}</div>
         </div>
     </details>`;
 }
@@ -1797,6 +1801,15 @@ function wireModal() {
     });
 }
 
+function defaultEditorLineName(mode) {
+    const existing = Array.isArray(state.trackLines) ? state.trackLines : [];
+    for (let n = 1; n < 10000; n++) {
+        const name = t('ui.geom.defaultLineName', { mode: modeLabel(mode), number: n });
+        if (!existing.some(l => l && l.name === name)) return name;
+    }
+    return t('ui.geom.defaultLineName', { mode: modeLabel(mode), number: 1 });
+}
+
 function fillEditorModeSelect(select, selected) {
     if (!select) return;
     select.innerHTML = '';
@@ -1816,12 +1829,12 @@ function fillEditorLineSelect(select, mode, selectedLineId) {
     const lines = linesForMode(mode);
     const optNew = document.createElement('option');
     optNew.value = '__new__';
-    optNew.innerText = 'New line';
+    optNew.innerText = t('ui.geom.newLine');
     select.appendChild(optNew);
     for (const line of lines) {
         const opt = document.createElement('option');
         opt.value = line.id;
-        opt.innerText = `${line.name} (${(line.nodes || []).length} points, ${(line.segments || []).length} segments)`;
+        opt.innerText = t('ui.geom.lineOption', { name: line.name, points: (line.nodes || []).length, segments: (line.segments || []).length });
         if (line.id === selectedLineId) opt.selected = true;
         select.appendChild(opt);
     }
@@ -1846,7 +1859,7 @@ function loadEditor({ mode, existing }) {
     editor = {
         mode: wanted,
         lineId: existing ? existing.id : null,
-        name: existing ? existing.name : defaultTrackLineName(wanted, state.trackLines),
+        name: existing ? existing.name : defaultEditorLineName(wanted),
         nodes,
         segments,
         rules: ruleFor(wanted),
@@ -1865,8 +1878,10 @@ function loadEditor({ mode, existing }) {
         undo: []
     };
     if (!ruleModes) editor.rules = null;
-    document.getElementById('te_title').innerText = existing ? 'Edit custom track line' : 'Create custom track line';
-    document.getElementById('te_mode_label').innerText = `${modeLabel(wanted)} · ${ruleModes ? 'minimum radius, transition curve and curve speed cap apply.' : 'schematic line, no curve rules.'}`;
+    document.getElementById('te_title').innerText = existing ? t('ui.track.editTitle') : t('ui.track.createTitle');
+    document.getElementById('te_mode_label').innerText = ruleModes
+        ? t('ui.geom.modeRule', { mode: modeLabel(wanted) })
+        : t('ui.geom.modeSchematic', { mode: modeLabel(wanted) });
     fillEditorModeSelect(document.getElementById('te_mode'), wanted);
     fillEditorLineSelect(document.getElementById('te_line'), wanted, existing ? existing.id : null);
     state._geometryEditorOpen = true;
@@ -1959,7 +1974,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
         closesLoop = true;
     }
     if (isEditorLoopClosed()) {
-        setStatusText('The loop is already closed at point 1. Drag a point or click the line to add a point.', '#856404');
+        setStatusText(t('ui.geom.loopAlreadyClosed'), '#856404');
         return { action: closesLoop ? 'close-loop' : 'corner', alreadyClosed: true };
     }
     const snapped = (forcedClose || closesLoop) ? null : findLineSnap(lat, lon);
@@ -1971,7 +1986,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
         editor.selectedSegment = null;
         renderTables();
         refreshPreview();
-        setStatusText('Cannot close the loop: point 1 needs one more point. Add a point ahead of the last point, then click point 1 again.', '#c92a2a');
+        setStatusText(t('ui.geom.closeNeedsOneMore'), '#c92a2a');
         return { action: 'corner', rejected: 'close-needs-point' };
     }
 
@@ -2000,7 +2015,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
         }, currentRule(), editor.speedKmH);
         if (!geometry.ok) {
             const reason = geometry.errors.map(e => e.message).join(' ');
-            setStatusText('Point not placed: ' + reason, '#c92a2a');
+            setStatusText(t('ui.geom.pointNotPlaced', { reason }), '#c92a2a');
             return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'bad-segment' };
         }
         const node = { id: newTrackNodeId(), lat, lon };
@@ -2017,7 +2032,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
 
     const geometry = geometryNow();
     if (!geometry.ok) {
-        setStatusText('Point not placed: the line has no valid shape. Fix it first.', '#c92a2a');
+        setStatusText(t('ui.geom.pointNotPlacedNoShape'), '#c92a2a');
         return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected: 'line-invalid' };
     }
     const lastInfo = geometry.segments[geometry.segments.length - 1];
@@ -2030,15 +2045,15 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
     const d = { x: targetM.x - A.x, y: targetM.y - A.y };
     const along = d.x * h.x + d.y * h.y;
     const perp = d.x * h.y - d.y * h.x;
-    const closeHint = 'Add a point ahead of the last point to make the closing turn gentler, then click point 1 again.';
+    const closeHint = t('ui.geom.closeHint');
     const rejectPlacement = (message, rejected) => {
-        setStatusText(`${closesLoop ? 'Cannot close the loop' : 'Point not placed'}: ${message}`, '#c92a2a');
+        setStatusText(`${t(closesLoop ? 'ui.geom.cannotCloseLoop' : 'ui.geom.pointNotPlacedPrefix')}: ${message}`, '#c92a2a');
         return { action: 'corner', snappedTo: snapped ? snapped.line.name : null, rejected };
     };
     if (!(along > 0.2) && !(closesLoop && editor.mode === 'ferry')) {
         return rejectPlacement(closesLoop
-            ? 'point 1 is not ahead of the last segment. Add a point ahead of the last point, then click point 1 again.'
-            : 'place the next point ahead of the last point.', 'behind');
+            ? t('ui.geom.point1NotAhead')
+            : t('ui.geom.placeNextAhead'), 'behind');
     }
 
     const rule = currentRule();
@@ -2075,7 +2090,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
                     return rejectPlacement(`${solved.reason}. ${closeHint}`, 'curve-solve');
                 }
                 if (rule && Number(rule.minRadiusM) > 0 && solved.radiusM < Number(rule.minRadiusM) - 1e-9) {
-                    return rejectPlacement(`this turn needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m. ${closeHint}`, 'min-radius');
+                    return rejectPlacement(`${t('ui.geom.turnNeedsRadius', { radius: Math.round(solved.radiusM), min: Number(rule.minRadiusM) })} ${closeHint}`, 'min-radius');
                 }
                 const curveSeg = {
                     id: segId, kind: 'curve', from: lastNode.id, to: firstNode.id,
@@ -2090,7 +2105,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
             }
         }
         if (!closingSeg || !built || !built.ok) {
-            return rejectPlacement(built ? built.errors.map(e => e.message).join(' ') : 'the closing segment cannot be built.', 'build');
+            return rejectPlacement(built ? built.errors.map(e => e.message).join(' ') : t('ui.geom.closingSegmentCannotBeBuilt'), 'build');
         }
         pushUndo(lineSnapshot());
         editor.segments = nextSegments.concat([closingSeg]);
@@ -2098,7 +2113,7 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
         editor.selectedSegment = editor.segments.length - 1;
         renderTables();
         refreshPreview();
-        setStatusText(`Loop closed at point 1. ${nextNodes.length} points, ${editor.segments.length} segments.`, '#2b8a3e');
+        setStatusText(t('ui.geom.loopClosed', { points: nextNodes.length, segments: editor.segments.length }), '#2b8a3e');
         return { action: 'close-loop', closed: true };
     }
     let newNodeLat = lat, newNodeLon = lon;
@@ -2130,14 +2145,14 @@ export function handleGeometryEditorMapClick(latlng, options = {}) {
             } else {
                 return rejectPlacement(closesLoop
                     ? `${solved.reason}. ${closeHint}`
-                    : `${solved.reason}. Place the point farther from the last point or make the turn gentler.`, 'curve-solve');
+                    : `${solved.reason}. ${t('ui.geom.placePointFarther')}`, 'curve-solve');
             }
         } else {
             if (rule && Number(rule.minRadiusM) > 0 && solved.radiusM < Number(rule.minRadiusM) - 1e-9) {
-                const radiusText = `this turn needs radius ${Math.round(solved.radiusM)} m, below the minimum ${Number(rule.minRadiusM)} m.`;
+                const radiusText = t('ui.geom.turnNeedsRadius', { radius: Math.round(solved.radiusM), min: Number(rule.minRadiusM) });
                 return rejectPlacement(closesLoop
                     ? `${radiusText} ${closeHint}`
-                    : `${radiusText} Place the point farther from the last point or make the turn gentler.`, 'min-radius');
+                    : `${radiusText} ${t('ui.geom.placePointFarther')}`, 'min-radius');
             }
             const node = { id: newTrackNodeId(), lat, lon };
             if (proposedConnection) node.connection = proposedConnection;
@@ -2238,7 +2253,7 @@ function addHostJunctionNodes(activeLine) {
         }
         const snap = projectStopOnLine(host, hostRule, node.lat, node.lon, hostSpeed);
         if (!snap.ok || snap.distanceM > 1) {
-            problems.push(`• ${host.name || host.id}: the connection point is not on the line`);
+            problems.push(`• ${host.name || host.id}: ${t('ui.geom.connectionNotOnLine')}`);
             continue;
         }
         let segIndex = 0;
@@ -2263,19 +2278,19 @@ async function saveTrackEditor(options = {}) {
     if (!editor) return { ok: false, reason: 'no editor open' };
     const asBlueprint = options.blueprint === true;
     const mode = editor.mode;
-    const name = String(editor.name || '').trim() || defaultTrackLineName(mode, state.trackLines);
+    const name = String(editor.name || '').trim() || defaultEditorLineName(mode);
     let cleanRule = null;
     if (RULE_MODES.includes(mode)) {
         const checked = validateCurveRule(mode, editor.rules);
         if (!checked.ok) {
-            setStatusText('Curve rules are not valid: ' + checked.reason, '#c92a2a');
+            setStatusText(t('ui.geom.curveRulesInvalid', { reason: checked.reason }), '#c92a2a');
             return { ok: false, reason: checked.reason };
         }
         cleanRule = checked.rule;
     }
     const editorLoop = isLoopGeometry({ nodes: editor.nodes, segments: editor.segments });
     if (editor.nodes.length < 2 || (editor.segments.length !== editor.nodes.length - 1 && !editorLoop)) {
-        setStatusText('A line needs at least two points and one segment between each neighbouring pair.', '#c92a2a');
+        setStatusText(t('ui.geom.lineNeedsPoints'), '#c92a2a');
         return { ok: false, reason: 'A line needs at least two points.' };
     }
     // A connected node takes its point from the other line's current geometry and stores the
@@ -2333,7 +2348,7 @@ async function saveTrackEditor(options = {}) {
     if (normalizedCandidate.length !== 1
         || normalizedCandidate[0].nodes.length !== nodes.length
         || normalizedCandidate[0].segments.length !== segments.length) {
-        setStatusText('Save refused: the line shape is not valid geometry. Nothing was overwritten.', '#c92a2a');
+        setStatusText(t('ui.geom.saveRefusedShape'), '#c92a2a');
         return { ok: false, reason: 'the line shape is not valid geometry' };
     }
     if (!Array.isArray(state.trackLines)) state.trackLines = [];
@@ -2373,7 +2388,7 @@ async function saveTrackEditor(options = {}) {
     };
     if (sync.failed.length) {
         const details = sync.failed.map(f => `• ${f.name}: ${f.reason}`).join('\n');
-        return rejectSave('Save rejected. A connected line cannot follow this host shape.', details);
+        return rejectSave(t('ui.geom.saveRejectedHost'), details);
     }
     // A dependent line must still obey the curve rules after its connected point moves.
     const connectedProblems = validateDependentLines(line, state.trackLines, cleanRule, defaultSpeed(mode));
@@ -2381,11 +2396,11 @@ async function saveTrackEditor(options = {}) {
         const details = connectedProblems
             .map(p => `• ${p.name}: ${p.errors.map(e => e.message).join(' ')}`)
             .join('\n');
-        return rejectSave('Save rejected. A connected line no longer obeys the curve rules.', details);
+        return rejectSave(t('ui.geom.saveRejectedRules'), details);
     }
     const junctionProblems = addHostJunctionNodes(line);
     if (junctionProblems.length) {
-        return rejectSave('Save rejected. A host line could not take the connection point.', junctionProblems.join('\n'));
+        return rejectSave(t('ui.geom.saveRejectedConnection'), junctionProblems.join('\n'));
     }
     // A finished line must have no free ends. The line itself must loop back to its start, or
     // both ends must connect to other lines. The same rule applies to its connected network.
@@ -2394,9 +2409,9 @@ async function saveTrackEditor(options = {}) {
         const closureProblems = lineClosureProblems(state.trackLines, [line.id]);
         if (closureProblems.length) {
             const details = closureProblems
-                .map(p => `• ${p.name}: free ${p.openEnds.join(' and ')}`)
+                .map(p => `• ${p.name}: ${t('ui.geom.freeEnds', { ends: p.openEnds.map(e => t(e === 'start' ? 'ui.geom.pointStart' : 'ui.geom.pointEnd')).join(' ' + t('ui.stopsTableNoteB') + ' ') })}`)
                 .join('\n');
-            return rejectSave('Save rejected. Close the line back to its start, or connect both ends to other lines. To keep an open line, use Save as blueprint.', details);
+            return rejectSave(t('ui.geom.saveRejectedClosure'), details);
         }
     }
     // A route that uses a line must keep a valid switch between every neighbouring pair.
@@ -2425,9 +2440,9 @@ async function saveTrackEditor(options = {}) {
     }
     if (newSwitchProblems.length) {
         const details = newSwitchProblems
-            .map(p => `• Route ${p.routeKey}: ${p.code.replace(/-/g, ' ')} at switch ${p.boundary + 1}`)
+            .map(p => `• ${t('ui.geom.routeSwitchDetail', { route: p.routeKey, code: p.code.replace(/-/g, ' '), switch: p.boundary + 1 })}`)
             .join('\n');
-        return rejectSave('Save rejected. A route switch is no longer valid.', details);
+        return rejectSave(t('ui.geom.saveRejectedSwitch'), details);
     }
     // The workspace normaliser must keep every saved line after this save, including the host and
     // connected lines this save changed. Refuse before stop positions move if a line would be lost.
@@ -2441,8 +2456,8 @@ async function saveTrackEditor(options = {}) {
         return kept.nodes.length !== itemNodes.length || kept.segments.length !== itemSegments.length;
     });
     if (unstableLines.length || normalizedAll.length !== state.trackLines.length) {
-        const names = unstableLines.map(item => item && item.name ? item.name : 'a line').join(', ');
-        return rejectSave('Save rejected. A saved line would lose its geometry after saving.', names);
+        const names = unstableLines.map(item => item && item.name ? item.name : t('ui.geom.aLine')).join(', ');
+        return rejectSave(t('ui.geom.saveRejectedGeometry'), names);
     }
     const setRouteLineData = (route, sequence, positions) => {
         const cleanLines = sequence.map(item => ({ ...item }));
@@ -2533,6 +2548,9 @@ async function saveTrackEditor(options = {}) {
         }
     }
     const savedId = line.id;
+    // Line geometry and the stops that moved with it changed travel times: invalidate travel
+    // caches (tracks, allocation, capacity) without touching places, rawOD or demand wiring.
+    invalidate(KINDS.ROUTE_TRAVEL, 'line-geometry');
     let saved = true;
     try {
         saved = await saveState(false, { immediate: true });
@@ -2553,7 +2571,7 @@ async function saveTrackEditor(options = {}) {
     syncDeleteLineButton();
     commitDraftBaseline();
     const title = document.getElementById('te_title');
-    if (title) title.innerText = 'Edit custom track line';
+    if (title) title.innerText = t('ui.track.editTitle');
     const nameInput = document.getElementById('te_name');
     if (nameInput) nameInput.value = name;
     fillEditorLineSelect(document.getElementById('te_line'), mode, savedId);
@@ -2563,10 +2581,10 @@ async function saveTrackEditor(options = {}) {
     if (status) {
         status.style.color = '#2b8a3e';
         const notes = [];
-        if (movedStops) notes.push(`${movedStops} stop(s) moved with the line`);
-        if (attachedStops) notes.push(`${attachedStops} stop(s) attached`);
-        if (sync.changed) notes.push(`${sync.changed} connected point(s) updated`);
-        const head = asBlueprint ? 'Saved as blueprint.' : 'Saved.';
+        if (movedStops) notes.push(t('ui.geom.movedStopsNote', { count: movedStops }));
+        if (attachedStops) notes.push(t('ui.geom.attachedStopsNote', { count: attachedStops }));
+        if (sync.changed) notes.push(t('ui.geom.connectedPointsNote', { count: sync.changed }));
+        const head = asBlueprint ? t('ui.geom.savedAsBlueprint') : t('ui.roles.saved');
         status.innerText = notes.length ? `${head} ${notes.join('; ')}.` : head;
     }
     return { ok: true, lineId: savedId, line, blueprint: asBlueprint, movedStops, attachedStops, movedConnected: sync.changed };
@@ -2576,18 +2594,18 @@ async function saveTrackEditor(options = {}) {
 // connection links to the line are cleared so no dead reference stays behind.
 async function deleteTrackEditorLine() {
     if (!editor || !editor.lineId) {
-        setStatusText('Save the line before you delete it.', '#856404');
+        setStatusText(t('ui.geom.deleteSaveFirst'), '#856404');
         return { ok: false, reason: 'no saved line' };
     }
     const lineId = editor.lineId;
     const line = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === lineId);
     if (!line) {
-        setStatusText('This line is not saved in the workspace.', '#856404');
+        setStatusText(t('ui.geom.deleteNotSaved'), '#856404');
         return { ok: false, reason: 'line not found' };
     }
     const name = line.name || lineId;
     if (typeof window.confirm === 'function'
-        && !window.confirm(`Delete "${name}" completely? Routes using it will stop following it, and connected points will be detached.`)) {
+        && !window.confirm(t('ui.geom.deleteConfirm', { name }))) {
         return { ok: false, reason: 'cancelled' };
     }
     const previousLines = clone(state.trackLines);
@@ -2630,7 +2648,7 @@ async function deleteTrackEditorLine() {
     if (saved === false) {
         state.trackLines = previousLines;
         state.operators = previousOperators;
-        setStatusText('Line not deleted. The workspace could not be saved.', '#c92a2a');
+        setStatusText(t('ui.geom.deleteFailed'), '#c92a2a');
         return { ok: false, reason: 'the workspace did not save this deletion', lineId };
     }
     try { window.updateUI && window.updateUI(); } catch (_) {}
@@ -2650,12 +2668,12 @@ export function fillLineSelect(select, mode, selectedLineId) {
     const wanted = normalizeMode(mode);
     const optNone = document.createElement('option');
     optNone.value = '';
-    optNone.innerText = 'No custom line';
+    optNone.innerText = t('ui.geom.noCustomLine');
     select.appendChild(optNone);
     for (const line of linesForMode(wanted)) {
         const opt = document.createElement('option');
         opt.value = line.id;
-        opt.innerText = `${line.name} (${(line.nodes || []).length} points, ${(line.segments || []).length} segments)`;
+        opt.innerText = t('ui.geom.lineOption', { name: line.name, points: (line.nodes || []).length, segments: (line.segments || []).length });
         if (line.id === selectedLineId) opt.selected = true;
         select.appendChild(opt);
     }

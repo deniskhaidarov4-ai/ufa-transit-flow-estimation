@@ -412,8 +412,9 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .popup-btn.danger { background: #dc3545; }
 .popup-btn.dark { background: #212529; }
 
-.busy-indicator { display: none; position: fixed; bottom: 20px; right: 20px; background: rgba(33, 37, 41, 0.9); color: white; padding: 8px 14px; border-radius: 20px; font-size: 12px; font-weight: bold; z-index: 1500; pointer-events: none; box-shadow: 0 2px 8px rgba(0,0,0,0.25); letter-spacing: 0.3px; }
-.busy-indicator.show { display: block; }
+.busy-indicator { display: none; position: fixed; bottom: 20px; right: 20px; z-index: 1500; pointer-events: none; flex-direction: column; align-items: flex-end; gap: 6px; }
+.busy-indicator.show { display: flex; }
+.busy-flag { background: rgba(33, 37, 41, 0.9); color: white; padding: 8px 14px; border-radius: 20px; font-size: 12px; font-weight: bold; box-shadow: 0 2px 8px rgba(0,0,0,0.25); letter-spacing: 0.3px; }
 .population-overlay { pointer-events: none; image-rendering: pixelated; opacity: 0.6; }
 
 .draggable-modal { position: absolute; margin: 0; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 350px; z-index: 2001; }
@@ -841,3 +842,16 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .chart-block { margin: 12px 0; }
 .chart-title { padding: 4px 0 6px; font-weight: 600; font-size: 13px; color: #343a40; display: flex; align-items: center; gap: 8px; }
 .chart-host { width: 100%; min-height: 320px; border: 1px solid #dee2e6; border-radius: 6px; background: #fff; }
+
+/* Dictionary tab: view and edit English/Russian phrase pairs (browser-local edits). */
+.dict-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dict-toolbar input[type="search"] { min-width: 260px; padding: 6px 8px; font-size: 12px; border: 1px solid #ced4da; border-radius: 6px; box-sizing: border-box; }
+.dict-message { min-height: 18px; font-size: 12px; color: #2b8a3e; }
+.dict-message.is-error { color: #c92a2a; }
+.dict-table-wrap { overflow: auto; max-height: 70vh; border: 1px solid #dee2e6; border-radius: 6px; background: #fff; }
+.dict-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dict-table th { position: sticky; top: 0; z-index: 1; text-align: left; padding: 6px; background: #f8f9fa; border-bottom: 1px solid #dee2e6; }
+.dict-table td { padding: 4px 6px; vertical-align: top; border-bottom: 1px solid #f1f3f5; }
+.dict-table code { font-size: 11px; white-space: nowrap; }
+.dict-input { width: 100%; min-width: 220px; padding: 4px 6px; font-size: 12px; border: 1px solid #ced4da; border-radius: 4px; box-sizing: border-box; }
+.dict-input:disabled { background: #f1f3f5; color: #6c757d; }

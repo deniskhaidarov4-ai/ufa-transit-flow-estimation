@@ -258,6 +258,7 @@ window.importWorkspace = function(e) {
             state.operators = parsed.operators;
             state.nextStopId = parsed.nextStopId || 1;
             state.segmentCache = parsed.segmentCache || {};
+            state.segmentFallbackCache = {};
             state.segmentOverrides = parsed.segmentOverrides || {};
             state.stationGroups = Array.isArray(parsed.stationGroups) ? parsed.stationGroups : [];
             state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];

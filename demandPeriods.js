@@ -210,13 +210,20 @@ export function flatPeriodShares(periods = DEFAULT_PERIODS) {
 export function periodSignature(periods = DEFAULT_PERIODS) {
     const list = usablePeriods(periods);
     const dt = activeDayType();
-    const dayPart = dt ? `${dt.id}:${JSON.stringify(dt.categoryPattern || {})}` : 'none';
+    // Every input that can move a trip between periods belongs here: the day's switches,
+    // pattern references and defaults, and the actual block values of every pattern and
+    // cell override. Hashing only key names let an edit reuse the old period matrices.
+    const dayPart = dt ? JSON.stringify({
+        id: dt.id,
+        categoryPattern: dt.categoryPattern || {},
+        categoryEnabled: dt.categoryEnabled || {},
+        defaultPatternId: dt.defaultPatternId || null
+    }) : 'none';
     const patterns = Array.isArray(state.patterns) ? state.patterns : [];
-    const patternPart = patterns.map(p => {
-        const profiles = (p && p.profiles) || {};
-        const described = Object.keys(profiles).map(cat => `${cat}:${profiles[cat] ? Object.keys(profiles[cat]).join('+') : ''}`).join(',');
-        const overrides = p && p.cellOverrides ? Object.keys(p.cellOverrides).length : 0;
-        return `${p && p.id}:${described}:${overrides}`;
-    }).join(';');
-    return `per=${list.map(p => `${p.id}@${p.from}-${p.to}`).join(',')}|dt=${state.activeDayTypeId || ''}:${dayPart}|pat=${patternPart}`;
+    const patternPart = patterns.map(p => JSON.stringify({
+        id: p && p.id,
+        profiles: (p && p.profiles) || {},
+        cellOverrides: (p && p.cellOverrides) || {}
+    })).join(';');
+    return `per=${list.map(p => `${p.id}@${p.from}-${p.to}`).join(',')}|dt=${state.activeDayTypeId || ''}:${dayPart}|pat=${patternPart}|def=${state.defaultPatternId || ''}`;
 }

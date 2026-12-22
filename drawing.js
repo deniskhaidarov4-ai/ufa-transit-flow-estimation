@@ -337,13 +337,14 @@ window.commitSegmentDraw = function() {
     }
 
     // 2. Save the override for this segment
-    const path = state.drawingVertices.map(v => [v.lng, v.lat]);
+    const path = state.drawingVertices.map(v => [v.lat, v.lng]);
     state.segmentOverrides[key] = {
         path,
         needsReview: false,
         reviewReason: null
     };
     if (state.segmentCache[key]) delete state.segmentCache[key];
+    if (state.segmentFallbackCache && state.segmentFallbackCache[key]) delete state.segmentFallbackCache[key];
 
     // 3. Invalidate adjacent automatic segments across ALL routes.
     //    Collect the set of affected routes for cross-route propagation.
@@ -351,11 +352,11 @@ window.commitSegmentDraw = function() {
     if (s1Moved) invalidateAdjacentAutomaticSegments(fromId).forEach(r => affectedRoutes.add(r));
     if (s2Moved) invalidateAdjacentAutomaticSegments(toId).forEach(r => affectedRoutes.add(r));
 
-    // 4. If endpoints moved, bump cache version and ensure active route
-    //    is in the refetch set so its own rendering heals even if no
-    //    adjacent caches existed to invalidate (e.g., trajectory-only move).
+    // 4. Any saved override can change the link's length and travel time, even when its
+    //    endpoints stay put. Bump the travel version in every case so allocation, capacity
+    //    and vehicle tracks do not reuse figures derived from the old path.
+    bumpSegmentCacheVersion();
     if (s1Moved || s2Moved) {
-        bumpSegmentCacheVersion();
         if (state.activeOperatorName && state.activeRouteName) {
             affectedRoutes.add(`${state.activeOperatorName}||${state.activeRouteName}`);
         }

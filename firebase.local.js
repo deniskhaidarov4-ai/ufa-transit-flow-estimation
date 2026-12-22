@@ -213,6 +213,28 @@ export async function saveGlobalConfigToDb(mirrors) {
     return true;
 }
 
+// ── saved dictionary overrides (mirror of config/i18n) ──────────
+const KEY_I18N = 'dev_i18n_overrides';
+
+export async function fetchDictionaryOverrides() {
+    try {
+        const raw = localStorage.getItem(KEY_I18N);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        return data && typeof data === 'object' && !Array.isArray(data) ? data : null;
+    } catch (e) {
+        console.warn('[dev] dictionary overrides read failed', e);
+        return null;
+    }
+}
+
+export async function saveDictionaryOverrides(overrides) {
+    const en = overrides && overrides.en && typeof overrides.en === 'object' && !Array.isArray(overrides.en) ? overrides.en : {};
+    const ru = overrides && overrides.ru && typeof overrides.ru === 'object' && !Array.isArray(overrides.ru) ? overrides.ru : {};
+    localStorage.setItem(KEY_I18N, JSON.stringify({ en, ru }));
+    return true;
+}
+
 // ── banner ──────────────────────────────────────────────────────
 function banner(text) {
     const el = document.getElementById('devModeBanner');

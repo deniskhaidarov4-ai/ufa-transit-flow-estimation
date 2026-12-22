@@ -213,6 +213,67 @@ function effectiveImpedance(origin, destination, options) {
 }
 
 /**
+ * Destination weights for one origin, before any eligibility filter.
+ *
+ * The goal weights depend only on the zones and the model options, not on
+ * places or `eligible`, so a caller can cache them across stop geometry
+ * rebuilds. Array form keeps the cache compact; the fields are bit-identical
+ * copies of what buildOriginTours used to keep on each weighted item.
+ *
+ * Returns { zoneId, productionTours, destinationIndex, impedanceMin, weight, totalWeight }.
+ */
+export function buildOriginWeights(origin, zones, options = {}) {
+    const rate = resolveTripRate(options.rate ?? options.tripRate);
+    if (rate == null) throw new Error('A positive one-way trip rate is required.');
+
+    const elasticity = finitePositive(options.elasticity ?? options.timeElasticity, DEFAULT_ELASTICITY);
+    const deterrence = resolveDeterrence(options.deterrence, elasticity);
+    const originId = zoneId(origin, 0);
+    const productionTours = zonePopulation(origin) * (rate / 2);
+    const empty = () => ({
+        zoneId: originId,
+        productionTours,
+        destinationIndex: new Int32Array(0),
+        impedanceMin: new Float64Array(0),
+        weight: new Float64Array(0),
+        totalWeight: 0
+    });
+    if (productionTours <= 0) return empty();
+
+    const list = zones || [];
+    const destinationIndex = [];
+    const impedances = [];
+    const weights = [];
+    let totalWeight = 0;
+    for (let j = 0; j < list.length; j++) {
+        const destination = list[j];
+        const destinationId = zoneId(destination, j);
+        if (destination === origin || destinationId === originId) continue;
+        // Weight every destination first. Eligibility is applied after the
+        // allocation, so rejecting a destination moves its share to
+        // walk/other instead of renormalising it into the eligible set.
+        const attraction = zoneAttraction(destination);
+        if (attraction <= 0) continue;
+        const minutes = effectiveImpedance(origin, destination, options);
+        if (minutes == null) continue;
+        const weight = attraction * deterrenceWeight(minutes, deterrence);
+        if (!(weight > 0) || !Number.isFinite(weight)) continue;
+        destinationIndex.push(j);
+        impedances.push(minutes);
+        weights.push(weight);
+        totalWeight += weight;
+    }
+    return {
+        zoneId: originId,
+        productionTours,
+        destinationIndex: Int32Array.from(destinationIndex),
+        impedanceMin: Float64Array.from(impedances),
+        weight: Float64Array.from(weights),
+        totalWeight
+    };
+}
+
+/**
  * Build tours for one origin.
  *
  * `eligible(origin, destination)` is a mode/access filter. Destinations it
@@ -220,18 +281,15 @@ function effectiveImpedance(origin, destination, options) {
  * `excludedTours` and belong to walk/other. Destinations with zero attraction
  * are pruned for compute and do not appear.
  *
+ * Pass `precomputed` (from buildOriginWeights) to reuse cached weights.
+ *
  * Returns:
  *   { zoneId, productionTours, allocatedTours, excludedTours, destinations }
  */
-export function buildOriginTours(origin, zones, options = {}) {
-    const rate = resolveTripRate(options.rate ?? options.tripRate);
-    if (rate == null) throw new Error('A positive one-way trip rate is required.');
-
-    const elasticity = finitePositive(options.elasticity ?? options.timeElasticity, DEFAULT_ELASTICITY);
-    const deterrence = resolveDeterrence(options.deterrence, elasticity);
+export function buildOriginTours(origin, zones, options = {}, precomputed = null) {
+    const base = precomputed || buildOriginWeights(origin, zones, options);
     const eligible = typeof options.eligible === 'function' ? options.eligible : null;
-    const originId = zoneId(origin, 0);
-    const productionTours = zonePopulation(origin) * (rate / 2);
+    const { zoneId: originId, productionTours, destinationIndex, impedanceMin, weight, totalWeight } = base;
 
     if (productionTours <= 0) {
         return {
@@ -242,34 +300,6 @@ export function buildOriginTours(origin, zones, options = {}) {
             destinations: [],
             allDestinations: []
         };
-    }
-
-    const weighted = [];
-    let totalWeight = 0;
-
-    for (let j = 0; j < zones.length; j++) {
-        const destination = zones[j];
-        const destinationId = zoneId(destination, j);
-        if (destination === origin || destinationId === originId) continue;
-
-        // Weight every destination first. Eligibility is applied after the
-        // allocation, so rejecting a destination moves its share to
-        // walk/other instead of renormalising it into the eligible set.
-        const attraction = zoneAttraction(destination);
-        if (attraction <= 0) continue;
-        const minutes = effectiveImpedance(origin, destination, options);
-        if (minutes == null) continue;
-        const weight = attraction * deterrenceWeight(minutes, deterrence);
-        if (!(weight > 0) || !Number.isFinite(weight)) continue;
-        weighted.push({
-            zoneId: destinationId,
-            destination,
-            attraction,
-            impedanceMin: minutes,
-            weight,
-            eligible: eligible ? !!eligible(origin, destination) : true
-        });
-        totalWeight += weight;
     }
 
     if (totalWeight <= 0) {
@@ -283,12 +313,24 @@ export function buildOriginTours(origin, zones, options = {}) {
         };
     }
 
+    const list = zones || [];
     const scale = productionTours / totalWeight;
     let allocatedTours = 0;
     let excludedTours = 0;
     const destinations = [];
+    const allDestinations = [];
 
-    for (const item of weighted) {
+    for (let k = 0; k < destinationIndex.length; k++) {
+        const j = destinationIndex[k];
+        const destination = list[j];
+        const item = {
+            zoneId: zoneId(destination, j),
+            destination,
+            attraction: zoneAttraction(destination),
+            impedanceMin: impedanceMin[k],
+            weight: weight[k],
+            eligible: eligible ? !!eligible(origin, destination) : true
+        };
         item.tours = item.weight * scale;
         if (item.eligible) {
             allocatedTours += item.tours;
@@ -296,6 +338,7 @@ export function buildOriginTours(origin, zones, options = {}) {
         } else {
             excludedTours += item.tours;
         }
+        allDestinations.push(item);
     }
 
     return {
@@ -307,7 +350,7 @@ export function buildOriginTours(origin, zones, options = {}) {
         // Every destination that received a share before the access/mode
         // filter. The demand heatmap uses this for latent attraction; the
         // assignment still uses `destinations` only.
-        allDestinations: weighted
+        allDestinations
     };
 }
 
@@ -317,9 +360,19 @@ export function buildOriginTours(origin, zones, options = {}) {
  *
  * `eligible` rejects destinations without renormalising their tours away:
  * rejected tours are reported in `excludedTours` and represent walk/other.
+ *
+ * `options.skipOrigin(zone, index)` may return a replacement origin result instead of running
+ * buildOriginTours() for that origin; returning null falls back to the normal path. The caller
+ * supplies the result because only it knows why the origin can be skipped (for example, it has no
+ * place access). The replacement must carry productionTours, allocatedTours and excludedTours.
+ *
+ * `options.weightsFor(zone, index)` may return precomputed destination weights from
+ * buildOriginWeights() to avoid the full destination loop; null computes them normally.
  */
 export function streamOriginTours(zones, options, onOrigin) {
     const list = zones || [];
+    const skipOrigin = typeof options?.skipOrigin === 'function' ? options.skipOrigin : null;
+    const weightsFor = typeof options?.weightsFor === 'function' ? options.weightsFor : null;
     const results = {
         originCount: list.length,
         totalProductionTours: 0,
@@ -329,7 +382,8 @@ export function streamOriginTours(zones, options, onOrigin) {
     };
 
     for (let i = 0; i < list.length; i++) {
-        const r = buildOriginTours(list[i], list, options);
+        const skipped = skipOrigin ? skipOrigin(list[i], i) : null;
+        const r = skipped || buildOriginTours(list[i], list, options, weightsFor ? weightsFor(list[i], i) : null);
         results.totalProductionTours += r.productionTours;
         results.totalAllocatedTours += r.allocatedTours;
         results.totalExcludedTours += r.excludedTours;

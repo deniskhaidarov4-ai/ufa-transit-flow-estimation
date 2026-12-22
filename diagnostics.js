@@ -633,4 +633,5 @@ $('diagPop')?.addEventListener('input', () => { _diagPopAuto = false; onControlC
 });
 
 window.openDiagnosticsModal = openDiagnosticsModal;
+window.refreshDiagnosticsLadder = recompute;
 window._getDiagnosticsSnapshot = () => buildSnapshot();

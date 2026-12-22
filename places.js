@@ -3,6 +3,7 @@ import { t } from './i18n.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier, escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
+import { invalidate, KINDS } from './invalidation.js';
 
 function compareStopIds(a, b) {
     const na = parseInt(a.replace(/^stop_/, ''), 10);
@@ -184,6 +185,8 @@ export function renamePlace(place, nextName = null) {
     if (!trimmed) return null;
     if (!state.placeNameOverrides || typeof state.placeNameOverrides !== 'object') state.placeNameOverrides = {};
     state.placeNameOverrides[placeKey(place)] = trimmed;
+    // A place name is a label, not a model input: only the display revision moves.
+    invalidate(KINDS.LABEL, 'place');
     // Through the persistence seam, not firebase.js directly: a static import of firebase pulled the
     // map/Leaflet chain into every page that imports the pure allocation model.
     saveWorkspace();
@@ -215,22 +218,37 @@ if (typeof document !== 'undefined') {
     });
 }
 
-export function getPlaceName(place) {
+// The automatic name is derived from the stop set, never stored as model data: a stop rename moves
+// the label without re-clustering places or invalidating the allocation.
+function autoNameForPlace(place) {
     if (!place) return 'Unnamed Place';
-    const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
-    const override = state.placeNameOverrides?.[key];
-    if (override) return override;
     let highestPop = -1, highestPopMember = null;
-    for (const id of place.memberStopIds) {
+    for (const id of place.memberStopIds || []) {
         const s = state.stopDatabase[id];
         if (!s) continue;
         const p = s.population || 0;
         if (p > highestPop) { highestPop = p; highestPopMember = s; }
     }
-    if (!highestPopMember) highestPopMember = state.stopDatabase[place.memberStopIds[0]];
+    if (!highestPopMember) highestPopMember = state.stopDatabase[(place.memberStopIds || [])[0]];
     let autoName = highestPopMember?.name || 'Unnamed Place';
-    if (place.memberStopIds.length > 1) autoName += ` (+${place.memberStopIds.length - 1})`;
+    if ((place.memberStopIds || []).length > 1) autoName += ` (+${place.memberStopIds.length - 1})`;
     return autoName;
+}
+
+// A stop rename changes a place's auto name, not its clustering. Refresh the cached display name
+// without rebuilding places or touching any model cache.
+export function refreshCachedPlaceNames() {
+    const places = state.placeCache?.result;
+    if (!Array.isArray(places)) return;
+    for (const place of places) place.name = autoNameForPlace(place);
+}
+
+export function getPlaceName(place) {
+    if (!place) return 'Unnamed Place';
+    const key = place.memberStopIds.slice().sort(compareStopIds).join('|');
+    const override = state.placeNameOverrides?.[key];
+    if (override) return override;
+    return autoNameForPlace(place);
 }
 
 export function computeRawOD() {

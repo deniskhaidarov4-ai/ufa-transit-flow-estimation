@@ -14,9 +14,11 @@
 //     was measured, so it always read ~1 ms against a cold period solve of seconds. Only one number
 //     is honest here, so only that one is printed.
 import { state } from './state.js';
-import { setPeriod, activePeriodId, periodWindows, getNetworkSummary } from './allocation.js';
+import { setPeriod, activePeriodId, periodWindows, getNetworkSummary, allocationIsFresh, cachedNetworkSummary } from './allocation.js';
+import { forceRecalculation } from './render.js';
 import { t } from './i18n.js';
 import { DEFAULT_PERIODS } from './periods.js';
+import { setBusyLabel } from './busy.js';
 
 // The four built-in windows carry a dictionary key. A workspace may edit a window's label or emoji;
 // then it is data typed by the planner and stays as typed, in any language.
@@ -73,6 +75,10 @@ export function renderPeriodSelector() {
 
 function renderPeriodNote(note, active, windows) {
     if (!note) return;
+    if (!allocationIsFresh()) {
+        note.innerHTML = '<span style="color:#6c757d;">Loads recalculating…</span>';
+        return;
+    }
     if (active === 'daily') {
         const summary = safeSummary();
         note.innerHTML = summary
@@ -95,7 +101,7 @@ function renderPeriodNote(note, active, windows) {
 
 function safeSummary() {
     try {
-        return getNetworkSummary();
+        return cachedNetworkSummary();
     } catch (e) {
         console.warn('Period note could not read the network summary:', e);
         return null;
@@ -125,25 +131,36 @@ export async function choosePeriod(id) {
     // day was already in `state.allocatedCache` by then, so that figure was a cache hit (1 ms) beside
     // a cold period solve (seconds) and read as if a window cost thousands of times the whole day.
     setPeriod(next);
-    const start = performance.now();
-    let summary = null;
+    setBusyLabel('period', 'Solving the selected period');
     try {
-        summary = getNetworkSummary();
-    } catch (e) {
-        console.error('Period solve failed:', e);
-    }
-    const ms = performance.now() - start;
-    lastCost = next === 'daily' ? null : { id: next, ms };
+        const start = performance.now();
+        let summary = null;
+        try {
+            // Include a pending Voronoi result in this one solve instead of solving twice.
+            if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
+                await window.waitForVoronoiIdle();
+            }
+            // Let the corner flag paint before the blocking period solve starts.
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            summary = getNetworkSummary();
+        } catch (e) {
+            console.error('Period solve failed:', e);
+        }
+        const ms = performance.now() - start;
+        lastCost = next === 'daily' ? null : { id: next, ms };
 
-    renderPeriodSelector();
-    try {
-        window.drawAllRoutes?.();
-        window.recalculateModel?.();
-    } catch (e) {
-        console.warn('Period redraw failed:', e);
+        renderPeriodSelector();
+        try {
+            window.drawAllRoutes?.();
+            window.recalculateModel?.();
+        } catch (e) {
+            console.warn('Period redraw failed:', e);
+        }
+        window.saveState?.();
+        return { id: next, ms, summary };
+    } finally {
+        setBusyLabel('period', null);
     }
-    window.saveState?.();
-    return { id: next, ms, summary };
 }
 
 export function initPeriodSelector() {
@@ -154,6 +171,23 @@ export function initPeriodSelector() {
     // Labels and titles are built here, so a language switch rebuilds the control.
     window.addEventListener('languageChanged', () => renderPeriodSelector());
     window.choosePeriod = choosePeriod;
+    const recalcBtn = document.getElementById('recalculateBtn');
+    if (recalcBtn) {
+        recalcBtn.addEventListener('click', async (event) => {
+            event.preventDefault();
+            if (recalcBtn.disabled) return;
+            recalcBtn.disabled = true;
+            recalcBtn.textContent = t('sidebar.recalculating');
+            try {
+                await forceRecalculation();
+            } catch (e) {
+                console.error('Manual recalculation failed:', e);
+            } finally {
+                recalcBtn.disabled = false;
+                recalcBtn.textContent = t('sidebar.recalculate');
+            }
+        });
+    }
 }
 
 if (typeof window !== 'undefined') {

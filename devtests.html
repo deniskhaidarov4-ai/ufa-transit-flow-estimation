@@ -120,7 +120,9 @@ import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel
 import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
          ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE } from './capacityLoads.js';
 import { buildRouteCapacity, stopClockOffsets } from './routeCapacity.js';
-import { computeAllAllocations, computeRouteOD, computeRouteODInPeriod } from './allocation.js';
+import { computeAllAllocations, computeRouteOD, computeRouteODInPeriod, allocationSignature, allocationIsFresh } from './allocation.js';
+import { recalculateModel, ensureAllocationFresh, allocationSolveInFlight, forceRecalculation } from './render.js';
+import { runVoronoiRecompute, voronoiIsPending, waitForVoronoiIdle as realWaitForVoronoiIdle } from './voronoi.js';
 import { computePlaces } from './places.js';
 import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
@@ -139,6 +141,8 @@ import { DEFAULT_PATTERN_ID, defaultPattern, defaultDayType, defaultOperatingMod
          resolveService, resolvePatternFor, resolveBlocks, normalizeTargetLevel,
          findVehicle, findPattern, applyPersistedOperatingModel } from './operatingModel.js';
 import { buildWorkspacePayload } from './workspacePayload.js';
+import { fetchRoadPath, getSegmentGeometry } from './api.js';
+import { createRoadPathService, pinRoadPathEndpoints } from './roadPathService.js';
 import { BASELINE_ID, applyModel, diffModel, makeScenario, modelFromPayload, normalizeScenarioBar, normalizeScenarioBase, normalizeScenarioStatsBase, normalizeScenarios, scenarioName, writeModelToPayload } from './scenarioStore.js';
 import { openPulseEditor } from './pulseEditor.js';
 import { openVehicleEditor } from './vehicleEditor.js';
@@ -848,6 +852,83 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
             assert(earlyB.result.constraints.rejected < 250,
                 `rejection must not ignore B's morning room: ${earlyB.result.constraints.rejected}`);
 
+            // Batched route-load rebuilds under tight capacity: B has four stop pairs for the same
+            // place pair, so one large chunk from A places riders on B several times in one round.
+            // B's 170-place window fills to its ceiling. The batched loop must match the unbatched
+            // loop exactly and never put more riders on a route than its buses have places.
+            const tightSaved = {
+                stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes, period: state.period,
+                activeDayTypeId: state.activeDayTypeId, vehicleLibrary: state.vehicleLibrary,
+                operators: state.operators, placeCache: state.placeCache, rawODCache: state.rawODCache,
+                allocatedCache: state.allocatedCache
+            };
+            const tightStop = (id, lat, lon) => ({ id, lat, lon, name: id, pois: 0, population: 0 });
+            const tightRoute = (stops, vehicleId) => ({
+                category: 'current',
+                stopRefs: stops.map((id, i) => ({ id, isEndStop: i === 0 || i === stops.length - 1 })),
+                service: { base: { mode: 'headway', headwayMin: 60, span: [0, 600], vehicleId } }
+            });
+            state.stopDatabase = {
+                aO: tightStop('aO', 54.70, 55.95), aD: tightStop('aD', 54.75, 55.95),
+                bO1: tightStop('bO1', 54.7001, 55.9501), bO2: tightStop('bO2', 54.7002, 55.9502),
+                bD1: tightStop('bD1', 54.7501, 55.9501), bD2: tightStop('bD2', 54.7502, 55.9502)
+            };
+            state.segmentTimes = {};
+            state.period = 'daily';
+            state.activeDayTypeId = 'default';
+            state.vehicleLibrary = [
+                { id: 'small', name: 'Small', seated: 5, capacity: 5 },
+                { id: 'tight', name: 'Tight', seated: 17, capacity: 17 }
+            ];
+            state.operators = {
+                Op: { visible: true, routes: {
+                    A: tightRoute(['aO', 'aD'], 'small'),
+                    B: tightRoute(['bO1', 'bO2', 'bD1', 'bD2'], 'tight')
+                } }
+            };
+            state.placeCache = null;
+            state.rawODCache = null;
+            state.allocatedCache = null;
+            const tightPlaces = computePlaces();
+            const tightOrigin = tightPlaces.find(p => p.memberStopIds.includes('aO'));
+            const tightDest = tightPlaces.find(p => p.memberStopIds.includes('aD'));
+            const tightRun = (options) => {
+                state.rawODCache = null;
+                state.allocatedCache = null;
+                return computeAllAllocations(
+                    { [tightOrigin.id]: { [tightDest.id]: 300 } },
+                    { skipDwell: true, ignorePeriod: true, ...options }
+                );
+            };
+            const tightBatched = tightRun({});
+            const tightUnbatched = tightRun({ rebuildEachPlacement: true });
+            const tightShape = (r) => ({
+                summary: r.summary,
+                constraints: r.constraints,
+                routes: Object.keys(r.perRoute).sort().map(k => ({
+                    key: k,
+                    total: r.perRoute[k].totalBoardingsFloat,
+                    rounded: r.perRoute[k].totalBoardings,
+                    alloc: r.perRoute[k].allocFloat
+                }))
+            });
+            assert(JSON.stringify(tightShape(tightBatched)) === JSON.stringify(tightShape(tightUnbatched)),
+                'batched route loads must give the same allocation as rebuilding after every placement');
+            const tightB = tightBatched.perRoute['Op||B'];
+            const tightBPlaces = tightB.runs * 17;
+            assert(tightBPlaces === 170, `B's fixture window must be 170 places: ${tightBPlaces}`);
+            assert(tightB.totalBoardingsFloat <= tightBPlaces + 1e-9,
+                `B must not exceed its 170 places: ${tightB.totalBoardingsFloat}`);
+            assert(tightB.runs === 10 && tightB.totalBoardings === tightBPlaces,
+                `the fixture must keep B tight: ${tightB.totalBoardings} of ${tightBPlaces}`);
+            assert(tightBatched.constraints.reassigned > 0 && tightBatched.constraints.rejected > 0,
+                'the fixture must reassign A\'s refusals to B and still reject the overflow');
+            const tightPairs = Object.values(tightB.allocFloat)
+                .reduce((n, row) => n + Object.values(row).filter(v => v > 1e-9).length, 0);
+            assert(tightPairs >= 3,
+                `B must receive reassigned riders on several stop pairs in the same chunk: ${tightPairs}`);
+            Object.assign(state, tightSaved);
+
             // A Basic route has no departures of its own: its interval is cycle / fleet. Allocation
             // must derive that cycle, or it drops the route as "no-cycle" and Route insights shows
             // zero boardings for a route that plainly runs (owner, 2026-02-24).
@@ -1117,7 +1198,11 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     // The marker's load is THIS report's row, not a second count. The timeline joins the departure
     // minute to the solved row and the tooltip prints both the head count and the capacity it was
     // measured against; the tint is the same level's colour.
-    state.allocatedCache = { sig: 'loads-check', source: 'test', perRoute: { 'Op||R': od }, summary: {} };
+    state.allocatedCache = { sig: 'stale-loads-check', source: 'test', perRoute: { 'Op||R': od }, summary: {} };
+    const staleTimeline = loadTimelineFor('Op', 'R');
+    assert(!staleTimeline.available && /recalculating/.test(staleTimeline.reason || ''),
+        `a stale cache must not show old load numbers: ${staleTimeline.reason || ''}`);
+    state.allocatedCache = { sig: allocationSignature(), source: 'test', perRoute: { 'Op||R': od }, summary: {} };
     const timeline = loadTimelineFor('Op', 'R');
     assert(timeline.available, `the timeline must be available: ${timeline.reason || ''}`);
     const markerBus = { departureMinute: timed.minute, minute: timedFirst.minute, km: 0 };
@@ -1135,6 +1220,19 @@ check('capacity', 'the panel report takes capacity from the vehicle and the flee
     const early = timeline.at({ ...markerBus, minute: timedFirst.minute - 1 });
     assert(early.known === false && early.level === null, 'an unsolved minute must not be given a level');
     assert(/load not known/.test(busTooltip(markerBus, early)), busTooltip(markerBus, early));
+
+    // The reassignment solver builds the same route once per round: route-static pieces must be
+    // reused inside one solve, while loads still follow the changed cells.
+    const solveCache = new Map();
+    const odChanged = { ...od, stopBoardings: { 0: { s1: 120, s2: 60 } } };
+    const once = buildRouteCapacity('Op', 'R', od, { loadsOnly: true, staticCache: solveCache });
+    const twice = buildRouteCapacity('Op', 'R', odChanged, { loadsOnly: true, staticCache: solveCache });
+    assert(once.expanded === twice.expanded && once.path === twice.path && once.clockTrack === twice.clockTrack && once.profile === twice.profile,
+        'route-static pieces must be reused inside one solve');
+    assert(close(twice.loads.totals.boardings, 180, 1e-9), `changed cells must rebuild loads: ${twice.loads.totals.boardings}`);
+    assert(once.expanded.starts === twice.expanded.starts, 'the expanded departure spans must be the cached objects');
+    const freshBuild = buildRouteCapacity('Op', 'R', od, { loadsOnly: true, staticCache: new Map() });
+    assert(freshBuild.expanded !== once.expanded, 'a new solve must build its own static pieces');
 
     // No vehicle: capacity is UNKNOWN, and the report says so rather than reporting zero passengers.
     state.vehicleLibrary = [];
@@ -4573,9 +4671,9 @@ async function tabShellSuites() {
     // The six tabs, in the order the owner ruled. ARIA is part of the contract, not decoration: a
     // button without aria-controls pointing at its own panel is not a tab for a screen reader, and
     // the harness counts .tab-panel so a seventh (or a missing) panel fails here, at the page.
-    check('tab shell', 'eleven tabs, in order, each wired to one panel', () => {
-        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'roles', 'history'];
-        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Schemes', 'Stats', 'Calibration', 'Demand distribution', 'Roles & Users', 'History'];
+    check('tab shell', 'twelve tabs, in order, each wired to one panel', () => {
+        const expected = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
+        const names = ['Map', 'Routes', 'Stops', 'Vehicles', 'Places', 'Schemes', 'Stats', 'Calibration', 'Demand distribution', 'Dictionary', 'Roles & Users', 'History'];
         assert(TABS.join(',') === expected.join(','), `TABS is ${TABS.join(',')}`);
         const buttons = [...stage.querySelectorAll('#tabBar .tab-btn')];
         const ids = buttons.map((b) => b.dataset.tab);
@@ -4584,7 +4682,7 @@ async function tabShellSuites() {
         names.forEach((name, i) => assert(buttons[i].textContent.includes(name), `tab ${i} does not read ${name}: ${buttons[i].textContent.trim()}`));
         assert(productDoc.querySelectorAll('#stage').length === 1, `document has ${productDoc.querySelectorAll('#stage').length} stages`);
         assert(productDoc.querySelectorAll('#tabPanels').length === 1, 'there is not exactly one tab panel host');
-        assert(stage.querySelectorAll('.tab-panel').length === 11, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
+        assert(stage.querySelectorAll('.tab-panel').length === 12, `found ${stage.querySelectorAll('.tab-panel').length} panels`);
         assert(stage.querySelector('#tabPanel-schemes #schemeControls'), 'the Schemes panel has no controls host');
         assert(stage.querySelector('#tabPanel-schemes #schemePreview'), 'the Schemes panel has no preview host');
         assert(stage.querySelector('#tabPanel-vehicles #vehicleModelsHost'), 'the Vehicles panel has no model host');
@@ -5899,6 +5997,153 @@ async function wireSuites() {
     restore();
 }
 
+// ── Road path geometry, fallback cache, stale answers and retry backoff ──
+async function roadPathSuites() {
+    const savedStops = state.stopDatabase;
+    const savedCache = state.segmentCache;
+    const savedFallback = state.segmentFallbackCache;
+    const savedOverrides = state.segmentOverrides;
+    const savedFetch = window.fetch;
+    const near = (a, b) => Math.abs(Number(a) - Number(b)) < 1e-9;
+
+    try {
+        await checkAsync('road paths', 'OSRM [lon,lat] becomes stored [lat,lon] and legacy swapped paths are healed', async () => {
+            let requestedUrl = '';
+            state.stopDatabase = {
+                ca: { id: 'ca', lat: 54.700, lon: 55.900 },
+                cb: { id: 'cb', lat: 54.710, lon: 55.910 }
+            };
+            state.segmentOverrides = {};
+            state.segmentFallbackCache = {};
+            state.segmentCache = {};
+            window.fetch = async url => {
+                requestedUrl = String(url);
+                return new Response(JSON.stringify({
+                    routes: [{ geometry: { coordinates: [[55.900, 54.700], [55.905, 54.705], [55.910, 54.710]] } }]
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+            };
+            const path = await fetchRoadPath({ lat: 54.700, lon: 55.900 }, { lat: 54.710, lon: 55.910 });
+            assert(requestedUrl.includes('/55.9,54.7;55.91,54.71?'), `request URL must use OSRM lon,lat: ${requestedUrl}`);
+            assert(Array.isArray(path) && path.length === 3, 'OSRM path must keep all three points');
+            assert(near(path[0][0], 54.700) && near(path[0][1], 55.900), `first point is not [lat,lon]: ${path[0]}`);
+            assert(near(path[2][0], 54.710) && near(path[2][1], 55.910), `last point is not [lat,lon]: ${path[2]}`);
+
+            // A path saved by the old build in GeoJSON order is repaired on read.
+            state.segmentCache = { 'ca||cb': [[55.900, 54.700], [55.905, 54.705], [55.910, 54.710]] };
+            const healed = getSegmentGeometry('ca', 'cb');
+            assert(near(healed[0][0], 54.700) && near(healed[0][1], 55.900), 'legacy cache path was not healed to [lat,lon]');
+            assert(near(healed[2][0], 54.710) && near(healed[2][1], 55.910), 'legacy cache endpoint was not healed');
+            return 'OSRM lon,lat -> [lat,lon], legacy cache repaired';
+        });
+
+        await checkAsync('road paths', 'pinned fallback is used for display, stays out of the payload, and normal cache wins', async () => {
+            state.stopDatabase = {
+                fa: { id: 'fa', lat: 54.700, lon: 55.900 },
+                fb: { id: 'fb', lat: 54.720, lon: 55.920 }
+            };
+            state.segmentOverrides = {};
+            state.segmentCache = {};
+            const pinned = pinRoadPathEndpoints(
+                [[54.700, 55.900], [54.7777, 55.8888], [54.710, 55.910]],
+                { from: { lat: 54.700, lon: 55.900 }, to: { lat: 54.720, lon: 55.920 } }
+            );
+            assert(Array.isArray(pinned) && pinned.length === 3, 'pinning must keep the old interior path');
+            assert(near(pinned[1][0], 54.7777) && near(pinned[1][1], 55.8888), 'pinning must keep the interior point');
+            assert(near(pinned[0][0], 54.700) && near(pinned[0][1], 55.900), 'pinning must keep the start endpoint');
+            assert(near(pinned[2][0], 54.720) && near(pinned[2][1], 55.920), 'pinning must move the end endpoint to the stop');
+            state.segmentFallbackCache = { 'fa||fb': pinned };
+            const fallback = getSegmentGeometry('fa', 'fb');
+            assert(fallback && near(fallback[2][0], 54.720) && near(fallback[2][1], 55.920), 'fallback must be used when normal cache is empty');
+            const payload = buildWorkspacePayload();
+            assert(!Object.prototype.hasOwnProperty.call(payload, 'segmentFallbackCache'), 'fallback cache must not be a saved payload field');
+            assert(!Object.prototype.hasOwnProperty.call(payload.segmentCache || {}, 'fa||fb'), 'fallback path must not be saved in segmentCache');
+            assert(!JSON.stringify(payload).includes('54.7777'), 'fallback interior point leaked into the saved payload');
+            const normal = [[54.700, 55.900], [54.720, 55.920]];
+            state.segmentCache = { 'fa||fb': normal };
+            assert(getSegmentGeometry('fa', 'fb') === normal, 'normal cache must win over fallback');
+            state.segmentCache = {};
+            state.segmentFallbackCache = { 'fa||fb': [[55.900, 54.700], [55.905, 54.705], [55.920, 54.720]] };
+            const healedFallback = getSegmentGeometry('fa', 'fb');
+            assert(near(healedFallback[0][0], 54.700) && near(healedFallback[0][1], 55.900), 'fallback path must be healed to [lat,lon]');
+            return 'pinned fallback displayed, excluded from payload, normal cache wins';
+        });
+
+        await checkAsync('road paths', 'a stale road answer cannot overwrite a newer stop position', async () => {
+            let endpoints = { from: { lat: 54.700, lon: 55.900 }, to: { lat: 54.710, lon: 55.910 } };
+            let resolveFirst = null;
+            const calls = [];
+            const stored = [];
+            const service = createRoadPathService({
+                getEndpoints: () => endpoints,
+                fetchPath: (from, to) => {
+                    calls.push({ from: { ...from }, to: { ...to } });
+                    if (calls.length === 1) return new Promise(resolve => { resolveFirst = resolve; });
+                    return Promise.resolve([[from.lat, from.lon], [to.lat, to.lon]]);
+                },
+                storePath: (key, path) => stored.push({ key, path })
+            }, { spacingMs: 0, retryDelaysMs: [1], laterRetryDelaysMs: [1000] });
+            const first = service.request('sa||sb', { force: true });
+            assert(calls.length === 1, 'first fetch must start');
+            endpoints = { from: { lat: 54.700, lon: 55.900 }, to: { lat: 54.720, lon: 55.920 } };
+            const second = service.request('sa||sb', { force: true, resetBackoff: true });
+            assert(typeof resolveFirst === 'function', 'first fetch must still be pending');
+            resolveFirst([[54.700, 55.900], [54.705, 55.905], [54.710, 55.910]]);
+            const results = await Promise.all([first, second]);
+            assert(results[0] === false, 'superseded request must settle false');
+            assert(results[1] === true, 'newer request must settle true');
+            assert(calls.length === 2, `expected two fetches, got ${calls.length}`);
+            assert(stored.length === 1, `only the newer answer may be stored, got ${stored.length}`);
+            const saved = stored[0].path;
+            assert(near(saved[saved.length - 1][0], 54.720) && near(saved[saved.length - 1][1], 55.920),
+                `stored path used the stale endpoint: ${saved[saved.length - 1]}`);
+            return 'older answer discarded; newer endpoint kept';
+        });
+
+        await checkAsync('road paths', 'delayed retry count survives the timer and the backoff grows', async () => {
+            let stayFailed = true;
+            let fetchCount = 0;
+            const stored = [];
+            const scheduled = [];
+            let resolveSuccess;
+            const success = new Promise(resolve => { resolveSuccess = resolve; });
+            const service = createRoadPathService({
+                getEndpoints: () => ({ from: { lat: 54.700, lon: 55.900 }, to: { lat: 54.710, lon: 55.910 } }),
+                fetchPath: async (from, to) => {
+                    fetchCount++;
+                    return stayFailed ? null : [[from.lat, from.lon], [to.lat, to.lon]];
+                },
+                storePath: (key, path) => { stored.push({ key, path }); resolveSuccess?.(); },
+                onRetryScheduled: (key, delay, tries) => {
+                    scheduled.push({ key, delay, tries });
+                    if (scheduled.length === 3) stayFailed = false;
+                }
+            }, { spacingMs: 1, retryDelaysMs: [1, 2], laterRetryDelaysMs: [20, 60, 180] });
+            const initial = await service.request('ra||rb', { force: true });
+            assert(initial === false, 'initial immediate retries must fail before later retries');
+            let timeoutId = null;
+            const recovered = await Promise.race([
+                success.then(() => true),
+                new Promise(resolve => { timeoutId = setTimeout(() => resolve(false), 3000); })
+            ]);
+            clearTimeout(timeoutId);
+            assert(recovered, 'the later retry did not recover');
+            assert(JSON.stringify(scheduled.map(s => s.delay)) === JSON.stringify([20, 60, 180]),
+                `later retry delays did not grow: ${scheduled.map(s => s.delay).join(', ')}`);
+            assert(JSON.stringify(scheduled.map(s => s.tries)) === JSON.stringify([1, 2, 3]),
+                `later retry attempt numbers restarted: ${scheduled.map(s => s.tries).join(', ')}`);
+            assert(stored.length === 1, `only the successful retry may store a path, got ${stored.length}`);
+            assert(fetchCount === 10, `expected 10 fetches (3 + 3 + 3 + 1), got ${fetchCount}`);
+            return 'delayed delays 20 -> 60 -> 180 ms; attempts 1 -> 2 -> 3; one stored success';
+        });
+    } finally {
+        window.fetch = savedFetch;
+        state.stopDatabase = savedStops;
+        state.segmentCache = savedCache;
+        state.segmentFallbackCache = savedFallback;
+        state.segmentOverrides = savedOverrides;
+    }
+}
+
 // ── Suites that need the real data ───────────────────────────────
 let gridOk = false;
 
@@ -6082,6 +6327,7 @@ async function accessorSuites() {
     await tabShellSuites();
     await v18Suites();
     await wireSuites();
+    await roadPathSuites();
 
     window.__RESULT = { mode: 'compare', pass, fail, failures };
     finish(`${pass} passed, ${fail} failed${fail ? ' — see failures above' : ''}.`);
@@ -8120,6 +8366,297 @@ check('tab shell', 'the segment load view repaints through the ONE renderer that
     }
 });
 
+
+await checkAsync('manual recalculation', 'the manual trigger clears a fresh-looking cache and recomputes from current inputs', async () => {
+    const saved = {
+        stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes, segmentOverrides: state.segmentOverrides,
+        operators: state.operators, vehicleLibrary: state.vehicleLibrary, period: state.period,
+        activeDayTypeId: state.activeDayTypeId, patterns: state.patterns, defaultPatternId: state.defaultPatternId,
+        dayTypes: state.dayTypes, modelConstants: state.modelConstants, sliders: state.sliders,
+        tripPenalty: state.tripPenalty, weights: state.weights, demandRate: state.demandRate,
+        ghostPopScale: state.ghostPopScale, placeCache: state.placeCache, rawODCache: state.rawODCache,
+        allocatedCache: state.allocatedCache, modelVersion: state.modelVersion,
+        segmentCacheVersion: state.segmentCacheVersion, activeOperatorName: state.activeOperatorName,
+        activeRouteName: state.activeRouteName, dutyRules: state.dutyRules, dutyRulesByMode: state.dutyRulesByMode,
+        trackLines: state.trackLines, curveRules: state.curveRules
+    };
+    const savedWindow = {
+        markLoadViewsPending: window.markLoadViewsPending, refreshPeriodNote: window.refreshPeriodNote,
+        drawAllRoutes: window.drawAllRoutes, refreshTabViews: window.refreshTabViews,
+        setDemandModelEnabled: window.setDemandModelEnabled, isDemandModelEnabled: window.isDemandModelEnabled
+    };
+    const host = document.createElement('div');
+    host.id = '__manualRecalcFixture';
+    host.innerHTML = `<div id="manageStopsContainer"><div id="manageStopsList"></div></div>
+        <table id="segmentsTable"><tbody></tbody></table><table id="segmentsEditTable"><tbody></tbody></table>
+        <div id="routeCapacity"></div><span id="totalRidership"></span><span id="totalRidershipLabel"></span>
+        <span id="totalDistance"></span><div id="boardingsSplit"></div><div id="segmentsLegToggle"></div>`;
+    document.body.appendChild(host);
+    let pendingPaints = 0, mapPaints = 0, tabRefreshes = 0;
+    try {
+        const demandWas = typeof window.isDemandModelEnabled === 'function' ? window.isDemandModelEnabled() : false;
+        if (typeof window.setDemandModelEnabled === 'function') window.setDemandModelEnabled(false);
+        window.markLoadViewsPending = () => { pendingPaints += 1; };
+        window.refreshPeriodNote = () => {};
+        window.drawAllRoutes = () => { mapPaints += 1; };
+        window.refreshTabViews = () => { tabRefreshes += 1; };
+        const stop = (id, lat, lon, population, attraction) => ({
+            id, lat, lon, name: id, population, exclusivePopulation: population,
+            pois_attraction_office: attraction, dataVersion: 0
+        });
+        state.stopDatabase = {
+            a: stop('a', 54.70, 55.95, 1000, 0),
+            b: stop('b', 54.71, 55.96, 0, 100)
+        };
+        state.segmentTimes = {};
+        state.segmentOverrides = {};
+        state.period = 'daily';
+        state.activeDayTypeId = 'default';
+        state.patterns = [];
+        state.defaultPatternId = 'flat';
+        state.dayTypes = [];
+        state.modelConstants = { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+        state.sliders = { b0: 1.5, b1: 1.0, b2: 1.3 };
+        state.tripPenalty = { minKm: 0.4, fullKm: 1.0 };
+        state.weights = { office: 1, retail: 1, factory: 1, health: 1, edu: 1, park: 1, culture: 1, transport: 1 };
+        state.vehicleLibrary = [{ id: 'bus', name: 'Bus', mode: 'bus', seated: 1000, capacity: 1000 }];
+        state.operators = { Op: { routes: { A: {
+            number: 'A', name: 'A', mode: 'bus', category: 'current', color: '0d6efd',
+            stopRefs: [{ id: 'a', isEndStop: false }, { id: 'b', isEndStop: true }],
+            startBoundaries: ['a'], endBoundaries: ['b'],
+            service: { base: { mode: 'headway', headwayMin: 60, span: [0, 1440], vehicleId: 'bus' }, byDayType: {} }
+        } } } };
+        state.activeOperatorName = 'Op';
+        state.activeRouteName = 'A';
+        state.dutyRules = null;
+        state.dutyRulesByMode = null;
+        state.trackLines = [];
+        state.curveRules = null;
+        state.placeCache = null; state.rawODCache = null; state.allocatedCache = null;
+        state.modelVersion = 1; state.segmentCacheVersion = 0;
+
+        await forceRecalculation();
+        const realBoardings = computeRouteOD('Op', 'A').totalBoardings;
+        assert(realBoardings > 0, `the fixture must solve to real boardings, got ${realBoardings}`);
+        assert(allocationIsFresh(), 'a forced solve must leave a fresh allocation cache');
+        // Plant a cache that claims to be current by signature but holds no route results, as a
+        // silently stale cache would. The signature check alone calls it fresh; only a trigger that
+        // ignores the signature and clears every layer can recover the real numbers.
+        state.allocatedCache = { sig: allocationSignature(), source: 'poison', perRoute: {}, summary: {} };
+        assert(allocationIsFresh(), 'the poisoned fixture must look fresh to allocationIsFresh');
+        assert(computeRouteOD('Op', 'A').totalBoardings === 0, 'the poisoned cache must read as zero before the trigger');
+        pendingPaints = 0; mapPaints = 0; tabRefreshes = 0;
+        await forceRecalculation();
+        assert(state.allocatedCache && state.allocatedCache.source !== 'poison', 'the trigger must replace the poisoned cache');
+        assert(allocationIsFresh(), 'the trigger must finish with a fresh allocation cache');
+        const recovered = computeRouteOD('Op', 'A').totalBoardings;
+        assert(recovered === realBoardings, `the trigger must recover ${realBoardings} boardings, got ${recovered}`);
+        assert(pendingPaints >= 1, 'the trigger must mark open load views pending while it solves');
+        assert(mapPaints >= 2, `the trigger must paint the map pending and then fresh, got ${mapPaints}`);
+        assert(tabRefreshes >= 1, 'the trigger must refresh the active tab after the solve');
+        if (typeof window.setDemandModelEnabled === 'function') window.setDemandModelEnabled(demandWas);
+        return `poisoned cache (fresh by signature, 0 boardings) -> forced solve restores ${recovered}; pending/map/tab hooks called`;
+    } finally {
+        if (typeof window.setDemandModelEnabled === 'function' && typeof window.isDemandModelEnabled === 'function') {
+            const was = savedWindow.isDemandModelEnabled ? savedWindow.isDemandModelEnabled() : false;
+            window.setDemandModelEnabled(was);
+        }
+        Object.assign(state, saved);
+        for (const key of Object.keys(savedWindow)) {
+            if (savedWindow[key] === undefined) delete window[key];
+            else window[key] = savedWindow[key];
+        }
+        host.remove();
+    }
+});
+
+await checkAsync('pending loads', 'the map and sidebar stay in step while loads are pending, and Voronoi joins one solve', async () => {
+    // Two promises: a repaint never solves and keeps the sidebar link editor editable; a stale
+    // load view waits for Voronoi idle and shares ONE solve between concurrent requests.
+    const saved = {
+        stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+        operators: state.operators, vehicleLibrary: state.vehicleLibrary,
+        period: state.period, activeDayTypeId: state.activeDayTypeId,
+        placeCache: state.placeCache, rawODCache: state.rawODCache,
+        allocatedCache: state.allocatedCache, modelVersion: state.modelVersion,
+        segmentCacheVersion: state.segmentCacheVersion,
+        activeOperatorName: state.activeOperatorName, activeRouteName: state.activeRouteName,
+        segmentOverrides: state.segmentOverrides, _expandedSegments: state._expandedSegments,
+        _manageStopsSig: state._manageStopsSig, _legToggleSig: state._legToggleSig,
+        _legFilterRouteKey: state._legFilterRouteKey, segmentsLegFilter: state.segmentsLegFilter,
+        matrixLegFilter: state.matrixLegFilter, _insertAfterStopId: state._insertAfterStopId,
+        _insertAfterIndex: state._insertAfterIndex
+    };
+    const savedWindow = {
+        canEditActiveRoute: window.canEditActiveRoute, startSegmentDraw: window.startSegmentDraw,
+        openReviewModal: window.openReviewModal, waitForVoronoiIdle: window.waitForVoronoiIdle,
+        refreshPeriodNote: window.refreshPeriodNote, markLoadViewsPending: window.markLoadViewsPending,
+        refreshTabViews: window.refreshTabViews, ensureAllocationFresh: window.ensureAllocationFresh,
+        isLoadViewActive: window.isLoadViewActive, drawAllRoutes: window.drawAllRoutes,
+        saveState: window.saveState
+    };
+    const host = document.createElement('div');
+    host.id = '__pendingLoadsFixture';
+    host.innerHTML = `
+        <div id="manageStopsContainer"><div id="manageStopsList"></div></div>
+        <div id="insertAfterNote"></div>
+        <table id="segmentsTable"><tbody></tbody></table>
+        <table id="segmentsEditTable"><tbody></tbody></table>
+        <div id="routeCapacity"></div>
+        <span id="totalRidership"></span><span id="totalRidershipLabel"></span>
+        <span id="totalDistance"></span><div id="boardingsSplit"></div><div id="segmentsLegToggle"></div>`;
+    document.body.appendChild(host);
+    let cacheWrites = 0;
+    try {
+        const stop = (id, lat, lon) => ({ id, lat, lon, name: id, pois: 0, population: 0, exclusivePopulation: 0 });
+        state.stopDatabase = { a1: stop('a1', 54.70, 55.95), a2: stop('a2', 54.71, 55.95), a3: stop('a3', 54.72, 55.95) };
+        state.segmentTimes = {};
+        state.segmentOverrides = {};
+        state.period = 'daily';
+        state.activeDayTypeId = 'default';
+        state.vehicleLibrary = [{ id: 'bus', name: 'Bus', seated: 40, capacity: 40 }];
+        state.operators = { Op: { visible: true, routes: { A: {
+            category: 'current',
+            stopRefs: [{ id: 'a1', isEndStop: true }, { id: 'a2' }, { id: 'a3', isEndStop: true }],
+            service: { base: { mode: 'headway', headwayMin: 60, span: [0, 600], vehicleId: 'bus' } }
+        } } } };
+        state.activeOperatorName = 'Op';
+        state.activeRouteName = 'A';
+        state.placeCache = null; state.rawODCache = null;
+        state.modelVersion = 1; state.segmentCacheVersion = 0;
+        state._expandedSegments = new Set([0]);
+        state._legFilterRouteKey = 'Op||A';
+        state.segmentsLegFilter = 'all'; state.matrixLegFilter = 0;
+        state._manageStopsSig = null; state._legToggleSig = null;
+        state._insertAfterStopId = null; state._insertAfterIndex = -1;
+        window.canEditActiveRoute = () => true;
+        let editorOpened = 0;
+        window.startSegmentDraw = () => { editorOpened += 1; };
+        window.openReviewModal = () => {};
+        window.refreshPeriodNote = () => {};
+        window.markLoadViewsPending = () => {};
+        window.refreshTabViews = () => {};
+        let cacheValue = { sig: 'stale-before-edit', source: 'coverage', perRoute: {}, summary: {} };
+        Object.defineProperty(state, 'allocatedCache', {
+            configurable: true,
+            get: () => cacheValue,
+            set: (value) => { cacheWrites += 1; cacheValue = value; }
+        });
+
+        // 1. A repaint leaves load panels pending and solves nothing; the sidebar editor still
+        // draws the active route's links and its pencil opens the segment editor.
+        recalculateModel();
+        const tabBody = host.querySelector('#segmentsTable tbody');
+        const editBody = host.querySelector('#segmentsEditTable tbody');
+        assert(/Loads recalculating/.test(tabBody.textContent), `the segment load table must show pending text, got "${tabBody.textContent}"`);
+        assert(/Recalculating capacity/.test(host.querySelector('#routeCapacity').textContent), 'the capacity panel must show pending text');
+        assert(editBody.querySelectorAll('tr').length >= 3, `the sidebar link editor must list the links while pending, got ${editBody.querySelectorAll('tr').length} rows`);
+        assert(editBody.querySelectorAll('.sub-seg-edit-btn').length >= 1, 'the sidebar link editor must keep its edit pencils while pending');
+        assert(/a1/.test(editBody.textContent) && /a3/.test(editBody.textContent), 'the sidebar editor must name the active route links');
+        editBody.querySelector('.sub-seg-edit-btn')?.click();
+        assert(editorOpened === 1, `the link pencil must open the segment editor while pending, opened ${editorOpened} times`);
+        assert(cacheWrites === 0 && state.allocatedCache === cacheValue && state.allocatedCache.sig === 'stale-before-edit',
+            'a repaint on the Map tab must hold the pending state and must not solve');
+
+        // 2. Real Voronoi completion requests ONE solve when a load view is active. This runs the
+        // real runVoronoiRecompute() on the loaded population grid with one stop (the single-stop
+        // fast path), so no stubbed idle wait: the completion path itself decides whether to solve.
+        // The suite loads the grids later for the golden checks; loading now reuses the cached promise.
+        const grid = await loadPopulationGrid();
+        assert(grid && grid.data, 'the pending loads check needs the population grid for the real Voronoi path');
+        let loadViewActive = true;
+        window.isLoadViewActive = () => loadViewActive;
+        window.drawAllRoutes = () => {};
+        window.saveState = () => {};
+        let refreshCalls = 0;
+        window.refreshTabViews = () => { refreshCalls += 1; };
+        let voronoiWaits = 0;
+        window.waitForVoronoiIdle = () => {
+            voronoiWaits += 1;
+            return realWaitForVoronoiIdle();
+        };
+        let solveRequests = 0;
+        const realEnsureOnWindow = window.ensureAllocationFresh || ensureAllocationFresh;
+        window.ensureAllocationFresh = (...args) => {
+            solveRequests += 1;
+            return realEnsureOnWindow(...args);
+        };
+        const waitForWrites = async (target) => {
+            for (let i = 0; i < 200 && cacheWrites < target; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+        };
+        state.stopDatabase = { a1: stop('a1', 54.70, 55.95) };
+        const one = state.stopDatabase.a1;
+
+        // A. No caller is waiting: the real Voronoi completion asks for exactly one solve and
+        // refreshes the load view once that solve lands.
+        one.exclusivePopulation = 0;
+        state.modelVersion = (state.modelVersion || 0) + 1;
+        const jobA = runVoronoiRecompute();
+        assert(voronoiIsPending() === true, 'the real Voronoi job must report pending while it runs');
+        await jobA;
+        const refreshAfterJobA = refreshCalls;
+        await waitForWrites(1);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(one.exclusivePopulation > 0, 'the real Voronoi recompute must write the stop exclusive population');
+        assert(solveRequests === 1, `the real Voronoi completion must request one solve, got ${solveRequests}`);
+        assert(refreshCalls === refreshAfterJobA + 1, `the Voronoi solve must refresh the load view once after the solve, got ${refreshCalls - refreshAfterJobA}`);
+        assert(cacheWrites === 1, `the Voronoi result must land in one solve (cache writes: ${cacheWrites})`);
+        assert(allocationIsFresh() === true, 'the single solve must be fresh for the Voronoi result');
+        assert(allocationSolveInFlight() === false, 'the in-flight flag must clear after the solve');
+        assert(voronoiIsPending() === false, 'the Voronoi job must be idle after completion');
+
+        // B. A load-view request is already in flight during the real Voronoi job: it waits on the
+        // real idle promise and shares the ONE solve; completion adds no second request.
+        one.exclusivePopulation = 0;
+        state.modelVersion = (state.modelVersion || 0) + 1;
+        assert(allocationIsFresh() === false, 'the stop edit after the first Voronoi solve must make the allocation stale');
+        const requestBase = solveRequests;
+        const writeBase = cacheWrites;
+        const refreshBase = refreshCalls;
+        const waitBase = voronoiWaits;
+        // (the Voronoi pending repaint itself refreshes once; no refresh comes from completion)
+        const jobB = runVoronoiRecompute();
+        const pendingSolve = ensureAllocationFresh({ repaint: false });
+        assert(allocationSolveInFlight() === true, 'the pending load request must report the solve in flight');
+        assert(voronoiWaits === waitBase + 1, 'the solve must wait on the real Voronoi idle promise once');
+        await jobB;
+        await pendingSolve;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert(solveRequests === requestBase, `the completion must not request a second solve while one waits (requests: ${solveRequests - requestBase})`);
+        assert(cacheWrites === writeBase + 1, `the shared solve must write the cache once (writes: ${cacheWrites - writeBase})`);
+        assert(refreshCalls === refreshBase + 1, `the completion must add no refresh after the shared solve (refreshes: ${refreshCalls - refreshBase})`);
+        assert(allocationIsFresh() === true, 'the shared solve must be fresh for the Voronoi result');
+        assert(allocationSolveInFlight() === false, 'the in-flight flag must clear after the shared solve');
+
+        // C. No load view is active: the real Voronoi job finishes but asks for no solve and the
+        // pending state stays until a load view asks for numbers.
+        loadViewActive = false;
+        one.exclusivePopulation = 0;
+        state.modelVersion = (state.modelVersion || 0) + 1;
+        assert(allocationIsFresh() === false, 'the stop edit for the map-tab case must make the allocation stale');
+        const requestBaseC = solveRequests;
+        const writeBaseC = cacheWrites;
+        await runVoronoiRecompute();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert(one.exclusivePopulation > 0, 'the map-tab Voronoi job must still write the stop exclusive population');
+        assert(solveRequests === requestBaseC, `with no load view the completion must not solve (requests: ${solveRequests - requestBaseC})`);
+        assert(cacheWrites === writeBaseC && allocationIsFresh() === false, 'the map tab must keep the stale cache pending');
+        loadViewActive = true;
+        await ensureAllocationFresh({ repaint: false });
+        assert(cacheWrites === writeBaseC + 1, `the first load view request must solve once (writes: ${cacheWrites - writeBaseC})`);
+        await ensureAllocationFresh({ repaint: false });
+        assert(cacheWrites === writeBaseC + 1, `a fresh cache must not solve again (writes: ${cacheWrites - writeBaseC})`);
+        return 'map and capacity pending · sidebar links editable · real Voronoi completion requests one solve · waiting load request shares it · no load view stays pending';
+    } finally {
+        Object.defineProperty(state, 'allocatedCache', { configurable: true, writable: true, value: saved.allocatedCache });
+        Object.assign(state, saved);
+        for (const key of Object.keys(savedWindow)) {
+            if (savedWindow[key] === undefined) delete window[key];
+            else window[key] = savedWindow[key];
+        }
+        host.remove();
+    }
+});
 
 check('duties', 'a Basic peak segment is met by re-timing runs through it, never by adding runs', () => {
     const fixture = dutyFixture();
