@@ -243,6 +243,18 @@ async function run() {
         return 'orphan stop stays bus';
     });
 
+    const beforeInventoryWaypointIds = new Set(Object.keys(state.stopDatabase));
+    clickMapAt(54.691, 55.951, true);
+    await wait(20);
+    const inventoryWaypointId = Object.keys(state.stopDatabase).find(id => !beforeInventoryWaypointIds.has(id));
+    const inventoryWaypoint = inventoryWaypointId && state.stopDatabase[inventoryWaypointId];
+    record('a shift-click in inventory mode makes a waypoint without an owned route', () => {
+        assert(inventoryWaypoint, 'expected the inventory waypoint to exist');
+        assert(inventoryWaypoint.isWaypoint === true, 'shift-click in inventory mode must make a waypoint');
+        assert(!route.stopRefs.some(r => r.id === inventoryWaypoint.id), 'orphan waypoint must not join the route');
+        return 'inventory shift-click makes an orphan waypoint';
+    });
+
     // The open geometry editor has a four-position tool toggle: Add a point, Add a stop,
     // Move a stop and Connectors. Add a point is the default, Add a stop places an orphan stop
     // of the editor's mode above the interaction toggles, Move a stop ignores map clicks but

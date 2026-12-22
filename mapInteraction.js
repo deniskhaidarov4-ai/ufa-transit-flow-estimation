@@ -110,8 +110,8 @@ map.on('click', async (e) => {
         : null;
 
     const lat = e.latlng.lat; const lon = e.latlng.lng;
-    const isShiftClick = e.originalEvent.shiftKey;
-    const makeWaypoint = isShiftClick && hasMyRoute;
+    // Shift-click makes a waypoint even in inventory mode without an owned route.
+    const makeWaypoint = e.originalEvent.shiftKey;
 
     // Railroad, subway and ferry stops belong to their line geometry; the geometry editor creates
     // them. The ordinary Add Stop tool stays for bus and tram stops.
