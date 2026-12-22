@@ -703,40 +703,34 @@
                                 <div id="schemeEditorEditGroupRow" class="scheme-field" style="display:none;">
                                     <button type="button" class="scenario-btn" id="schemeEditorEditGroupsBtn">Edit groups</button>
                                 </div>
-                                <div id="schemeEditorWaypointRow" class="scheme-field" style="display:none;">
-                                    <span class="scheme-field-label">Editing modes</span>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeWaypointAddMode"> Waypoint addition mode
-                                    </label>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeSegmentMoveMode"> Move segment mode
-                                    </label>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeReorderMode"> Reorder route markers mode
-                                    </label>
-                                    <div class="scheme-note">Add: click a segment to add one shared waypoint. Move segment: drag a line to move all its waypoints together (a straight line gets a new bend). Reorder markers: drag one route marker between slots in a stop group.</div>
+                                <div id="schemeEditorToolRow" class="scheme-field">
+                                    <span class="scheme-field-label">Editing tool</span>
+                                    <div id="schemeToolPicker" class="scheme-tool-picker" role="group" aria-label="Editing tool">
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="select" aria-pressed="true">Select / move</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="waypoint" aria-pressed="false">Add waypoint</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="segment" aria-pressed="false">Move segment</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="reorder" aria-pressed="false">Reorder markers</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="transfer" aria-pressed="false">Transfer link</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="arrows" aria-pressed="false">Direction arrows</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="angle" aria-pressed="false">Angle alignment</button>
+                                    </div>
+                                    <div id="schemeEditorToolHint" class="scheme-note">Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.</div>
                                 </div>
-                                <div id="schemeTransferRow" class="scheme-field">
-                                    <span class="scheme-field-label">Transfer links</span>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeTransferMode"> Add transfer link mode
-                                    </label>
+                                <div id="schemeTransferRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label">Transfer link style</span>
                                     <select id="schemeTransferStyle" aria-label="Transfer link style">
                                         <option value="connector">Capsule connector (black outline, white inside)</option>
                                         <option value="dotted">Dotted walking link (black dots)</option>
                                     </select>
-                                    <div id="schemeTransferNote" class="scheme-note">Turn on the mode, pick a link style, then click two stop groups. Click a link to select it, then press Delete or click it again to remove it. Revert in Changes also removes one.</div>
+                                    <div id="schemeTransferNote" class="scheme-note">Pick a link style, then click two stop groups. Click a link to select it, then press Delete or click it again to remove it. Revert in Changes also removes one.</div>
                                 </div>
-                                <div id="schemeDirectionArrowRow" class="scheme-field">
-                                    <span class="scheme-field-label">Direction arrows</span>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeDirectionArrowMode"> Add direction arrows mode
-                                    </label>
+                                <div id="schemeDirectionArrowRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label">Arrow direction</span>
                                     <select id="schemeDirectionArrowDir" aria-label="Direction arrow direction">
                                         <option value="forward">Forward (line start → end)</option>
                                         <option value="reverse">Reverse (line end → start)</option>
                                     </select>
-                                    <div id="schemeDirectionArrowNote" class="scheme-note">Turn on the mode, pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.</div>
+                                    <div id="schemeDirectionArrowNote" class="scheme-note">Pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.</div>
                                 </div>
                                 <div id="schemeOctilinearRow" class="scheme-field">
                                     <span class="scheme-field-label">Octilinear lines</span>
@@ -749,12 +743,9 @@
                                     <div class="scheme-note">Rebuild moves stops and waypoints so every line is horizontal, vertical, or 45° diagonal. Set an anchor stop to choose the fixed point.</div>
                                 </div>
                                 <div id="schemeAnchorStatus" class="scheme-note">No anchor. Ctrl+click a stop to fix it.</div>
-                                <div id="schemeAngleAlignRow" class="scheme-field">
+                                <div id="schemeAngleAlignRow" class="scheme-field" style="display:none;">
                                     <span class="scheme-field-label">Angle alignment</span>
-                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                        <input type="checkbox" id="schemeAngleAlignMode"> Align a dragged line at 45° steps to an example line
-                                    </label>
-                                    <div id="schemeAngleAlignNote" class="scheme-note">Turn on the mode, click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.</div>
+                                    <div id="schemeAngleAlignNote" class="scheme-note">Click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.</div>
                                 </div>
                                 <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;">
                                     <input type="checkbox" id="schemeShowGuides" checked> Show guidelines of previous segments while moving a stop

@@ -32,21 +32,11 @@ visibility, working controls inside collapsed sections, and that opening/closing
 <div id="summary" class="summary wait">Running…</div>
 <table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
 
-<section id="tabPanel-schemes" class="tab-panel is-active" data-tab="schemes" role="tabpanel" aria-hidden="false">
-  <div class="subview-panel is-active" data-subview="build" role="tabpanel">
-    <div class="schemes-layout">
-      <div id="schemeControls" class="schemes-controls"></div>
-      <div class="schemes-main">
-        <div id="schemePreview" class="scheme-preview"></div>
-        <div id="schemeStopList" class="scheme-stop-list"></div>
-      </div>
-    </div>
-  </div>
-</section>
+<div id="schemeHost"></div>
 
 <script type="module">
 import { state } from '../state.js';
-import { mountSchemesTab } from '../schemesTab.js';
+import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 
 const rows = document.getElementById('rows');
 const summary = document.getElementById('summary');
@@ -92,6 +82,12 @@ const sectionIds = [
 ];
 
 async function run() {
+    const resp = await fetch('index.html', { cache: 'no-store' });
+    if (!resp.ok) throw new Error(`index.html returned HTTP ${resp.status}`);
+    const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
+    const panel = doc.getElementById('tabPanel-schemes');
+    if (!panel) throw new Error('index.html has no Schemes tab panel');
+    document.getElementById('schemeHost').appendChild(document.importNode(panel, true));
     mountSchemesTab();
     await wait(60);
 
@@ -221,6 +217,92 @@ async function run() {
             assert(matches.length === 1, `${id} found ${matches.length} times`);
         }
         return `${ids.length} control ids preserved`;
+    });
+
+    record('Editor replaces mode checkboxes with one tool picker', () => {
+        const oldIds = [
+            'schemeWaypointAddMode', 'schemeSegmentMoveMode', 'schemeReorderMode',
+            'schemeTransferMode', 'schemeDirectionArrowMode', 'schemeAngleAlignMode',
+        ];
+        for (const id of oldIds) assert(!document.getElementById(id), `${id} checkbox must be gone`);
+        const picker = document.getElementById('schemeToolPicker');
+        assert(picker, 'missing #schemeToolPicker');
+        const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
+        assert(buttons.length === 7, `expected 7 tool buttons, got ${buttons.length}`);
+        const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
+        assert(labels.join(',') === 'select,waypoint,segment,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
+        assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
+        assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
+        for (const btn of buttons.slice(1)) {
+            assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
+        }
+        return '6 checkboxes removed, 7 tool buttons present';
+    });
+
+    record('one tool is active at a time and only its options show', () => {
+        const build = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+        const editor = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        build.classList.remove('is-active');
+        editor.classList.add('is-active');
+        setSchemesSubview('editor');
+        const S = window.__schemesDebug.state;
+        const buttons = [...document.querySelectorAll('#schemeToolPicker [data-scheme-tool]')];
+        const press = (tool) => document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).click();
+        const active = () => buttons.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.schemeTool);
+        const flags = () => ({
+            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, reorder: !!S.reorderMarkersMode,
+            transfer: !!S.transferMode, arrows: !!S.directionArrowMode, angle: !!S.angleAlignMode,
+        });
+        const one = (name) => {
+            const f = flags();
+            assert(f[name] === true, `${name} flag must be on`);
+            for (const [k, v] of Object.entries(f)) if (k !== name) assert(v === false, `${k} flag must be off when ${name} is active`);
+        };
+        const visible = (id) => {
+            const el = document.getElementById(id);
+            return !!el && getComputedStyle(el).display !== 'none';
+        };
+
+        assert(active().join(',') === 'select', `initial tool is ${active().join(',')}`);
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'tool options must start hidden');
+        press('transfer');
+        one('transfer');
+        assert(active().join(',') === 'transfer', 'transfer button must be active');
+        assert(visible('schemeTransferRow'), 'transfer options must show');
+        assert(!visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'other tool options must stay hidden');
+        press('select');
+        assert(active().join(',') === 'select', 'Select / move must return');
+        assert(!flags().transfer && !flags().waypoint, 'Select / move must clear all tool flags');
+        assert(!visible('schemeTransferRow'), 'transfer options must hide');
+
+        // Metro-only tools: enable by using the metro mode state, then check the exclusive picker.
+        S.mode = 'metro';
+        const octi = document.getElementById('schemeOctilinearMode');
+        octi.dispatchEvent(new Event('change', { bubbles: true }));
+        for (const tool of ['waypoint', 'segment', 'reorder', 'arrows', 'angle']) {
+            assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
+        }
+        press('waypoint');
+        one('waypoint');
+        assert(visible('schemeEditorToolHint'), 'waypoint hint must show');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'waypoint shows no option rows');
+        press('segment');
+        one('segment');
+        assert(visible('schemeEditorToolHint'), 'segment hint must show');
+        press('reorder');
+        one('reorder');
+        assert(visible('schemeEditorToolHint'), 'reorder hint must show');
+        press('arrows');
+        one('arrows');
+        assert(visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'arrows show only their option row');
+        press('angle');
+        one('angle');
+        assert(visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'angle shows only its hint row');
+        press('select');
+        assert(active().join(',') === 'select', 'Select / move must return after metro tools');
+        assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
+        assert(visible('schemeEditorToolHint'), 'select hint must show');
+        return '7 exclusive tools; only active tool options show';
     });
 
     result.mode = result.fail ? 'failed' : 'done';

@@ -1365,12 +1365,6 @@ function syncVisibility() {
 
     show('schemeEditorEditGroupRow', mode === 'metro', false);
 
-    show('schemeEditorWaypointRow', mode === 'metro', false);
-
-    show('schemeDirectionArrowRow', mode === 'metro', false);
-
-    show('schemeAngleAlignRow', mode === 'metro', false);
-
     if (mode !== 'metro') {
         S.waypointAddMode = false;
         S.segmentMoveMode = false;
@@ -1379,13 +1373,6 @@ function syncVisibility() {
         S.angleRef = null;
         S.directionArrowMode = false;
     }
-
-    const wpModeEl = document.getElementById('schemeWaypointAddMode');
-    if (wpModeEl) wpModeEl.checked = !!S.waypointAddMode;
-    const segModeEl = document.getElementById('schemeSegmentMoveMode');
-    if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
-    const reorderModeEl = document.getElementById('schemeReorderMode');
-    if (reorderModeEl) reorderModeEl.checked = !!S.reorderMarkersMode;
 
     show('schemeSectionLineStyles', mode === 'geographic' || mode === 'metro', false);
 
@@ -1985,6 +1972,11 @@ function wireEvents() {
             revertEditorChange(revertBtn.getAttribute('data-revert-kind'), revertBtn.getAttribute('data-revert-key'));
             return;
         }
+        const toolBtn = t.closest?.('#schemeToolPicker [data-scheme-tool]');
+        if (toolBtn) {
+            if (!toolBtn.disabled) selectEditorTool(toolBtn.getAttribute('data-scheme-tool'));
+            return;
+        }
 
         if (t.id === 'schemeUndoBtn') { undoEdit(); }
 
@@ -2078,81 +2070,6 @@ function wireEvents() {
             }
         }
 
-        else if (t.id === 'schemeWaypointAddMode') {
-            S.waypointAddMode = !!t.checked;
-            if (S.waypointAddMode) { S.segmentMoveMode = false; S.reorderMarkersMode = false; S.transferMode = false; S.transferFrom = null; S.angleAlignMode = false; S.angleRef = null; S.directionArrowMode = false; }
-            syncEditUi();
-            setStatus(S.waypointAddMode ? 'Waypoint addition mode. Click a line segment to add a waypoint.' : '');
-        }
-        else if (t.id === 'schemeSegmentMoveMode') {
-            S.segmentMoveMode = !!t.checked;
-            if (S.segmentMoveMode) { S.waypointAddMode = false; S.reorderMarkersMode = false; S.transferMode = false; S.transferFrom = null; S.angleAlignMode = false; S.angleRef = null; S.directionArrowMode = false; }
-            syncEditUi();
-            setStatus(S.segmentMoveMode ? 'Move segment mode. Drag a line to move all its waypoints together.' : '');
-        }
-        else if (t.id === 'schemeReorderMode') {
-            S.reorderMarkersMode = !!t.checked;
-            if (S.reorderMarkersMode) {
-                S.waypointAddMode = false;
-                S.segmentMoveMode = false;
-                S.transferMode = false;
-                S.transferFrom = null;
-                S.angleAlignMode = false;
-                S.angleRef = null;
-                S.directionArrowMode = false;
-            }
-            syncEditUi();
-            setStatus(S.reorderMarkersMode ? 'Reorder markers mode. Drag one route marker between slots in a stop group.' : '');
-        }
-        else if (t.id === 'schemeTransferMode') {
-            S.transferMode = !!t.checked;
-            S.transferFrom = null;
-            if (S.transferMode) {
-                S.waypointAddMode = false;
-                S.segmentMoveMode = false;
-                S.reorderMarkersMode = false;
-                S.angleAlignMode = false;
-                S.angleRef = null;
-                S.directionArrowMode = false;
-            }
-            syncEditUi();
-            setStatus(S.transferMode ? 'Transfer link mode. Click a first stop group, then a second stop group to link them.' : '');
-        }
-        else if (t.id === 'schemeAngleAlignMode') {
-            S.angleAlignMode = !!t.checked;
-            if (S.angleAlignMode) {
-                S.waypointAddMode = false;
-                S.segmentMoveMode = false;
-                S.reorderMarkersMode = false;
-                S.transferMode = false;
-                S.transferFrom = null;
-                S.directionArrowMode = false;
-            } else {
-                S.angleRef = null;
-                const root = document.querySelector('#schemeEditCanvas svg');
-                if (root) clearAngleAlignGuide(root);
-            }
-            syncEditUi();
-            setStatus(S.angleAlignMode
-                ? (S.angleRef ? 'Angle alignment mode. Drag a stop or waypoint; its line snaps to 45° steps from the example line.' : 'Angle alignment mode. Click an example line first.')
-                : '');
-        }
-        else if (t.id === 'schemeDirectionArrowMode') {
-            S.directionArrowMode = !!t.checked;
-            if (S.directionArrowMode) {
-                S.waypointAddMode = false;
-                S.segmentMoveMode = false;
-                S.reorderMarkersMode = false;
-                S.transferMode = false;
-                S.transferFrom = null;
-                S.angleAlignMode = false;
-                S.angleRef = null;
-                const root = document.querySelector('#schemeEditCanvas svg');
-                if (root) clearAngleAlignGuide(root);
-            }
-            syncEditUi();
-            setStatus(S.directionArrowMode ? 'Direction arrows mode. Pick a direction, then click a line segment.' : '');
-        }
         else if (t.id === 'schemeDirectionArrowDir') {
             S.directionArrowDir = t.value === 'reverse' ? 'reverse' : 'forward';
             syncEditUi();
@@ -4407,6 +4324,46 @@ function renderEditorCanvas() {
     syncEditUi();
 }
 
+const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'reorder', 'transfer', 'arrows', 'angle'];
+const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle']);
+
+function activeEditorTool() {
+    if (S.waypointAddMode) return 'waypoint';
+    if (S.segmentMoveMode) return 'segment';
+    if (S.reorderMarkersMode) return 'reorder';
+    if (S.transferMode) return 'transfer';
+    if (S.directionArrowMode) return 'arrows';
+    if (S.angleAlignMode) return 'angle';
+    return 'select';
+}
+
+function selectEditorTool(tool) {
+    const next = EDITOR_TOOL_IDS.includes(tool) ? tool : 'select';
+    if (METRO_ONLY_EDITOR_TOOLS.has(next) && S.mode !== 'metro') return;
+    S.waypointAddMode = next === 'waypoint';
+    S.segmentMoveMode = next === 'segment';
+    S.reorderMarkersMode = next === 'reorder';
+    S.transferMode = next === 'transfer';
+    S.directionArrowMode = next === 'arrows';
+    S.angleAlignMode = next === 'angle';
+    S.transferFrom = null;
+    if (next !== 'angle') {
+        S.angleRef = null;
+        const root = document.querySelector('#schemeEditCanvas svg');
+        if (root) clearAngleAlignGuide(root);
+    }
+    syncEditUi();
+    if (next === 'waypoint') setStatus('Waypoint addition mode. Click a line segment to add a waypoint.');
+    else if (next === 'segment') setStatus('Move segment mode. Drag a line to move all its waypoints together.');
+    else if (next === 'reorder') setStatus('Reorder markers mode. Drag one route marker between slots in a stop group.');
+    else if (next === 'transfer') setStatus('Transfer link mode. Click a first stop group, then a second stop group to link them.');
+    else if (next === 'arrows') setStatus('Direction arrows mode. Pick a direction, then click a line segment.');
+    else if (next === 'angle') setStatus(S.angleRef
+        ? 'Angle alignment mode. Drag a stop or waypoint; its line snaps to 45° steps from the example line.'
+        : 'Angle alignment mode. Click an example line first.');
+    else setStatus('');
+}
+
 function syncEditUi() {
     const root = document.querySelector('#schemeEditCanvas svg');
     const hist = S.editHistory || { undo: [], redo: [] };
@@ -4435,45 +4392,56 @@ function syncEditUi() {
             ? 'Delete all waypoints on the line between the two selected stop markers'
             : 'Delete selected waypoint(s) and keep the lines on the remaining stops and waypoints';
     }
-    const addModeEl = document.getElementById('schemeWaypointAddMode');
-    if (addModeEl) addModeEl.checked = !!S.waypointAddMode;
-    const segModeEl = document.getElementById('schemeSegmentMoveMode');
-    if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
-    const reorderEl = document.getElementById('schemeReorderMode');
-    if (reorderEl) reorderEl.checked = !!S.reorderMarkersMode;
     const octiModeEl = document.getElementById('schemeOctilinearMode');
     if (octiModeEl) octiModeEl.checked = !!S.octilinearMode;
-    const transferModeEl = document.getElementById('schemeTransferMode');
-    if (transferModeEl) transferModeEl.checked = !!S.transferMode;
+    const editorTool = activeEditorTool();
+    for (const btn of document.querySelectorAll('#schemeToolPicker [data-scheme-tool]')) {
+        const toolId = btn.getAttribute('data-scheme-tool') || 'select';
+        const unavailable = METRO_ONLY_EDITOR_TOOLS.has(toolId) && S.mode !== 'metro';
+        btn.disabled = unavailable;
+        btn.title = unavailable ? 'Available in Metro schemes' : '';
+        const active = toolId === editorTool;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const toolHintEl = document.getElementById('schemeEditorToolHint');
+    if (toolHintEl) {
+        const hints = {
+            select: 'Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.',
+            waypoint: 'Click a line segment to add one shared waypoint for all routes.',
+            segment: 'Drag a line to move all its waypoints together. A straight line gets a new bend.',
+            reorder: 'Drag one route marker between slots in a stop group.',
+        };
+        toolHintEl.textContent = hints[editorTool] || '';
+        toolHintEl.style.display = hints[editorTool] ? '' : 'none';
+    }
+    const transferRowEl = document.getElementById('schemeTransferRow');
+    if (transferRowEl) transferRowEl.style.display = S.transferMode ? 'flex' : 'none';
     const transferStyleEl = document.getElementById('schemeTransferStyle');
     if (transferStyleEl) transferStyleEl.value = S.transferStyle === 'dotted' ? 'dotted' : 'connector';
     const transferNoteEl = document.getElementById('schemeTransferNote');
     if (transferNoteEl) {
-        transferNoteEl.textContent = S.transferMode
-            ? (S.transferFrom ? 'First stop group selected. Click a second stop group to link. Click the same group to clear.' : 'Click a stop group, then a second stop group to link them.')
-            : 'Turn on the mode, pick a link style, then click two stop groups. Links appear in Changes; Revert removes one.';
+        transferNoteEl.textContent = S.transferFrom
+            ? 'First stop group selected. Click a second stop group to link. Click the same group to clear.'
+            : 'Pick a link style, then click two stop groups. Click a link to select it, then press Delete or click it again to remove it. Revert in Changes also removes one.';
     }
-    const directionModeEl = document.getElementById('schemeDirectionArrowMode');
-    if (directionModeEl) directionModeEl.checked = !!S.directionArrowMode;
+    const directionRowEl = document.getElementById('schemeDirectionArrowRow');
+    if (directionRowEl) directionRowEl.style.display = S.directionArrowMode ? 'flex' : 'none';
     const directionDirEl = document.getElementById('schemeDirectionArrowDir');
     if (directionDirEl) directionDirEl.value = S.directionArrowDir === 'reverse' ? 'reverse' : 'forward';
     const directionNoteEl = document.getElementById('schemeDirectionArrowNote');
     if (directionNoteEl) {
-        directionNoteEl.textContent = S.directionArrowMode
-            ? `Click a line segment to ${S.directionArrowDir === 'reverse' ? 'show arrows from line end to start' : 'show arrows from line start to end'}. Click it again to remove the arrows.`
-            : 'Turn on the mode, pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.';
+        directionNoteEl.textContent = `Click a line segment to ${S.directionArrowDir === 'reverse' ? 'show arrows from line end to start' : 'show arrows from line start to end'}. Click it again to remove the arrows.`;
     }
-    const angleModeEl = document.getElementById('schemeAngleAlignMode');
-    if (angleModeEl) angleModeEl.checked = !!S.angleAlignMode;
+    const angleRowEl = document.getElementById('schemeAngleAlignRow');
+    if (angleRowEl) angleRowEl.style.display = S.angleAlignMode ? 'flex' : 'none';
     const angleNoteEl = document.getElementById('schemeAngleAlignNote');
     if (angleNoteEl) {
-        if (!S.angleAlignMode) {
-            angleNoteEl.textContent = 'Turn on the mode, click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.';
-        } else if (!S.angleRef) {
+        if (!S.angleRef) {
             angleNoteEl.textContent = 'Click an example line segment on the canvas.';
         } else {
             const deg = Number.isFinite(Number(S.angleRef.angleDeg)) ? Number(S.angleRef.angleDeg) : 0;
-            angleNoteEl.textContent = `Example line: ${deg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 0°, 45°, 90° or 135° from it.`;
+            angleNoteEl.textContent = `Example line: ${deg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 0°, 45°, 90° or 135° from it. Hold Alt to skip snapping.`;
         }
     }
     const editorCanvasEl = document.getElementById('schemeEditCanvas');
