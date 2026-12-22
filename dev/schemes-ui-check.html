@@ -65,6 +65,23 @@ state.operators = {
                 stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
                 annualRidership: 0,
             },
+            T2: {
+                number: 'T2', name: 'Second route', mode: 'tram', visible: true,
+                category: 'current', color: 'e03131',
+                stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
+                annualRidership: 0,
+            },
+        },
+    },
+    OtherOp: {
+        visible: true,
+        routes: {
+            O1: {
+                number: 'O1', name: 'Other route', mode: 'tram', visible: true,
+                category: 'current', color: '2b8a3e',
+                stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
+                annualRidership: 0,
+            },
         },
     },
 };
@@ -178,6 +195,77 @@ async function run() {
         assert(window.__schemesDebug.state.bold === false, 'Bold change handler did not reset');
         style.open = false;
         return 'Bold toggle wired inside Style section';
+    });
+
+    record('route rows are compact, searchable by operator, and open settings on demand', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const modeSel = document.getElementById('schemeModeSel');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        const filter = document.getElementById('schemeRouteFilter');
+        const count = () => document.getElementById('schemeRouteCount').textContent;
+        const rows = () => [...document.querySelectorAll('#schemeRouteList .scheme-route-row')];
+        S.checked.clear();
+        S.expandedRoutes.clear();
+        filter.value = '';
+        debug.render();
+        const initial = rows();
+        assert(initial.length === 3, `expected 3 route rows, got ${initial.length}`);
+        assert(count() === '0 of 3 selected', `initial count was "${count()}"`);
+        for (const row of initial) {
+            assert(row.querySelector('[data-scheme-route]'), 'row has no select checkbox');
+            assert(row.querySelector('.scheme-route-swatch'), 'row has no color swatch');
+            assert(row.querySelector('.scheme-route-style-label')?.textContent.trim(), 'row has no style label');
+            const toggle = row.querySelector('[data-scheme-route-toggle]');
+            const settings = row.querySelector('[data-scheme-route-settings]');
+            assert(toggle && toggle.getAttribute('aria-expanded') === 'false', 'row settings must start collapsed');
+            assert(settings && settings.hidden === true, 'row settings must start hidden');
+            assert(settings.querySelector('[data-scheme-color]'), 'color input must stay in the collapsed panel');
+            assert(settings.querySelector('[data-scheme-style]'), 'style select must stay in the collapsed panel');
+        }
+
+        const t1 = JSON.stringify('TestOp||T1');
+        document.querySelector(`#schemeRouteList [data-scheme-route=${JSON.stringify('TestOp||T1')}]`).click();
+        assert(S.checked.has('TestOp||T1'), 'checking a route must add it');
+        assert(count() === '1 of 3 selected', `count after one check was "${count()}"`);
+
+        filter.value = 'OtherOp';
+        filter.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(rows().length === 1, `operator search showed ${rows().length} rows`);
+        assert(rows()[0].querySelector('[data-scheme-route]').dataset.schemeRoute === 'OtherOp||O1', 'operator search did not find O1');
+        assert(count() === '1 of 3 selected · 1 shown', `filtered count was "${count()}"`);
+        document.getElementById('schemeSelectAll').click();
+        assert(S.checked.has('OtherOp||O1'), 'Select all must select the filtered route');
+        assert(!S.checked.has('TestOp||T2'), 'Select all must not select a filtered-out route');
+        assert(count() === '2 of 3 selected · 1 shown', `count after filtered select all was "${count()}"`);
+        filter.value = '';
+        filter.dispatchEvent(new Event('input', { bubbles: true }));
+        assert(rows().length === 3, 'clearing the filter must show all routes');
+        assert(count() === '2 of 3 selected', `count after clearing filter was "${count()}"`);
+
+        document.querySelector(`#schemeRouteList [data-scheme-route-toggle=${t1}]`).click();
+        let t1Row = document.querySelector(`#schemeRouteList [data-scheme-route-row=${t1}]`);
+        assert(t1Row.querySelector('[data-scheme-route-toggle]').getAttribute('aria-expanded') === 'true', 'edit button must expand');
+        assert(t1Row.querySelector('[data-scheme-route-settings]').hidden === false, 'route settings must open');
+        const styleSel = t1Row.querySelector('[data-scheme-style]');
+        assert(styleSel && styleSel.checkVisibility(), 'style select must be visible when expanded');
+        styleSel.value = 'dashed';
+        styleSel.dispatchEvent(new Event('change', { bubbles: true }));
+        t1Row = document.querySelector(`#schemeRouteList [data-scheme-route-row=${t1}]`);
+        assert(t1Row.querySelector('.scheme-route-style-label').textContent.trim() === 'Dashed', 'style label must follow the select');
+        assert(t1Row.querySelector('[data-scheme-route-settings]').hidden === false, 'settings must stay open after a style change');
+        t1Row.querySelector('[data-scheme-style]').value = 'full';
+        t1Row.querySelector('[data-scheme-style]').dispatchEvent(new Event('change', { bubbles: true }));
+        t1Row = document.querySelector(`#schemeRouteList [data-scheme-route-row=${t1}]`);
+        t1Row.querySelector('[data-scheme-route-toggle]').click();
+        t1Row = document.querySelector(`#schemeRouteList [data-scheme-route-row=${t1}]`);
+        assert(t1Row.querySelector('[data-scheme-route-settings]').hidden === true, 'settings must collapse again');
+        S.checked.clear();
+        debug.render();
+        modeSel.value = 'thermometer';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        return '3 compact rows · operator search · filtered select all · settings on demand';
     });
 
     record('mode-specific sections hide when they do not apply', () => {

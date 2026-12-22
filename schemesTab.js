@@ -205,6 +205,7 @@ const S = {
     mounted: false,
 
     lineSpacing: 100,          // line spacing in meters for metro view (0 = disabled)
+    expandedRoutes: new Set(), // Build route rows whose colour/style settings are open
     routeStyles: {},           // routeKey -> 'dashed' | 'outline'
     perSegment: {},            // routeKey -> true when segments override the route style
     segmentStyles: {},         // routeKey -> { segmentId: 'full' | 'dashed' | 'outline' | 'track' | 'halo' }
@@ -2499,9 +2500,17 @@ function wireEvents() {
 
         if (t.id === 'schemeSelectAll') {
 
-            for (const r of allRouteRows()) S.checked.add(r.key);
+            for (const r of filteredRouteRows()) S.checked.add(r.key);
 
             S.view = null; render();
+
+        } else if (t.closest?.('[data-scheme-route-toggle]')) {
+            const key = t.closest('[data-scheme-route-toggle]').getAttribute('data-scheme-route-toggle');
+            if (key) {
+                if (!S.expandedRoutes) S.expandedRoutes = new Set();
+                if (S.expandedRoutes.has(key)) S.expandedRoutes.delete(key); else S.expandedRoutes.add(key);
+                renderRouteChecklists();
+            }
 
         } else if (t.id === 'schemeClear') {
 
@@ -4938,15 +4947,17 @@ function controlsHtml() {
       <summary>Routes</summary>
       <div class="scheme-section-body">
 
+      <div id="schemeRouteCount" class="scheme-route-count scheme-note"></div>
+
       <div id="schemeRoutesBox">
 
         <div class="scheme-field"><span class="scheme-field-label">Routes</span>
 
-          <input type="search" id="schemeRouteFilter" placeholder="Search routes…" aria-label="Search routes">
+          <input type="search" id="schemeRouteFilter" placeholder="Search routes or operators…" aria-label="Search routes or operators">
 
           <div class="scheme-btn-row">
 
-            <button type="button" class="scenario-btn" id="schemeSelectAll">Select all</button>
+            <button type="button" class="scenario-btn" id="schemeSelectAll" title="Select all routes shown by the current search">Select all</button>
 
             <button type="button" class="scenario-btn" id="schemeClear">Clear</button>
 
@@ -5274,21 +5285,57 @@ function editorLineStyleRowsHtml() {
     return active.map((r) => `<div class="scheme-route-row"><span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>${routeStyleControlHtml(r)}</div>`).join('');
 }
 
+function routeFilterValue() {
+
+    return (document.getElementById('schemeRouteFilter')?.value || '').trim().toLowerCase();
+
+}
+
+function routeMatchesFilter(r, filter) {
+
+    if (!filter) return true;
+
+    return [r.op, r.name, r.key, r.route?.number, r.route?.name]
+
+        .filter(Boolean)
+
+        .some((value) => String(value).toLowerCase().includes(filter));
+
+}
+
+function filteredRouteRows() {
+
+    const filter = routeFilterValue();
+
+    return allRouteRows().filter((r) => routeMatchesFilter(r, filter));
+
+}
+
 function routeRowHtml(r, destByKey) {
+    const routeStyle = S.routeStyles && S.routeStyles[r.key] ? S.routeStyles[r.key] : 'full';
+    const perSegment = !!(S.perSegment && S.perSegment[r.key]);
+    const styleLabel = LINE_STYLE_LABELS[routeStyle] || routeStyle;
+    const expanded = !!(S.expandedRoutes && S.expandedRoutes.has(r.key));
+    const color = String(r.color).replace(/^#/, '');
     return `
-      <div class="scheme-route-row">
-        <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''}> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
-        ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
-        <input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(String(r.color).replace(/^#/, ''))}" aria-label="Route colour ${esc(r.name)}">
-        ${routeStyleControlHtml(r)}
+      <div class="scheme-route-row${expanded ? ' is-expanded' : ''}" data-scheme-route-row="${esc(r.key)}">
+        <span class="scheme-route-swatch" style="background:#${esc(color)}" aria-hidden="true"></span>
+        <div class="scheme-route-summary">
+          <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+          ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
+        </div>
+        <span class="scheme-route-style-label">${esc(styleLabel)}${perSegment ? ' · split' : ''}</span>
+        <button type="button" class="scheme-route-edit-btn" data-scheme-route-toggle="${esc(r.key)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="Color and line style for ${esc(r.op)} · ${esc(r.name)}" title="Color and line style">⚙</button>
+        <div class="scheme-route-settings" data-scheme-route-settings="${esc(r.key)}"${expanded ? '' : ' hidden'}>
+          <label class="scheme-route-color-label"><span>Color</span><input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(color)}" aria-label="Route colour ${esc(r.name)}"></label>
+          ${routeStyleControlHtml(r)}
+        </div>
       </div>`;
 }
 
 function renderRouteChecklists() {
 
-    const filter = (document.getElementById('schemeRouteFilter')?.value || '').toLowerCase();
-
-    const rows = allRouteRows().filter((r) => !filter || r.name.toLowerCase().includes(filter) || r.key.toLowerCase().includes(filter));
+    const rows = filteredRouteRows();
 
     let destByKey = {};
 
@@ -5303,6 +5350,18 @@ function renderRouteChecklists() {
             }
 
         }
+
+    }
+
+    const countEl = document.getElementById('schemeRouteCount');
+
+    if (countEl) {
+
+        const allRows = allRouteRows();
+
+        const selected = allRows.filter((r) => S.checked.has(r.key)).length;
+
+        countEl.textContent = `${selected} of ${allRows.length} selected` + (rows.length !== allRows.length ? ` · ${rows.length} shown` : '');
 
     }
 
