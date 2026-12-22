@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Schemes UI check — collapsible Build controls</title>
+<link rel="icon" href="data:,">
+<base href="/">
+<link rel="stylesheet" href="styles.css">
+<style>
+  body { display: block; height: auto; padding: 20px; background: #12141a; color: #d8dde6; font: 13px/1.5 -apple-system, Segoe UI, sans-serif; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: #8b95a5; margin-bottom: 12px; }
+  .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; font-weight: 600; }
+  .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+  .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+  .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+  table { border-collapse: collapse; width: 100%; max-width: 1000px; margin-bottom: 12px; }
+  td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+  th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  .pass { color: #6ee7a8; } .fail { color: #ff9b9b; font-weight: 600; }
+  #tabPanel-schemes { position: static; visibility: visible; pointer-events: auto; overflow: visible; height: auto; background: #f8f9fa; color: #343a40; border-radius: 8px; }
+  #tabPanel-schemes .subview-panel.is-active { height: 520px; }
+  #tabPanel-schemes .schemes-layout { flex-direction: row; width: 1000px; height: 520px; padding: 0; box-sizing: border-box; }
+  #tabPanel-schemes .schemes-controls { flex: 0 0 320px; width: 320px; height: 520px; }
+  #tabPanel-schemes .schemes-main { flex: 1 1 auto; min-width: 0; }
+</style>
+</head>
+<body>
+<h1>Schemes UI check — collapsible Build controls</h1>
+<div class="sub">Loads the real Schemes tab and stylesheet. Checks section defaults, Export pinning, mode-specific
+visibility, working controls inside collapsed sections, and that opening/closing sections does not change the SVG.</div>
+<div id="summary" class="summary wait">Running…</div>
+<table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody id="rows"></tbody></table>
+
+<section id="tabPanel-schemes" class="tab-panel is-active" data-tab="schemes" role="tabpanel" aria-hidden="false">
+  <div class="subview-panel is-active" data-subview="build" role="tabpanel">
+    <div class="schemes-layout">
+      <div id="schemeControls" class="schemes-controls"></div>
+      <div class="schemes-main">
+        <div id="schemePreview" class="scheme-preview"></div>
+        <div id="schemeStopList" class="scheme-stop-list"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script type="module">
+import { state } from '../state.js';
+import { mountSchemesTab } from '../schemesTab.js';
+
+const rows = document.getElementById('rows');
+const summary = document.getElementById('summary');
+const result = { mode: 'running', pass: 0, fail: 0, failures: [] };
+function record(name, fn) {
+    try {
+        const note = fn();
+        result.pass++;
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="pass">pass${note ? ' — ' + note : ''}</td></tr>`);
+    } catch (error) {
+        result.fail++;
+        result.failures.push(name + ': ' + (error && error.message ? error.message : String(error)));
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="fail">fail — ${error && error.message ? error.message : error}</td></tr>`);
+    }
+}
+function assert(ok, message) { if (!ok) throw new Error(message); }
+const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+state.operators = {
+    TestOp: {
+        visible: true,
+        routes: {
+            T1: {
+                number: 'T1', name: 'Check route', mode: 'tram', visible: true,
+                category: 'current', color: '0d6efd',
+                stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
+                annualRidership: 0,
+            },
+        },
+    },
+};
+state.stopDatabase = {
+    s1: { id: 's1', name: 'Alpha', lat: 54.73, lon: 55.95, stopType: 'bus' },
+    s2: { id: 's2', name: 'Beta', lat: 54.74, lon: 55.96, stopType: 'bus' },
+};
+state.activeOperatorName = 'TestOp';
+state.activeRouteName = 'T1';
+state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 20 };
+
+const sectionIds = [
+    'schemeSectionScheme', 'schemeSectionRoutes', 'schemeSectionStyle',
+    'schemeSectionLineStyles', 'schemeSectionLayout', 'schemeSectionBackground', 'schemeSectionExport',
+];
+
+async function run() {
+    mountSchemesTab();
+    await wait(60);
+
+    const controls = document.getElementById('schemeControls');
+    const body = controls.querySelector('.scheme-controls-body');
+    const preview = document.getElementById('schemePreview');
+
+    record('Build controls are wrapped in native details sections in plan order', () => {
+        assert(controls && body, 'missing controls host or scrolling body');
+        const actual = [...controls.querySelectorAll('details.scheme-section')].map((el) => el.id);
+        assert(actual.join(',') === sectionIds.join(','), `sections are ${actual.join(', ')}`);
+        for (const id of sectionIds) {
+            const el = document.getElementById(id);
+            assert(el && el.tagName === 'DETAILS', `${id} is not a details element`);
+            assert(el.querySelector(':scope > summary'), `${id} has no summary`);
+            assert(el.querySelector(':scope > .scheme-section-body'), `${id} has no body`);
+        }
+        return `${sectionIds.length} sections`;
+    });
+
+    record('Scheme, Routes and Export start open; advanced sections start closed', () => {
+        const open = Object.fromEntries(sectionIds.map((id) => [id, document.getElementById(id).open]));
+        assert(open.schemeSectionScheme === true, 'Scheme must start open');
+        assert(open.schemeSectionRoutes === true, 'Routes must start open');
+        assert(open.schemeSectionExport === true, 'Export must start open');
+        for (const id of ['schemeSectionStyle', 'schemeSectionLineStyles', 'schemeSectionLayout', 'schemeSectionBackground']) {
+            assert(open[id] === false, `${id} must start closed`);
+        }
+        return 'main sections open, advanced sections closed';
+    });
+
+    record('Export is pinned outside the scrolling body and stays at the bottom', () => {
+        const exp = document.getElementById('schemeSectionExport');
+        assert(exp.parentElement === controls, 'Export must be a direct child of the controls column');
+        assert(!body.contains(exp), 'Export must not sit inside the scrolling body');
+        assert(getComputedStyle(controls).overflow === 'hidden', 'controls column must clip around the scrolling body');
+        const bodyStyle = getComputedStyle(body);
+        assert(bodyStyle.overflowY === 'auto' || bodyStyle.overflowY === 'scroll', 'body must own the scroll');
+        const before = exp.getBoundingClientRect();
+        const cr = controls.getBoundingClientRect();
+        assert(Math.abs(before.bottom - cr.bottom) <= 2, `Export bottom ${before.bottom} does not meet controls bottom ${cr.bottom}`);
+        assert(before.height > 0 && before.top >= cr.top, 'Export must be visible inside the controls column');
+        // Open all sections so the body actually overflows, then scroll it.
+        for (const id of sectionIds) document.getElementById(id).open = true;
+        assert(body.scrollHeight > body.clientHeight, `body does not overflow: ${body.scrollHeight} <= ${body.clientHeight}`);
+        const fixedBottom = exp.getBoundingClientRect().bottom;
+        body.scrollTop = 0;
+        const atTop = exp.getBoundingClientRect().bottom;
+        body.scrollTop = body.scrollHeight;
+        const atBottom = exp.getBoundingClientRect().bottom;
+        assert(Math.abs(atTop - atBottom) <= 1, 'Export moved while the body scrolled');
+        assert(Math.abs(fixedBottom - atTop) <= 1, 'Export is not stable after layout');
+        for (const id of ['schemeSectionStyle', 'schemeSectionLineStyles', 'schemeSectionLayout', 'schemeSectionBackground']) document.getElementById(id).open = false;
+        return 'export fixed at column bottom while controls scroll';
+    });
+
+    record('section headers toggle their controls and keep the generated SVG unchanged', () => {
+        const svg = preview.querySelector('svg');
+        assert(svg, 'expected a generated thermometer SVG');
+        const before = svg.outerHTML;
+        const style = document.getElementById('schemeSectionStyle');
+        const font = document.getElementById('schemeFontSel');
+        const visible = (el) => (typeof el.checkVisibility === 'function' ? el.checkVisibility() : el.offsetParent !== null);
+        assert(visible(font) === false, 'Style controls must be hidden while Style is closed');
+        style.open = true;
+        assert(visible(font) === true, 'Style controls must be visible when Style is open');
+        style.open = false;
+        assert(visible(font) === false, 'Style controls must hide again when Style closes');
+        for (const id of sectionIds) {
+            const el = document.getElementById(id);
+            const was = el.open;
+            el.open = !was;
+            el.open = was;
+        }
+        assert(preview.querySelector('svg').outerHTML === before, 'opening and closing sections changed the SVG');
+        return 'controls toggle; SVG byte-identical';
+    });
+
+    record('controls inside collapsed sections still fire their handlers', () => {
+        const style = document.getElementById('schemeSectionStyle');
+        style.open = true;
+        const bold = document.getElementById('schemeBold');
+        bold.checked = true;
+        bold.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(window.__schemesDebug.state.bold === true, 'Bold change handler did not run');
+        bold.checked = false;
+        bold.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(window.__schemesDebug.state.bold === false, 'Bold change handler did not reset');
+        style.open = false;
+        return 'Bold toggle wired inside Style section';
+    });
+
+    record('mode-specific sections hide when they do not apply', () => {
+        const modeSel = document.getElementById('schemeModeSel');
+        const display = (id) => getComputedStyle(document.getElementById(id)).display;
+        assert(display('schemeSectionRoutes') === 'none', 'Routes must hide in thermometer mode');
+        assert(display('schemeSectionLineStyles') === 'none', 'Line styles must hide in thermometer mode');
+        assert(display('schemeSectionLayout') === 'none', 'Layout must hide in thermometer mode');
+        assert(display('schemeSectionBackground') === 'none', 'Background must hide in thermometer mode');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(display('schemeSectionRoutes') !== 'none', 'Routes must show in geographic mode');
+        assert(display('schemeSectionLineStyles') !== 'none', 'Line styles must show in geographic mode');
+        assert(display('schemeSectionLayout') !== 'none', 'Layout must show in geographic mode');
+        assert(display('schemeSectionBackground') !== 'none', 'Background must show in geographic mode');
+        modeSel.value = 'thermometer';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        return 'geographic shows all; thermometer hides geo-only sections';
+    });
+
+    record('all legacy Build control ids still exist exactly once', () => {
+        const ids = [
+            'schemeModeSel', 'schemeThermoSel', 'schemeCollapse', 'schemeSelModeSel', 'schemeRouteFilter',
+            'schemeSelectAll', 'schemeClear', 'schemeRouteList', 'schemeStopFilter', 'schemeStopSel',
+            'schemeIncludeOpp', 'schemeFirstNToggle', 'schemeFirstN', 'schemeRouteListB', 'schemeSheetSel',
+            'schemeLineSpacing', 'schemeLineStylesRow', 'schemeOutlineWidth', 'schemeHaloWidth',
+            'schemeMarkerOutlineWidth', 'schemeDashLength', 'schemeDashGap', 'schemeLayoutOptionsRow',
+            'schemeMaxAggrDist', 'schemeGeoPen', 'schemeGroupCheckToggle', 'schemeGroupCheck',
+            'schemeEditGroupsBtn', 'schemeEditGroupModal', 'editGroupList', 'schemeOsmToggle',
+            'schemeOsmEmbed', 'schemeOsmNote', 'schemeFontSel', 'schemeFontCustom', 'schemeFontSize',
+            'schemeBold', 'schemeLabelRotation', 'schemeStripParen', 'schemeBadgeSE', 'schemeBadgeRelief',
+            'schemeMarkEnds', 'schemeMarkTicks', 'schemeMarkInterchange', 'schemeDownloadSvg',
+            'schemeDownloadPng', 'schemeStatus',
+        ];
+        for (const id of ids) {
+            const matches = controls.querySelectorAll('#' + id);
+            assert(matches.length === 1, `${id} found ${matches.length} times`);
+        }
+        return `${ids.length} control ids preserved`;
+    });
+
+    result.mode = result.fail ? 'failed' : 'done';
+    summary.className = 'summary ' + (result.fail ? 'bad' : 'ok');
+    summary.textContent = result.fail
+        ? `${result.fail} failed, ${result.pass} passed`
+        : `${result.pass}/${result.pass} Schemes UI checks passed`;
+    window.__RESULT = result;
+}
+
+run().catch((error) => {
+    result.mode = 'error';
+    result.failures.push('harness: ' + (error && (error.stack || error.message) || String(error)));
+    result.fail++;
+    summary.className = 'summary bad';
+    summary.textContent = 'Check stopped: ' + (error && error.message ? error.message : error);
+    window.__RESULT = result;
+});
+</script>
+</body>
+</html>

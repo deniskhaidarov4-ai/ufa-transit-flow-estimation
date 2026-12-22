@@ -1351,6 +1351,8 @@ function syncVisibility() {
 
     show('schemeGeoRow', mode !== 'thermometer', true);
 
+    show('schemeSectionRoutes', mode !== 'thermometer', false);
+
     show('schemeRoutesBox', S.selMode === 'routes', false);
 
     show('schemeStopBox', S.selMode === 'stop', true);
@@ -1384,6 +1386,12 @@ function syncVisibility() {
     if (segModeEl) segModeEl.checked = !!S.segmentMoveMode;
     const reorderModeEl = document.getElementById('schemeReorderMode');
     if (reorderModeEl) reorderModeEl.checked = !!S.reorderMarkersMode;
+
+    show('schemeSectionLineStyles', mode === 'geographic' || mode === 'metro', false);
+
+    show('schemeSectionLayout', mode === 'geographic' || mode === 'metro', false);
+
+    show('schemeSectionBackground', mode === 'geographic', false);
 
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
@@ -4918,6 +4926,12 @@ function controlsHtml() {
 
     return `
 
+    <div class="scheme-controls-body">
+
+    <details class="scheme-section" id="schemeSectionScheme" open>
+      <summary>Scheme</summary>
+      <div class="scheme-section-body">
+
     <div class="scheme-field"><span class="scheme-field-label">Scheme type</span>
 
       <select id="schemeModeSel" aria-label="Scheme type">
@@ -4947,6 +4961,14 @@ function controlsHtml() {
           <option value="stop">Onward routes from a stop</option>
 
         </select></div>
+
+      </div>
+      </div>
+    </details>
+
+    <details class="scheme-section" id="schemeSectionRoutes" open>
+      <summary>Routes</summary>
+      <div class="scheme-section-body">
 
       <div id="schemeRoutesBox">
 
@@ -4990,6 +5012,76 @@ function controlsHtml() {
 
       </div>
 
+      </div>
+    </details>
+
+    <details class="scheme-section" id="schemeSectionStyle">
+      <summary>Style</summary>
+      <div class="scheme-section-body">
+
+    <div class="scheme-field"><span class="scheme-field-label">Font</span>
+
+      <select id="schemeFontSel" aria-label="Font family">${fontOpts}</select>
+
+      <input type="text" id="schemeFontCustom" placeholder="Custom font name…" aria-label="Custom font">
+
+      <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
+
+        <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
+
+      <label><input type="checkbox" id="schemeBold"> Bold</label>
+
+      <div class="scheme-field"><span class="scheme-field-label">Text rotation inside labels: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
+
+        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Text rotation inside labels"></div>
+
+      <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
+
+    </div>
+
+    <div class="scheme-field"><span class="scheme-field-label">Marks</span>
+
+      <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
+
+      <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
+
+      <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
+
+      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
+
+      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
+
+    </div>
+
+      </div>
+    </details>
+
+    <details class="scheme-section" id="schemeSectionLineStyles">
+      <summary>Line styles</summary>
+      <div class="scheme-section-body">
+
+      <div id="schemeLineStylesRow" class="scheme-field" style="display:none;">
+        <span class="scheme-field-label">Line style settings</span>
+        <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span id="schemeOutlineWidthVal" data-line-style-val="outlineWidth">${S.outlineWidth} px</span>
+          <input type="range" id="schemeOutlineWidth" data-line-style-option="outlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Halo width (px): <span id="schemeHaloWidthVal" data-line-style-val="haloWidth">${S.haloWidth} px</span>
+          <input type="range" id="schemeHaloWidth" data-line-style-option="haloWidth" min="0.5" max="3" step="0.5" value="${S.haloWidth}" aria-label="Halo width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal" data-line-style-val="markerOutlineWidth">${S.markerOutlineWidth} px</span>
+          <input type="range" id="schemeMarkerOutlineWidth" data-line-style-option="markerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal" data-line-style-val="dashLength">${S.dashLength} px</span>
+          <input type="range" id="schemeDashLength" data-line-style-option="dashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
+        <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal" data-line-style-val="dashGap">${S.dashGap} px</span>
+          <input type="range" id="schemeDashGap" data-line-style-option="dashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
+        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, Outline (colored border, white inside), Track (colored border, white inside, colored center dashes), or Halo (solid same-color outer casing with a translucent same-color core inside). Turn on Per segment to style one segment differently. Outline and Track also make that route's stop markers white with a colored outline.</div>
+      </div>
+
+      </div>
+    </details>
+
+    <details class="scheme-section" id="schemeSectionLayout">
+      <summary>Layout</summary>
+      <div class="scheme-section-body">
+
       <div id="schemeSheetRow" class="scheme-field" style="display:none;">
 
         <span class="scheme-field-label">Sheet size</span>
@@ -5015,21 +5107,6 @@ function controlsHtml() {
         <input type="range" id="schemeLineSpacing" min="0" max="300" step="5" value="${S.lineSpacing}" aria-label="Line spacing">
 
         <div class="scheme-note">0 disables offset entirely.</div></div>
-
-      <div id="schemeLineStylesRow" class="scheme-field" style="display:none;">
-        <span class="scheme-field-label">Line style settings</span>
-        <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span id="schemeOutlineWidthVal" data-line-style-val="outlineWidth">${S.outlineWidth} px</span>
-          <input type="range" id="schemeOutlineWidth" data-line-style-option="outlineWidth" min="0.5" max="3" step="0.5" value="${S.outlineWidth}" aria-label="Outline width"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Halo width (px): <span id="schemeHaloWidthVal" data-line-style-val="haloWidth">${S.haloWidth} px</span>
-          <input type="range" id="schemeHaloWidth" data-line-style-option="haloWidth" min="0.5" max="3" step="0.5" value="${S.haloWidth}" aria-label="Halo width"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Stop marker outline (px, max 1): <span id="schemeMarkerOutlineWidthVal" data-line-style-val="markerOutlineWidth">${S.markerOutlineWidth} px</span>
-          <input type="range" id="schemeMarkerOutlineWidth" data-line-style-option="markerOutlineWidth" min="0.2" max="1" step="0.1" value="${S.markerOutlineWidth}" aria-label="Stop marker outline width"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Dash length (px): <span id="schemeDashLengthVal" data-line-style-val="dashLength">${S.dashLength} px</span>
-          <input type="range" id="schemeDashLength" data-line-style-option="dashLength" min="2" max="24" step="1" value="${S.dashLength}" aria-label="Dash length"></label>
-        <label style="display:flex; flex-direction:column; gap:4px;">Dash gap (px): <span id="schemeDashGapVal" data-line-style-val="dashGap">${S.dashGap} px</span>
-          <input type="range" id="schemeDashGap" data-line-style-option="dashGap" min="2" max="24" step="1" value="${S.dashGap}" aria-label="Dash gap"></label>
-        <div class="scheme-note">Set each route's style in the route list: Full color, Dashed, Outline (colored border, white inside), Track (colored border, white inside, colored center dashes), or Halo (solid same-color outer casing with a translucent same-color core inside). Turn on Per segment to style one segment differently. Outline and Track also make that route's stop markers white with a colored outline.</div>
-      </div>
 
       <div id="schemeLayoutOptionsRow" class="scheme-field" style="display:none;">
 
@@ -5085,6 +5162,13 @@ function controlsHtml() {
 
       </div>
 
+      </div>
+    </details>
+
+    <details class="scheme-section" id="schemeSectionBackground">
+      <summary>Background</summary>
+      <div class="scheme-section-body">
+
       <div id="schemeOsmRow" class="scheme-field" style="display:none;">
 
         <label><input type="checkbox" id="schemeOsmToggle"> OSM map background</label>
@@ -5095,43 +5179,16 @@ function controlsHtml() {
 
       </div>
 
-    </div>
-
-    <div class="scheme-field"><span class="scheme-field-label">Font</span>
-
-      <select id="schemeFontSel" aria-label="Font family">${fontOpts}</select>
-
-      <input type="text" id="schemeFontCustom" placeholder="Custom font name…" aria-label="Custom font">
-
-      <div class="scheme-field"><span class="scheme-field-label">Size: <span id="schemeFontSizeVal">${S.fontSize}</span></span>
-
-        <input type="range" id="schemeFontSize" min="9" max="28" step="1" value="${S.fontSize}" aria-label="Font size"></div>
-
-      <label><input type="checkbox" id="schemeBold"> Bold</label>
-
-      <div class="scheme-field"><span class="scheme-field-label">Text rotation inside labels: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
-
-        <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Text rotation inside labels"></div>
-
-      <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
+      </div>
+    </details>
 
     </div>
 
-    <div class="scheme-field"><span class="scheme-field-label">Marks</span>
+    <details class="scheme-section scheme-export-section" id="schemeSectionExport" open>
+      <summary>Export</summary>
+      <div class="scheme-section-body">
 
-      <label><input type="checkbox" id="schemeBadgeSE" checked> S / E badges</label>
-
-      <label><input type="checkbox" id="schemeBadgeRelief" checked> Relief badges</label>
-
-      <label><input type="checkbox" id="schemeMarkEnds" checked> End-stop squares</label>
-
-      <label><input type="checkbox" id="schemeMarkTicks" checked> One-way stop triangles</label>
-
-      <label><input type="checkbox" id="schemeMarkInterchange" checked> Interchange marks &amp; route pills</label>
-
-    </div>
-
-    <div class="scheme-field"><span class="scheme-field-label">Export</span>
+      <div class="scheme-field">
 
       <div class="scheme-btn-row">
 
@@ -5145,7 +5202,10 @@ function controlsHtml() {
 
       <div class="scheme-note">PNG renders with locally installed fonts. Manual marks (tag, label side, hide, highlight) are session-only in this version.</div>
 
-    </div>`;
+      </div>
+
+      </div>
+    </details>`;
 
 }
 
