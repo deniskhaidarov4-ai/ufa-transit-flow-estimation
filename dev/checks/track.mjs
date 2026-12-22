@@ -827,9 +827,9 @@ check('adding a segment at the end keeps every earlier segment geometry unchange
 });
 
 check('schema v36: old corner lines migrate to explicit nodes and segments, absent stays absent', () => {
-    assert.equal(SCHEMA_VERSION, 38, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 39, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
-    assert.equal(versions[versions.length - 1], 37, 'the last migration key must be 37');
+    assert.equal(versions[versions.length - 1], 38, 'the last migration key must be 38');
     const before = {
         schemaVersion: 35,
         modelConstants: { speedKmH: 20 },
@@ -980,7 +980,7 @@ check('step 8: trolleybus duty rules stay separate from bus duty rules', () => {
 });
 
 check('schema v37: single-line route data becomes a line sequence and stop positions', () => {
-    assert.equal(SCHEMA_VERSION, 38, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 39, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const before = {
         schemaVersion: 36,
         modelConstants: { speedKmH: 20 },
@@ -1371,16 +1371,54 @@ check('double track end loops join the two tracks and follow the set depth and f
     assert.ok(spread(narrow) >= DOUBLE_TRACK_SPACING_M - 0.05, 'the basic loop is at least as wide as the tracks');
     assert.ok(spread(endLoop.points) > spread(narrow) + 1, `flare must widen the loop, got ${spread(endLoop.points)} vs ${spread(narrow)}`);
     const bigRadius = lineEndConnectorPolylines({ ...line, endLoops: { end: { depthM: 12, flareM: 40 } } }, geometry)[0].points;
-    const distBig = (a, b) => Math.hypot((a[1] - b[1]) * M_PER_LON, (a[0] - b[0]) * M_PER_LAT);
     assert.ok(spread(bigRadius) > 15, `a loop radius larger than its depth must not be clamped, got width ${spread(bigRadius)}`);
-    assert.ok(distBig(bigRadius[0], tracks[1][tracks[1].length - 1]) < 0.05, 'a wide loop still joins the right track end');
-    assert.ok(distBig(bigRadius[bigRadius.length - 1], tracks[0][tracks[0].length - 1]) < 0.05, 'a wide loop still joins the left track end');
+    assert.ok(dist(bigRadius[0], tracks[1][tracks[1].length - 1]) < 0.05, 'a wide loop still joins the right track end');
+    assert.ok(dist(bigRadius[bigRadius.length - 1], tracks[0][tracks[0].length - 1]) < 0.05, 'a wide loop still joins the left track end');
+    const widest = endLoop.points.reduce((best, p) =>
+        (Math.abs(p[0] - node(0, 0).lat) > Math.abs(best[0] - node(0, 0).lat) ? p : best), endLoop.points[0]);
+    const widestS = Math.abs((widest[1] - node(1000, 0).lon) * M_PER_LON);
+    assert.ok(widestS > 25 * 0.35 && widestS < 25 * 0.65,
+        `the flare must be widest around half the depth, got ${widestS} m from the line end`);
+    const shifted = lineEndConnectorPolylines({ ...line, endLoops: { end: { depthM: 25, flareM: 10, offsetM: 8 } } }, geometry)[0].points;
+    const farPoint = shifted.reduce((best, p) =>
+        ((p[1] - node(1000, 0).lon) * M_PER_LON > (best[1] - node(1000, 0).lon) * M_PER_LON ? p : best), shifted[0]);
+    const farLateralM = (farPoint[0] - node(1000, 0).lat) * M_PER_LAT;
+    assert.ok(Math.abs(farLateralM + 8) < 0.05, `offsetM must move the turning point 8 m to the right of outward, got ${farLateralM} m`);
+    assert.ok(dist(shifted[0], tracks[1][tracks[1].length - 1]) < 0.05, 'an offset loop still joins the right track end');
+    assert.ok(dist(shifted[shifted.length - 1], tracks[0][tracks[0].length - 1]) < 0.05, 'an offset loop still joins the left track end');
+    // Both loops with offsets still join the four track ends into one closed circuit.
+    const circuitLine = {
+        ...line,
+        endLoops: {
+            start: { depthM: 18, flareM: 6, offsetM: 5 },
+            end: { depthM: 22, flareM: 8, offsetM: 7 }
+        }
+    };
+    const circuitGeometry = buildTrackGeometry(circuitLine, rule, 20);
+    assert.ok(circuitGeometry.ok, 'the circuit line must build');
+    const circuitTracks = lineTrackPolylines(circuitLine, circuitGeometry);
+    const circuitLoops = lineEndConnectorPolylines(circuitLine, circuitGeometry);
+    const circStart = circuitLoops.find(c => c.end === 'start').points;
+    const circEnd = circuitLoops.find(c => c.end === 'end').points;
+    const joints = [
+        dist(circuitTracks[1][circuitTracks[1].length - 1], circEnd[0]),
+        dist(circEnd[circEnd.length - 1], circuitTracks[0][circuitTracks[0].length - 1]),
+        dist(circuitTracks[0][0], circStart[0]),
+        dist(circStart[circStart.length - 1], circuitTracks[1][0])
+    ];
+    assert.ok(joints.every(gap => gap < 0.05), `both offset loops must join the track ends, gaps ${joints.map(g => g.toFixed(3))}`);
+    const startFar = circStart.reduce((best, p) => (p[1] < best[1] ? p : best), circStart[0]);
+    const endFar = circEnd.reduce((best, p) => (p[1] > best[1] ? p : best), circEnd[0]);
+    assert.ok(Math.abs((startFar[0] - node(0, 0).lat) * M_PER_LAT - 5) < 0.05, 'the start loop turns 5 m off the axis');
+    assert.ok(Math.abs((endFar[0] - node(1000, 0).lat) * M_PER_LAT + 7) < 0.05, 'the end loop turns 7 m off the axis');
     const single = normalizeTrackLines([{ ...line, doubleTrack: false }]);
     assert.equal(single[0].endLoops, undefined, 'a single track line drops end loops');
     const cleaned = normalizeTrackLines([{ ...line, endLoops: { start: { depthM: 20, flareM: 5 }, end: {} } }]);
-    assert.deepEqual(cleaned[0].endLoops, { start: { depthM: 20, flareM: 5 }, end: { depthM: DOUBLE_TRACK_LOOP_DEPTH_M, flareM: DOUBLE_TRACK_LOOP_FLARE_M } },
-        'end loops are kept and missing size fields use defaults');
-    return 'joins the track ends exactly, reaches the set depth, flare widens the loop; normalizer keeps endLoops';
+    assert.deepEqual(cleaned[0].endLoops, {
+        start: { depthM: 20, flareM: 5, offsetM: 0 },
+        end: { depthM: DOUBLE_TRACK_LOOP_DEPTH_M, flareM: DOUBLE_TRACK_LOOP_FLARE_M, offsetM: 0 }
+    }, 'end loops are kept and missing size fields use defaults');
+    return 'joins the track ends exactly, reaches the set depth, flare is widest at half depth, offset keeps a closed circuit; normalizer keeps endLoops';
 });
 
 check('double track crossovers join the two tracks at a chosen chainage and keep chainage unchanged', () => {
@@ -1472,6 +1510,63 @@ check('double track end loops: a route runs out on one track, turns at the end l
         state.curveRules = saved.curveRules;
     }
     return 'out on the right track, round the end loop, back on the other track; start loop works the same way';
+});
+
+check('double track: stops attach to the closest track, route follows that track and turns through the end loop', () => {
+    const id = 'side_route';
+    const nodes = [node(0, 0, 'a'), node(1000, 0, 'b')];
+    const line = {
+        id, name: 'Side route', mode: 'tram', nodes, segments: [straight('a', 'b', 's')], doubleTrack: true,
+        endLoops: { end: { depthM: 20, flareM: 4, offsetM: 0 } }
+    };
+    const half = DOUBLE_TRACK_SPACING_M / 2;
+    const at = (x, y) => ({ lat: node(x, y, 'p').lat, lon: node(x, y, 'p').lon });
+    const stops = {
+        outA: { id: 'outA', name: 'outA', ...at(100, half + 1.5) },
+        outT: { id: 'outT', name: 'outT', ...at(800, half + 1.5) },
+        inT: { id: 'inT', name: 'inT', ...at(800, -half - 1.5) },
+        inA: { id: 'inA', name: 'inA', ...at(100, -half - 1.5) }
+    };
+    const snap = projectStopOnLine(line, defaultCurveRules().tram, stops.outA.lat, stops.outA.lon, 20);
+    assert.ok(snap.ok && snap.side === -1, 'a stop on the left (north) side must attach to the left track');
+    assert.ok(Math.abs((snap.lat - node(100, half, 'p').lat) * M_PER_LAT) < 0.05, 'the snap sits on the left track');
+    assert.ok(Math.abs(snap.chainageM - 100) < 0.2, 'the stop chainage stays on the centreline');
+    const snapRight = projectStopOnLine(line, defaultCurveRules().tram, stops.inT.lat, stops.inT.lon, 20);
+    assert.ok(snapRight.ok && snapRight.side === 1, 'a stop on the right (south) side must attach to the right track');
+    const route = {
+        mode: 'tram', lines: [{ lineId: id }],
+        stopRefs: [{ id: 'outA' }, { id: 'outT' }, { id: 'inT' }, { id: 'inA' }],
+        stopPositions: {
+            outA: { lineId: id, chainageM: 100 }, outT: { lineId: id, chainageM: 800 },
+            inT: { lineId: id, chainageM: 800 }, inA: { lineId: id, chainageM: 100 }
+        }
+    };
+    const saved = { stopDatabase: state.stopDatabase, trackLines: state.trackLines, curveRules: state.curveRules };
+    const mid = (pts) => {
+        const p = pts[Math.floor(pts.length / 2)];
+        return (p[0] - node(0, 0).lat) * M_PER_LAT;
+    };
+    try {
+        state.stopDatabase = stops;
+        state.trackLines = [line];
+        state.curveRules = defaultCurveRules();
+        const resolver = customRoutePathResolver(route, stops, [line], state.curveRules, 20);
+        const out = resolver.pathBetween('outA', 'outT');
+        const turn = resolver.pathBetween('outT', 'inT');
+        const back = resolver.pathBetween('inT', 'inA');
+        assert.ok(out && Math.abs(mid(out) - half) < 0.1, `the outbound leg must run on the north track, got ${out && mid(out)} m`);
+        assert.ok(back && Math.abs(mid(back) + half) < 0.1, `the return leg must run on the south track, got ${back && mid(back)} m`);
+        assert.ok(turn && turn.length >= 2, 'the turn between the two tracks resolves');
+        assert.ok(Math.abs((turn[0][0] - node(800, half, 'p').lat) * M_PER_LAT) < 0.05, 'the turn starts on the outbound track');
+        assert.ok(Math.abs((turn[turn.length - 1][0] - node(800, -half, 'p').lat) * M_PER_LAT) < 0.05, 'the turn ends on the return track');
+        const reach = (Math.max(...turn.map(p => p[1])) - node(1000, 0).lon) * M_PER_LON;
+        assert.ok(Math.abs(reach - 20) < 1.5, `the turn must go through the 20 m end loop, got ${reach} m`);
+    } finally {
+        state.stopDatabase = saved.stopDatabase;
+        state.trackLines = saved.trackLines;
+        state.curveRules = saved.curveRules;
+    }
+    return 'stops snap to nearest track, legs follow the stop side, side change turns through the end loop';
 });
 
 check('a saved custom line and its route positions survive a workspace save and load', () => {

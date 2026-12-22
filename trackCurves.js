@@ -23,6 +23,8 @@ export const DOUBLE_TRACK_SPACING_M = 4.1;
 // Default size of the loop that joins the two tracks at an end of a double track line.
 export const DOUBLE_TRACK_LOOP_DEPTH_M = 12;
 export const DOUBLE_TRACK_LOOP_FLARE_M = 0;
+// Sideways shift of the loop's turning point from the track axis, in metres.
+export const DOUBLE_TRACK_LOOP_OFFSET_M = 0;
 // Default length of a mid-line crossover between the two tracks, in metres.
 export const DOUBLE_TRACK_CROSSOVER_LENGTH_M = 30;
 
@@ -639,16 +641,19 @@ export function lineTrackPolylines(line, geometry, spacingM = DOUBLE_TRACK_SPACI
     ];
 }
 
-// One end loop of a double track line: { depthM, flareM }. depthM is how far the loop reaches
-// past the line end along the line direction. flareM widens the turning circle beyond the track
-// spacing; any radius is allowed (0 gives a circle of radius spacing / 2). Bad fields use defaults.
+// One end loop of a double track line: { depthM, flareM, offsetM }. depthM is how far the loop
+// reaches past the line end along the line direction. flareM widens the loop at the middle of
+// its depth; any radius is allowed. offsetM moves the turning point sideways from the track axis
+// (positive is to the right of the outward direction). Bad fields use defaults.
 export function cleanEndLoopConfig(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const depth = Number(value.depthM);
     const flare = Number(value.flareM);
+    const offset = Number(value.offsetM);
     return {
         depthM: Number.isFinite(depth) && depth > 0 ? depth : DOUBLE_TRACK_LOOP_DEPTH_M,
-        flareM: Number.isFinite(flare) && flare >= 0 ? flare : DOUBLE_TRACK_LOOP_FLARE_M
+        flareM: Number.isFinite(flare) && flare >= 0 ? flare : DOUBLE_TRACK_LOOP_FLARE_M,
+        offsetM: Number.isFinite(offset) ? offset : DOUBLE_TRACK_LOOP_OFFSET_M
     };
 }
 
@@ -699,8 +704,9 @@ function cubicBezierPoint(p0, p1, p2, p3, t) {
 }
 
 // Curve of one end loop in lat/lon. The loop starts at the right-hand track end, leaves along
-// the outward direction, turns round a circle and returns to the left-hand track end. Its
-// shape matches the offset track ends so there is no step at the joint.
+// the outward direction, turns round and returns to the left-hand track end. It is widest at
+// the middle of its depth (where the flare is applied), then rounds back to the turning point.
+// Its shape matches the offset track ends so there is no step at the joint.
 function endLoopPolyline(polyline, end, spacingM, cfg) {
     const proj = makeProjection(polyline.map(([lat, lon]) => ({ lat, lon })));
     const ptsM = polyline.map(([lat, lon]) => proj.toM(lat, lon));
@@ -714,25 +720,40 @@ function endLoopPolyline(polyline, end, spacingM, cfg) {
         const forward = unit(sub(ptsM[1], endpoint));
         outward = { x: -forward.x, y: -forward.y };
     }
-    // v is to the right of the outward direction. P0 is on that side, P3 on the other side.
+    // v is to the right of the outward direction. The loop starts on that side and ends on the other.
     const v = { x: outward.y, y: -outward.x };
     const half = spacingM / 2;
-    const depth = Math.max(cfg.depthM, half);
-    const radius = half + Math.max(cfg.flareM, 0);
-    const kappa = 0.5522847498;
-    const along = Math.max(depth - radius, 0) + kappa * radius;
-    const across = kappa * radius;
-    const p0 = add(endpoint, mul(v, half));
-    const p3 = add(endpoint, mul(v, -half));
-    const apex = add(endpoint, mul(outward, depth));
-    const p1 = add(p0, mul(outward, along));
-    const p2 = add(apex, mul(v, across));
-    const p4 = add(apex, mul(v, -across));
-    const p5 = add(p3, mul(outward, along));
-    const steps = 16;
-    const out = [];
-    for (let i = 0; i <= steps; i++) out.push(cubicBezierPoint(p0, p1, p2, apex, i / steps));
-    for (let i = 1; i <= steps; i++) out.push(cubicBezierPoint(apex, p4, p5, p3, i / steps));
+    const depth = Math.max(Number(cfg.depthM) || 0, 0.5);
+    const flare = Math.max(Number(cfg.flareM) || 0, 0);
+    const offset = Number.isFinite(Number(cfg.offsetM)) ? Number(cfg.offsetM) : 0;
+    const halfWidth = half + flare;
+    const mid = depth / 2;
+    const smooth = (t) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); };
+    const at = (s, lateral) => add(endpoint, add(mul(outward, s), mul(v, lateral)));
+    // The loop grows to its widest point at half depth, then turns round in an elliptical nose.
+    // The centre line shifts smoothly by offsetM so the loop leaves the track ends along the line.
+    const profileAt = (s) => {
+        let widthM;
+        if (s <= mid) {
+            widthM = 2 * (half + flare * smooth(s / mid));
+        } else {
+            const u = (s - mid) / (depth - mid);
+            widthM = 2 * halfWidth * Math.sqrt(Math.max(0, 1 - u * u));
+        }
+        const centre = offset * smooth(s / depth);
+        return { right: centre + widthM / 2, left: centre - widthM / 2 };
+    };
+    const steps = Math.max(24, Math.ceil(depth / 0.75));
+    const right = [];
+    const left = [];
+    for (let i = 0; i <= steps; i++) {
+        const s = depth * (i / steps);
+        const profile = profileAt(s);
+        right.push(at(s, profile.right));
+        left.push(at(s, profile.left));
+    }
+    const out = right.slice();
+    for (let i = steps - 1; i >= 0; i--) out.push(left[i]);
     return out.map(p => proj.toLatLon(p));
 }
 
@@ -1189,12 +1210,17 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
         return { ok: true, points, lengthM: hi - lo };
     };
     const centrePathBetween = pathBetween;
-    const directedPathBetween = (fromChainageM, toChainageM) => {
+    const directedPathBetween = (fromChainageM, toChainageM, side = 0) => {
         const result = centrePathBetween(fromChainageM, toChainageM);
         if (!result.ok || line.doubleTrack !== true) return result;
-        // A double track runs on the right-hand track of the travel direction. The chainage
-        // stays measured along the centreline, so stops and switches keep their values.
-        return { ...result, points: offsetPolylineM(result.points, DOUBLE_TRACK_SPACING_M / 2) };
+        // The chainage stays measured along the centreline, so stops and switches keep their values.
+        // side is the physical track: +1 right of the line direction, -1 left of it. Without a
+        // side, the path runs on the right-hand track of the travel direction.
+        const a = Number(fromChainageM) || 0;
+        const b = Number(toChainageM) || 0;
+        const half = DOUBLE_TRACK_SPACING_M / 2;
+        const offsetM = (side === 1 || side === -1) ? side * (b >= a ? 1 : -1) * half : half;
+        return { ...result, points: offsetPolylineM(result.points, offsetM) };
     };
     const connectorByEnd = new Map(lineEndConnectorPolylines(line, geometry).map(item => {
         let loopLengthM = 0;
@@ -1206,24 +1232,29 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
     // A path that runs through the end loop at one end: it goes out along the right-hand track
     // to the line end, round the loop onto the other track, and comes back on that track.
     // Chainage stays metres on the centreline; the loop adds only travel length.
-    const pathThroughLoop = (fromChainageM, toChainageM, loopEnd) => {
+    const pathThroughLoop = (fromChainageM, toChainageM, loopEnd, startSide = 0) => {
         const connector = connectorByEnd.get(loopEnd);
         if (!connector) return { ok: false, points: [], lengthM: 0 };
         const a = clamp(Number(fromChainageM) || 0, 0, lengthM);
         const b = clamp(Number(toChainageM) || 0, 0, lengthM);
+        // The connector runs from the right-hand track of the outward direction to the other track.
+        // Choosing the stop's side may need the opposite travel direction along the same loop.
+        const connectorStartSide = loopEnd === 'end' ? 1 : -1;
+        const outgoingSide = (startSide === 1 || startSide === -1) ? startSide : connectorStartSide;
+        const lineEndC = loopEnd === 'end' ? lengthM : 0;
         const points = [];
         let total = 0;
         const append = (list) => { for (const p of list) appendUnique(points, p); };
-        const addTrack = (fromC, toC) => {
-            const slice = centrePathBetween(fromC, toC);
+        const addTrack = (fromC, toC, side) => {
+            const slice = directedPathBetween(fromC, toC, side);
             if (!slice.ok || !slice.points.length) return;
             total += slice.lengthM;
-            append(offsetPolylineM(slice.points, DOUBLE_TRACK_SPACING_M / 2));
+            append(slice.points);
         };
-        addTrack(a, loopEnd === 'end' ? lengthM : 0);
-        append(connector.points);
+        addTrack(a, lineEndC, outgoingSide);
+        append(outgoingSide === connectorStartSide ? connector.points : connector.points.slice().reverse());
         total += connector.lengthM;
-        addTrack(loopEnd === 'end' ? lengthM : 0, b);
+        addTrack(lineEndC, b, -outgoingSide);
         return points.length >= 2 ? { ok: true, points, lengthM: total, viaLoop: loopEnd } : { ok: false, points: [], lengthM: 0 };
     };
     const project = (lat, lon) => {
@@ -1239,7 +1270,10 @@ export function buildTrackPathSampler(line, curveRule, routeSpeedKmH = 20) {
             if (!best || d < best.distanceM) {
                 const segLen = cumulative[i] - cumulative[i - 1];
                 const [la, lo] = proj.toLatLon(foot);
-                best = { lat: la, lon: lo, chainageM: cumulative[i - 1] + t * segLen, distanceM: d };
+                const dir = unit(ab);
+                const right = { x: dir.y, y: -dir.x };
+                const signedOffsetM = dot(sub(q, foot), right);
+                best = { lat: la, lon: lo, chainageM: cumulative[i - 1] + t * segLen, distanceM: d, signedOffsetM };
             }
         }
         return best ? { ok: true, ...best } : { ok: false, reason: 'the line has no shape' };
@@ -1469,11 +1503,21 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
         const lo = Math.min(entry.enterChainageM, entry.exitChainageM);
         const hi = Math.max(entry.enterChainageM, entry.exitChainageM);
         const info = { ...position, chainageM: clamp(position.chainageM, lo, hi) };
+        // Which side of a double track line the stop is attached to: +1 right, -1 left.
+        // A legacy stop on the centreline has no side, so routing keeps the right-hand track.
+        if (entry.line.doubleTrack === true) {
+            const stop = stopDb && stopDb[stopId];
+            const projected = stop ? entry.sampler.project(Number(stop.lat), Number(stop.lon)) : null;
+            const lateralM = projected && projected.ok ? Number(projected.signedOffsetM) : 0;
+            info.side = Math.abs(lateralM) < 0.25 ? 0 : (lateralM > 0 ? 1 : -1);
+        } else {
+            info.side = 0;
+        }
         stopCache.set(stopId, info);
         return info;
     };
-    const slicePiece = (entry, fromChainageM, toChainageM) => {
-        const slice = entry.sampler.pathBetween(fromChainageM, toChainageM);
+    const slicePiece = (entry, fromChainageM, toChainageM, side = 0) => {
+        const slice = entry.sampler.pathBetween(fromChainageM, toChainageM, side);
         return slice && slice.ok ? slice.points : null;
     };
     const joinPieces = (pieces) => {
@@ -1506,6 +1550,22 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
         }
         return null;
     };
+    // A stop pair on different tracks turns round at the line end the route arrives at, so the
+    // path can cross through the end loop. With no previous stop, use the nearer line end.
+    const sideChangeLoopEnd = (fromStopId, toStopId, from, to) => {
+        if (from.index !== to.index) return null;
+        const entry = entries[from.index];
+        if (!entry || !entry.ok || entry.line.doubleTrack !== true) return null;
+        for (let i = 1; i + 1 < stopOrder.length; i++) {
+            if (stopOrder[i] !== fromStopId || stopOrder[i + 1] !== toStopId) continue;
+            const prev = stopInfo(stopOrder[i - 1]);
+            if (!prev || prev.index !== from.index) continue;
+            const arrived = from.chainageM - prev.chainageM;
+            if (arrived > 1e-6) return 'end';
+            if (arrived < -1e-6) return 'start';
+        }
+        return from.chainageM <= entry.sampler.lengthM / 2 ? 'start' : 'end';
+    };
     const firstOk = entries.find(entry => entry.ok) || null;
     return {
         mode,
@@ -1529,14 +1589,32 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
             if (from.index === to.index) {
                 const entry = entries[from.index];
                 if (!entry || !entry.ok) return null;
-                // A route that reverses at a stop goes on to the nearest line end and turns
-                // round there through the end loop, so it comes back on the other track.
-                const loopEnd = reversalLoopEnd(fromStopId, toStopId, from, to);
-                if (loopEnd) {
-                    const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd);
-                    if (via.ok && via.points.length >= 2) return via.points;
+                const fromSide = from.side || 0;
+                const toSide = to.side || 0;
+                const bothSides = fromSide !== 0 && toSide !== 0;
+                if (entry.line.doubleTrack === true) {
+                    if (bothSides && fromSide !== toSide) {
+                        // The two stops sit on different tracks: go out to the line end and come
+                        // back through the end loop onto the track of the arrival stop.
+                        const loopEnd = sideChangeLoopEnd(fromStopId, toStopId, from, to);
+                        if (loopEnd) {
+                            const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd, fromSide);
+                            if (via.ok && via.points.length >= 2) return via.points;
+                        }
+                    } else if (!bothSides) {
+                        // Legacy centreline stops: a reversal at a stop goes on to the nearest
+                        // line end and turns round there through the end loop.
+                        const loopEnd = reversalLoopEnd(fromStopId, toStopId, from, to);
+                        if (loopEnd) {
+                            const startSide = fromSide || (loopEnd === 'end' ? 1 : -1);
+                            const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd, startSide);
+                            if (via.ok && via.points.length >= 2) return via.points;
+                        }
+                    }
                 }
-                const slice = entry.sampler.pathBetween(from.chainageM, to.chainageM);
+                // A stop attached to a side keeps the route on that side's track.
+                const side = fromSide || toSide || 0;
+                const slice = entry.sampler.pathBetween(from.chainageM, to.chainageM, side);
                 return slice.ok && slice.points.length >= 2 ? slice.points : null;
             }
             const loIndex = Math.min(from.index, to.index);
@@ -1544,17 +1622,17 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
             for (let i = loIndex; i < hiIndex; i++) if (switchProblems[i]) return null;
             const pieces = [];
             if (from.index < to.index) {
-                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].exitChainageM));
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].exitChainageM, from.side));
                 for (let i = from.index + 1; i < to.index; i++) {
                     pieces.push(slicePiece(entries[i], entries[i].enterChainageM, entries[i].exitChainageM));
                 }
-                pieces.push(slicePiece(entries[to.index], entries[to.index].enterChainageM, to.chainageM));
+                pieces.push(slicePiece(entries[to.index], entries[to.index].enterChainageM, to.chainageM, to.side));
             } else {
-                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].enterChainageM));
+                pieces.push(slicePiece(entries[from.index], from.chainageM, entries[from.index].enterChainageM, from.side));
                 for (let i = from.index - 1; i > to.index; i--) {
                     pieces.push(slicePiece(entries[i], entries[i].exitChainageM, entries[i].enterChainageM));
                 }
-                pieces.push(slicePiece(entries[to.index], entries[to.index].exitChainageM, to.chainageM));
+                pieces.push(slicePiece(entries[to.index], entries[to.index].exitChainageM, to.chainageM, to.side));
             }
             if (pieces.some(piece => piece === null)) return null;
             return joinPieces(pieces);
@@ -1717,8 +1795,9 @@ export function routeCurveCapKmH(route, curveRules, trackLines, routeSpeedKmH) {
     return cap;
 }
 
-// Point at a distance along the line. Used by stops and connected points.
-export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) {
+// Point at a distance along the line. Used by stops and connected points. side (+1 right of the
+// line direction, -1 left) places the point on that track of a double track line; 0 is centreline.
+export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20, side = 0) {
     const geometry = buildTrackGeometry(line, curveRule, routeSpeedKmH);
     if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
     const pts = geometry.polyline;
@@ -1726,12 +1805,19 @@ export function pointAtChainage(line, curveRule, chainageM, routeSpeedKmH = 20) 
     const proj = makeProjection(pts.map(([la, lo]) => ({ lat: la, lon: lo })));
     const ms = pts.map(([la, lo]) => proj.toM(la, lo));
     const want = clamp(Number(chainageM) || 0, 0, geometry.lengthM);
+    const onTrack = line && line.doubleTrack === true && (side === 1 || side === -1);
+    const half = DOUBLE_TRACK_SPACING_M / 2;
     let chain = 0;
     for (let i = 1; i < ms.length; i++) {
         const segLen = len(sub(ms[i], ms[i - 1]));
         if (chain + segLen >= want || i === ms.length - 1) {
             const t = segLen > 0 ? clamp((want - chain) / segLen, 0, 1) : 0;
-            const p = add(ms[i - 1], mul(sub(ms[i], ms[i - 1]), t));
+            const ab = sub(ms[i], ms[i - 1]);
+            let p = add(ms[i - 1], mul(ab, t));
+            if (onTrack) {
+                const dir = unit(ab);
+                p = add(p, mul({ x: dir.y, y: -dir.x }, side * half));
+            }
             const [lat, lon] = proj.toLatLon(p);
             return { ok: true, lat, lon, chainageM: want };
         }
@@ -1811,7 +1897,8 @@ export function syncRouteStopsWithLines(route, stopDb, curveRules, trackLines, r
     return { ok: true, attached };
 }
 
-// Nearest point on a line to a location, by distance along the sampled geometry.
+// Nearest point on a line to a location, by distance along the sampled geometry. On a double
+// track line the stop attaches to the closer track (right on a tie); chainage stays centreline.
 export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
     const geometry = prebuiltGeometry || buildTrackGeometry(line, curveRule, routeSpeedKmH);
     if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
@@ -1819,6 +1906,10 @@ export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20,
     if (pts.length < 2) return { ok: false, reason: 'the line has no shape' };
     const proj = makeProjection(pts.map(([la, lo]) => ({ lat: la, lon: lo })));
     const q = proj.toM(Number(lat), Number(lon));
+    const doubleTrack = line && line.doubleTrack === true;
+    const half = DOUBLE_TRACK_SPACING_M / 2;
+    // Right track first so an exactly centred stop takes the right-hand side.
+    const bases = doubleTrack ? [half, -half] : [0];
     let best = null;
     let chain = 0;
     for (let i = 1; i < pts.length; i++) {
@@ -1826,15 +1917,26 @@ export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20,
         const b = proj.toM(pts[i][0], pts[i][1]);
         const ab = sub(b, a);
         const l2 = dot(ab, ab);
-        const t = l2 > 0 ? clamp(dot(sub(q, a), ab) / l2, 0, 1) : 0;
-        const foot = add(a, mul(ab, t));
-        const d = len(sub(q, foot));
         const segLen = Math.sqrt(l2);
-        if (!best || d < best.distanceM) {
-            best = { distanceM: d, foot, chainageM: chain + t * segLen };
+        const dir = unit(ab);
+        const normal = { x: dir.y, y: -dir.x };
+        for (const base of bases) {
+            const a2 = add(a, mul(normal, base));
+            const b2 = add(b, mul(normal, base));
+            const ab2 = sub(b2, a2);
+            const l22 = dot(ab2, ab2);
+            const t = l22 > 0 ? clamp(dot(sub(q, a2), ab2) / l22, 0, 1) : 0;
+            const foot = add(a2, mul(ab2, t));
+            const d = len(sub(q, foot));
+            if (!best || d < best.distanceM - 1e-9) {
+                best = {
+                    distanceM: d, foot, chainageM: chain + t * segLen,
+                    side: doubleTrack ? (base > 0 ? 1 : -1) : 0
+                };
+            }
         }
         chain += segLen;
     }
     const [la, lo] = proj.toLatLon(best.foot);
-    return { ok: true, lat: la, lon: lo, chainageM: best.chainageM, distanceM: best.distanceM };
+    return { ok: true, lat: la, lon: lo, chainageM: best.chainageM, distanceM: best.distanceM, side: best.side };
 }

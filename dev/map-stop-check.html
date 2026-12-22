@@ -37,6 +37,7 @@ import { defaultCurveRules } from '../trackModel.js';
 import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
+import { drawAllRoutes, trackGeometryLayer } from '../mapLayers.js';
 import '../mapInteraction.js';
 
 const rows = document.getElementById('rows');
@@ -181,6 +182,15 @@ async function run() {
         return 'stop keeps the clicked point';
     });
 
+    record('saved track lines show on the map while the editor is closed', () => {
+        drawAllRoutes();
+        const layers = trackGeometryLayer.getLayers();
+        assert(layers.length > 0, 'expected saved line geometry on the map with the editor closed');
+        const pale = layers.find(l => l.options && l.options.dashArray === '5 5' && Math.abs(Number(l.options.opacity) - 0.22) < 1e-6);
+        assert(pale, 'the geometry must use the pale dashed style of the editor background lines');
+        return `${layers.length} polyline(s) drawn in the pale dashed style`;
+    });
+
     // No active route: the click makes an orphan, and an orphan stays a bus stop.
     state.activeRouteName = null;
     state._activeRouteMine = false;
@@ -208,7 +218,11 @@ async function run() {
     setInteractionModeState('default');
     const { openGeometryEditor } = await import('../trackEditor.js');
     openGeometryEditor({ mode: 'railroad' });
-    await wait(20);
+    await wait(60);
+    record('the editor preview owns the geometry view while the editor is open', () => {
+        assert(trackGeometryLayer.getLayers().length === 0, 'the always-on geometry layer must be empty while the editor is open');
+        return 'background geometry layer hidden; editor preview shown';
+    });
     const pointTool = document.getElementById('te_tool_point');
     const stopTool = document.getElementById('te_tool_stop');
     const moveTool = document.getElementById('te_tool_move');
@@ -535,11 +549,13 @@ async function run() {
     const startDepth = document.getElementById('te_loop_start_depth');
     const endDepth = document.getElementById('te_loop_end_depth');
     const endFlare = document.getElementById('te_loop_end_flare');
+    const endOffset = document.getElementById('te_loop_end_offset');
     if (startCheck) { startCheck.checked = true; startCheck.dispatchEvent(new Event('change', { bubbles: true })); }
     if (endCheck) { endCheck.checked = true; endCheck.dispatchEvent(new Event('change', { bubbles: true })); }
     await wait(30);
     if (endDepth) { endDepth.value = '20'; endDepth.dispatchEvent(new Event('input', { bubbles: true })); }
     if (endFlare) { endFlare.value = '6'; endFlare.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (endOffset) { endOffset.value = '4'; endOffset.dispatchEvent(new Event('input', { bubbles: true })); }
     await wait(60);
     const loopSummary = (document.getElementById('te_summary') || {}).textContent || '';
     const loopPreviewCount = [...document.querySelectorAll('#map path')].filter(p => {
@@ -551,14 +567,14 @@ async function run() {
     await wait(80);
     const savedLoop = state.trackLines[state.trackLines.length - 1];
     record('double track end loops can be set, resized, previewed and saved', () => {
-        assert(startCheck && endCheck && startDepth && endDepth && endFlare, 'the editor must offer loop checkboxes and depth/flare inputs');
+        assert(startCheck && endCheck && startDepth && endDepth && endFlare && endOffset, 'the editor must offer loop checkboxes and depth/flare/offset inputs');
         assert(/start loop/.test(loopSummary) && /end loop/.test(loopSummary), `the summary must name both loops: ${loopSummary}`);
         assert(loopPreviewCount > 0, 'the preview must draw the tracks and loops');
         assert(state.trackLines.length === linesBeforeLoops + 1, 'a double track line with loops must save');
         assert(savedLoop && savedLoop.id !== 'line_check' && savedLoop.doubleTrack === true, 'expected a saved double track line');
         assert(savedLoop.endLoops && savedLoop.endLoops.start && savedLoop.endLoops.end, 'both end loops must be saved');
-        assert(savedLoop.endLoops.start.depthM === 12 && savedLoop.endLoops.start.flareM === 0, 'the start loop keeps its default size');
-        assert(savedLoop.endLoops.end.depthM === 20 && savedLoop.endLoops.end.flareM === 6, 'the end loop keeps its typed size');
+        assert(savedLoop.endLoops.start.depthM === 12 && savedLoop.endLoops.start.flareM === 0 && savedLoop.endLoops.start.offsetM === 0, 'the start loop keeps its default size');
+        assert(savedLoop.endLoops.end.depthM === 20 && savedLoop.endLoops.end.flareM === 6 && savedLoop.endLoops.end.offsetM === 4, 'the end loop keeps its typed size and offset');
         assert(savedLoop.nodes.length === 2, `expected 2 points, got ${savedLoop.nodes.length}`);
         return 'loops saved: start 12/0, end 20/6; chainage stays on the centreline';
     });
@@ -827,6 +843,43 @@ async function run() {
         assert(savedLineAfter === savedLineBefore, 'the saved line changed after re-open and Move a stop');
         return 'same saved node and segment data';
     });
+
+    // Delete line removes the saved line completely, clears route and connection references and
+    // hides the button for a new unsaved line.
+    const deleteLine = JSON.parse(JSON.stringify(state.trackLines.find(l => l && l.id === 'line_check')));
+    deleteLine.id = 'delete_me';
+    deleteLine.name = 'Delete me';
+    state.trackLines.push(deleteLine);
+    state.operators.TestOp.routes.D0 = {
+        number: 'D0', name: 'Delete check route', mode: 'tram', lines: [{ lineId: 'delete_me' }],
+        stopPositions: {}, stopRefs: [], visible: true, category: 'current', color: '0d6efd'
+    };
+    openGeometryEditor({ mode: 'tram' });
+    await wait(40);
+    const deleteBtnNew = document.getElementById('te_delete_line');
+    const deleteHiddenOnNew = !deleteBtnNew || deleteBtnNew.style.display === 'none';
+    const deleteSelect = document.getElementById('te_line');
+    deleteSelect.value = 'delete_me';
+    deleteSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(80);
+    const deleteBtn = document.getElementById('te_delete_line');
+    const deleteInputName = document.getElementById('te_name');
+    document.getElementById('te_delete_line')?.click();
+    await wait(200);
+    record('Delete line removes a saved line completely and clears its references', () => {
+        assert(deleteHiddenOnNew, 'Delete line must stay hidden for a new unsaved line');
+        assert(deleteBtn && deleteBtn.style.display !== 'none', 'Delete line must show for a saved line');
+        assert(deleteInputName && deleteInputName.value === 'Delete me', 'the selected line must load in the editor');
+        assert(!state.trackLines.some(l => l && l.id === 'delete_me'), 'the deleted line must leave state.trackLines');
+        assert(!state.operators.TestOp.routes.D0.lines, 'the route must lose its reference to the deleted line');
+        assert(state.trackLines.some(l => l && l.id === 'line_check'), 'other saved lines must stay');
+        assert(!document.getElementById('trackEditorModal')?.classList.contains('show'), 'the editor must close after deleting the line');
+        assert(trackGeometryLayer.getLayers().length > 0, 'remaining saved lines must show on the map after closing');
+        return 'line removed from state, route reference cleared, editor closed';
+    });
+    delete state.operators.TestOp.routes.D0;
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
 
     // A large inventory stays on the canvas except stops in the Move a stop viewport and the active
     // route. Those visible stops stay draggable DOM markers, so the map cannot hang on thousands of

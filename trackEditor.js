@@ -28,7 +28,7 @@ import {
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
     lineTrackPolylines, isLoopGeometry, lineIsClosedLoop, lineEndLoopsOf, lineEndConnectorPolylines, lineCrossoverPolylines,
-    DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
+    DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_LOOP_OFFSET_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
     cleanEndLoopConfig, cleanCrossoverList,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
     profileCurveEndpointFromStart, scaleProfileCurvatures, cleanCurveProfile, defaultSpiralM,
@@ -210,10 +210,12 @@ function ensureModal() {
                 <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_start" type="checkbox"> Loop at start</label>
                 <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_start_depth" type="number" min="1" step="1" style="width:60px"> m</label>
                 <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_start_flare" type="number" min="0" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;">offset <input id="te_loop_start_offset" type="number" step="1" style="width:60px"> m</label>
                 <span style="width:10px"></span>
                 <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_end" type="checkbox"> Loop at end</label>
                 <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_end_depth" type="number" min="1" step="1" style="width:60px"> m</label>
                 <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_end_flare" type="number" min="0" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;">offset <input id="te_loop_end_offset" type="number" step="1" style="width:60px"> m</label>
               </div>
               <div id="te_crossovers_row" style="display:none; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px;">
                 <span>Crossovers:</span>
@@ -226,6 +228,7 @@ function ensureModal() {
               <div id="te_status" style="font-size:12px; white-space:pre-line;"></div>
               <div id="te_summary" style="font-size:12px; color:#495057;"></div>
               <div class="modal-actions">
+                <button id="te_delete_line" class="cancel-btn" type="button" style="color:#c92a2a; display:none;">Delete line</button>
                 <button id="te_cancel" class="cancel-btn" type="button">Cancel</button>
                 <button id="te_save_blueprint" class="cancel-btn" type="button" title="Save this line even when it has open ends. Routes can use it.">Save as blueprint</button>
                 <button id="te_save" class="confirm-btn" type="button">Save line</button>
@@ -545,9 +548,11 @@ function syncLoopControls() {
         const check = document.getElementById(`te_loop_${end}`);
         const depth = document.getElementById(`te_loop_${end}_depth`);
         const flare = document.getElementById(`te_loop_${end}_flare`);
+        const offset = document.getElementById(`te_loop_${end}_offset`);
         if (check) check.checked = !!cfg;
         if (depth) { depth.disabled = !cfg; depth.value = cfg ? cfg.depthM : DOUBLE_TRACK_LOOP_DEPTH_M; }
         if (flare) { flare.disabled = !cfg; flare.value = cfg ? cfg.flareM : DOUBLE_TRACK_LOOP_FLARE_M; }
+        if (offset) { offset.disabled = !cfg; offset.value = cfg ? cfg.offsetM : DOUBLE_TRACK_LOOP_OFFSET_M; }
     }
 }
 
@@ -563,9 +568,11 @@ function toggleLoop(end, on) {
     } else {
         const depthEl = document.getElementById(`te_loop_${end}_depth`);
         const flareEl = document.getElementById(`te_loop_${end}_flare`);
+        const offsetEl = document.getElementById(`te_loop_${end}_offset`);
         editor.endLoops[end] = cleanEndLoopConfig({
             depthM: Number(depthEl && depthEl.value),
-            flareM: Number(flareEl && flareEl.value)
+            flareM: Number(flareEl && flareEl.value),
+            offsetM: Number(offsetEl && offsetEl.value)
         });
     }
     syncLoopControls();
@@ -606,6 +613,11 @@ function syncCrossoverControls() {
         length <input type="number" data-cross-field="lengthM" data-cross-index="${i}" min="1" step="1" value="${item.lengthM}" style="width:60px"> m
         <button type="button" class="cancel-btn" data-cross-remove="${i}" style="padding:2px 7px;">Remove</button>
     </span>`).join('');
+}
+
+function syncDeleteLineButton() {
+    const btn = document.getElementById('te_delete_line');
+    if (btn) btn.style.display = editor && editor.lineId ? '' : 'none';
 }
 
 function syncDoubleTrackControls() {
@@ -1643,6 +1655,7 @@ function wireModal() {
     modal.addEventListener('click', (ev) => {
         if (!editor) return;
         if (ev.target.id === 'te_cancel') { closeGeometryEditor(); return; }
+        if (ev.target.id === 'te_delete_line') { deleteTrackEditorLine(); return; }
         if (ev.target.id === 'te_save') { saveTrackEditor(); return; }
         if (ev.target.id === 'te_save_blueprint') { saveTrackEditor({ blueprint: true }); return; }
         const toolBtn = ev.target.closest && ev.target.closest('[data-te-tool]');
@@ -1748,9 +1761,10 @@ function wireModal() {
             changeCrossoverField(Number(t.getAttribute('data-cross-index')), t.getAttribute('data-cross-field'), t.value);
             return;
         }
-        if (/^te_loop_(start|end)_(depth|flare)$/.test(t.id || '')) {
+        if (/^te_loop_(start|end)_(depth|flare|offset)$/.test(t.id || '')) {
             const parts = t.id.split('_');
-            changeLoopField(parts[2], parts[3] === 'depth' ? 'depthM' : 'flareM', t.value);
+            const field = parts[3] === 'depth' ? 'depthM' : parts[3] === 'flare' ? 'flareM' : 'offsetM';
+            changeLoopField(parts[2], field, t.value);
             return;
         }
         if (t.id === 'te_speed') {
@@ -1862,6 +1876,7 @@ function loadEditor({ mode, existing }) {
     const doubleInput = document.getElementById('te_double');
     if (doubleInput) doubleInput.checked = editor.doubleTrack === true;
     syncDoubleTrackControls();
+    syncDeleteLineButton();
     commitDraftBaseline();
     renderTables();
     renderRules();
@@ -2483,7 +2498,12 @@ async function saveTrackEditor(options = {}) {
                     if (!position || position.lineId !== targetLine.id) continue;
                     const stop = state.stopDatabase[id];
                     if (!stop) continue;
-                    const movedPoint = pointAtChainage(targetLine, targetRule, position.chainageM, targetSpeed);
+                    let side = 0;
+                    if (targetLine.doubleTrack === true) {
+                        const sideSnap = projectStopOnLine(targetLine, targetRule, stop.lat, stop.lon, targetSpeed);
+                        side = sideSnap.ok ? sideSnap.side : 1;
+                    }
+                    const movedPoint = pointAtChainage(targetLine, targetRule, position.chainageM, targetSpeed, side);
                     if (movedPoint.ok) { stop.lat = movedPoint.lat; stop.lon = movedPoint.lon; moved++; }
                 }
                 if ('lineId' in route || 'stopChainage' in route) setRouteLineData(route, sequence, positions);
@@ -2530,6 +2550,7 @@ async function saveTrackEditor(options = {}) {
     }).catch(() => {});
     editor.lineId = savedId;
     editor.name = name;
+    syncDeleteLineButton();
     commitDraftBaseline();
     const title = document.getElementById('te_title');
     if (title) title.innerText = 'Edit custom track line';
@@ -2549,6 +2570,72 @@ async function saveTrackEditor(options = {}) {
         status.innerText = notes.length ? `${head} ${notes.join('; ')}.` : head;
     }
     return { ok: true, lineId: savedId, line, blueprint: asBlueprint, movedStops, attachedStops, movedConnected: sync.changed };
+}
+
+// Remove a saved line from the workspace and its storage completely. Route references and
+// connection links to the line are cleared so no dead reference stays behind.
+async function deleteTrackEditorLine() {
+    if (!editor || !editor.lineId) {
+        setStatusText('Save the line before you delete it.', '#856404');
+        return { ok: false, reason: 'no saved line' };
+    }
+    const lineId = editor.lineId;
+    const line = (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === lineId);
+    if (!line) {
+        setStatusText('This line is not saved in the workspace.', '#856404');
+        return { ok: false, reason: 'line not found' };
+    }
+    const name = line.name || lineId;
+    if (typeof window.confirm === 'function'
+        && !window.confirm(`Delete "${name}" completely? Routes using it will stop following it, and connected points will be detached.`)) {
+        return { ok: false, reason: 'cancelled' };
+    }
+    const previousLines = clone(state.trackLines);
+    const previousOperators = clone(state.operators || {});
+    state.trackLines = state.trackLines.filter(l => l && l.id !== lineId);
+    for (const other of state.trackLines) {
+        for (const node of Array.isArray(other.nodes) ? other.nodes : []) {
+            if (node && node.connection && node.connection.lineId === lineId) delete node.connection;
+        }
+    }
+    for (const opKey of Object.keys(state.operators || {})) {
+        const routes = (state.operators[opKey] && state.operators[opKey].routes) || {};
+        for (const routeKey of Object.keys(routes)) {
+            const route = routes[routeKey];
+            if (!route || typeof route !== 'object') continue;
+            if (Array.isArray(route.lines)) {
+                const kept = route.lines.filter(entry => !(entry && entry.lineId === lineId));
+                if (kept.length) route.lines = kept; else delete route.lines;
+            }
+            if (route.lineId === lineId) {
+                delete route.lineId;
+                delete route.stopChainage;
+            }
+            if (route.stopPositions && typeof route.stopPositions === 'object') {
+                for (const stopId of Object.keys(route.stopPositions)) {
+                    const row = route.stopPositions[stopId];
+                    if (row && row.lineId === lineId) delete route.stopPositions[stopId];
+                }
+                if (!Object.keys(route.stopPositions).length) delete route.stopPositions;
+            }
+        }
+    }
+    let saved = true;
+    try {
+        saved = await saveState(false, { immediate: true });
+    } catch (error) {
+        console.warn('[geometry] delete save failed', error);
+        saved = false;
+    }
+    if (saved === false) {
+        state.trackLines = previousLines;
+        state.operators = previousOperators;
+        setStatusText('Line not deleted. The workspace could not be saved.', '#c92a2a');
+        return { ok: false, reason: 'the workspace did not save this deletion', lineId };
+    }
+    try { window.updateUI && window.updateUI(); } catch (_) {}
+    closeGeometryEditor({ force: true });
+    return { ok: true, deletedLineId: lineId };
 }
 
 // Helpers Route Settings uses to show the line picker and stop chainage.

@@ -7,6 +7,7 @@
 export { map } from './leaflet.js';
 export {
     globalMarkerLayer,
+    trackGeometryLayer,
     catchmentLayer,
     popupCatchmentLayer,
     waypointIcon,

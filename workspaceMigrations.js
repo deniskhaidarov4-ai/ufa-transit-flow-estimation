@@ -618,6 +618,13 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
         return payload;
+    },
+    // v38 -> v39: an end loop may carry offsetM. Old loops read offset 0, so the repair through
+    // the normaliser adds only the default field. No node, segment or chainage moves.
+    38: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
+        return payload;
     }
 };
 

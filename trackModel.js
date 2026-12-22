@@ -6,7 +6,7 @@
 // track line keeps one centreline for nodes, segments and chainage. Two parallel tracks are
 // derived from that centreline, so every stop chainage keeps the same value. An optional end
 // loop joins the two tracks at the start or the end: `endLoops: { start?, end? }`, each
-// { depthM, flareM }. Optional mid-line crossovers join the tracks at a chosen chainage:
+// { depthM, flareM, offsetM }. Optional mid-line crossovers join the tracks at a chosen chainage:
 // `crossovers: [{ chainageM, lengthM }]`. Loops and crossovers are derived too; only their
 // position and size are stored.
 // A node is a point on the final line: { id, lat, lon, connection? }.

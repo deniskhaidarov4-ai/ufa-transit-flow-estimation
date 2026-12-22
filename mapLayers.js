@@ -21,13 +21,25 @@ import { getInteractionMode } from './interactionMode.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { busColourForLevel } from './busStyle.js';
 import { findWaypointPathTargets } from './waypointPaths.js';
-import { stopFitsRoute } from './transitModes.js';
+import { stopFitsRoute, normalizeMode } from './transitModes.js';
+import { normalizeCurveRules, defaultCurveRules } from './trackModel.js';
+import { buildTrackGeometry, lineTrackPolylines, lineEndConnectorPolylines, lineCrossoverPolylines } from './trackCurves.js';
 
 export { map };
 
 export const globalMarkerLayer = L.layerGroup().addTo(map);
 export const catchmentLayer = L.layerGroup().addTo(map);
 export const popupCatchmentLayer = L.layerGroup().addTo(map);
+
+// Saved custom track lines stay visible while the geometry editor is closed. They use the
+// same pale dashed look as the other lines shown inside the editor.
+const TRACK_GEOMETRY_PANE = 'trackGeometryPane';
+const TRACK_MODE_COLORS = { tram: '#dc3545', railroad: '#6f42c1', subway: '#0d6efd', ferry: '#0ca678' };
+if (map && typeof map.getPane === 'function' && !map.getPane(TRACK_GEOMETRY_PANE)) {
+    const pane = map.createPane(TRACK_GEOMETRY_PANE);
+    if (pane) pane.style.zIndex = '440';
+}
+export const trackGeometryLayer = L.layerGroup().addTo(map);
 
 // Bulk inventory markers and catchments draw on ONE canvas instead of one DOM
 // node each. A divIcon marker is an element with inline SVG plus drag and
@@ -731,6 +743,7 @@ export function updateAllLayerVisibilities() {
     if (!map.hasLayer(globalMarkerLayer)) map.addLayer(globalMarkerLayer);
     if (!map.hasLayer(catchmentLayer)) map.addLayer(catchmentLayer);
     if (!map.hasLayer(popupCatchmentLayer)) map.addLayer(popupCatchmentLayer);
+    if (!map.hasLayer(trackGeometryLayer)) map.addLayer(trackGeometryLayer);
 }
 
 function renderPopupData(s) {
@@ -933,9 +946,48 @@ export function drawActiveGridLayer() {
     if (needsRedraw) console.log(`[Grid overlay] Redrew ${layerType} (v${currentVersion})`);
 }
 
+function trackRuleFor(mode) {
+    const wanted = normalizeMode(mode);
+    if (wanted === 'ferry') return null;
+    const rules = normalizeCurveRules(state.curveRules);
+    return rules[wanted] || (defaultCurveRules()[wanted] || null);
+}
+
+// Draw every saved custom line in the pale dashed style the editor uses for other lines.
+// While the editor is open its own preview pane owns the geometry view.
+function drawTrackGeometry() {
+    trackGeometryLayer.clearLayers();
+    if (state._geometryEditorOpen) return;
+    const lines = Array.isArray(state.trackLines) ? state.trackLines : [];
+    const fallbackSpeed = Number(state.modelConstants && state.modelConstants.speedKmH) > 0
+        ? Number(state.modelConstants.speedKmH) : 20;
+    for (const line of lines) {
+        if (!line) continue;
+        const mode = normalizeMode(line.mode);
+        const color = TRACK_MODE_COLORS[mode] || '#0d6efd';
+        const geometry = buildTrackGeometry({ nodes: line.nodes || [], segments: line.segments || [] }, trackRuleFor(mode), fallbackSpeed);
+        const parts = geometry.ok
+            ? [
+                ...lineTrackPolylines(line, geometry),
+                ...lineCrossoverPolylines(line, geometry).map(item => item.points),
+                ...lineEndConnectorPolylines(line, geometry).map(item => item.points)
+            ]
+            : [(line.nodes || []).map(n => [Number(n.lat), Number(n.lon)])];
+        for (const points of parts) {
+            if (!Array.isArray(points) || points.length < 2) continue;
+            if (points.some(p => !p || !Number.isFinite(p[0]) || !Number.isFinite(p[1]))) continue;
+            L.polyline(points, {
+                pane: TRACK_GEOMETRY_PANE, color, weight: 3, opacity: 0.22,
+                dashArray: '5 5', interactive: false
+            }).addTo(trackGeometryLayer);
+        }
+    }
+}
+
 export function drawAllRoutes() {
     globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); popupCatchmentLayer.clearLayers();
     inventoryMarkerLayer.clearLayers();
+    drawTrackGeometry();
     drawActiveGridLayer();
 
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;

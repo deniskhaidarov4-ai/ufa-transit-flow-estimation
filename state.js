@@ -188,7 +188,10 @@ export { POI_CATEGORIES };
 // v38 = DOUBLE TRACK LINES (owner, 2026-12-21). A line may carry `doubleTrack: true`. The stored
 //      nodes, segments and stop chainages stay one centreline; the two parallel tracks are derived
 //      from it. An old line has no field and stays a single track, so its data does not move.
-export const SCHEMA_VERSION = 38;
+// v39 = END LOOP OFFSET (owner, 2026-12-22). Each end loop may carry `offsetM`, a sideways shift of
+//      its turning point from the track axis. Old loops have no field and read offset 0, so no
+//      shape or chainage moves.
+export const SCHEMA_VERSION = 39;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
