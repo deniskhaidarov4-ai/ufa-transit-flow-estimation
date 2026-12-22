@@ -231,6 +231,10 @@ function reportCacheKey(opKey, routeKey, od) {
     ].join('|');
 }
 
+export function clearRouteCapacityCache() {
+    reportCache.clear();
+}
+
 /** buildRouteCapacity(), memoised for the duration of one solve. Presentation only: no new maths. */
 export function routeCapacityReport(opKey, routeKey, od) {
     const key = reportCacheKey(opKey, routeKey, od);
@@ -286,31 +290,42 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         };
     }
 
-    const profile = buildRouteProfile(route);
-    // The cycle and the run clock must be the SAME clock. buildRouteProfile's path sums the typed
-    // links before the speed floor, so a physically impossible typed link would shorten the cycle
-    // here while the marker (vehiclePositions) lengthened it — a fleet-derived service would then
-    // expand to a different departure list than the one the map is driving. buildTrack applies the
-    // floor and the end-stop rule once; the capacity report reuses it.
-    const clockTrack = buildTrack(route, spec);
-    const path = clockTrack.path;
-    if (!path || !Number.isFinite(path.totalMinutes) || !(path.totalMinutes > 0)) {
-        return { available: false, routeKey, reason: 'this route has no drivable path, so it has no cycle' };
+    // Route-static pieces: the profile, track/path, expanded departures and assigned vehicle do not
+    // change when the reassignment loop moves riders between routes. The solver passes one Map for
+    // the duration of a single solve (options.staticCache); every other caller keeps its own fresh
+    // build. The shape cache below reuses leg clocks, leg indices and run start/end positions for
+    // the same leg list and departure window.
+    const staticCache = options && options.staticCache instanceof Map ? options.staticCache : null;
+    const staticKey = `${opKey}||${routeKey}`;
+    let statics = staticCache ? staticCache.get(staticKey) : null;
+    if (!statics) {
+        const profile = buildRouteProfile(route);
+        // The cycle and the run clock must be the SAME clock. buildRouteProfile's path sums the typed
+        // links before the speed floor, so a physically impossible typed link would shorten the cycle
+        // here while the marker (vehiclePositions) lengthened it — a fleet-derived service would then
+        // expand to a different departure list than the one the map is driving. buildTrack applies the
+        // floor and the end-stop rule once; the capacity report reuses it.
+        const clockTrack = buildTrack(route, spec);
+        const path = clockTrack.path;
+        if (!path || !Number.isFinite(path.totalMinutes) || !(path.totalMinutes > 0)) {
+            return { available: false, routeKey, reason: 'this route has no drivable path, so it has no cycle' };
+        }
+        const cycleMinutes = clockTrack.cycleMinutes;
+        const expanded = expandDepartures(spec, { cycleMinutes, rules: dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || null });
+        if (expanded.needsCycle) {
+            return {
+                available: false, routeKey,
+                reason: 'fleet-derived service needs a cycle, and this route has none yet'
+            };
+        }
+        if (!expanded.out.length) {
+            return { available: false, routeKey, reason: 'this service expands to no departures' };
+        }
+        const vehicle = findVehicle(state.vehicleLibrary, spec.vehicleId);
+        statics = { profile, clockTrack, path, cycleMinutes, expanded, vehicle };
+        if (staticCache) staticCache.set(staticKey, statics);
     }
-
-    const cycleMinutes = clockTrack.cycleMinutes;
-    const expanded = expandDepartures(spec, { cycleMinutes, rules: dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, route.mode) || null });
-    if (expanded.needsCycle) {
-        return {
-            available: false, routeKey,
-            reason: 'fleet-derived service needs a cycle, and this route has none yet'
-        };
-    }
-    if (!expanded.out.length) {
-        return { available: false, routeKey, reason: 'this service expands to no departures' };
-    }
-
-    const vehicle = findVehicle(state.vehicleLibrary, spec.vehicleId);
+    const { profile, clockTrack, path, expanded, vehicle } = statics;
     // The departures the SOLVER assumed for this window, not a second expansion: if the allocation
     // was solved without departures in this window, the panel must say so instead of inventing a
     // service that the allocation never saw. `capacityWindow` is recorded by the solver for exactly
@@ -331,15 +346,49 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         alight: (od.stopAlightings && od.stopAlightings[leg.index]) || {}
     }));
 
-    const stopOffsets = stopClockOffsets(route, path, profile.speedKmH, legs);
+    const legShape = od.legs.map(leg => `${leg.index}|${(leg.stopIds || []).join(',')}`).join(';');
+    const shapeKey = `${legShape}#${window.startMin}:${window.lengthMin}#${inWindow.join(',')}`;
+    let shape = staticCache && statics.shapes ? statics.shapes.get(shapeKey) : null;
+    if (!shape) {
+        const stopOffsets = stopClockOffsets(route, path, profile.speedKmH, legs);
+        // schema 22: od.departureMinutes are SLOTS at the route's first stop. Resolve each slot to the
+        // run it names and then to its numeric start/end position in the track's own stop list, so a
+        // run is credited only between them. No span anywhere -> null inputs and the old arithmetic.
+        const trackStopIds = clockTrack.stops.map(stop => stop.id);
+        const slotIndex = new Map();
+        expanded.out.forEach((minute, index) => { if (!slotIndex.has(minute)) slotIndex.set(minute, index); });
+        const spanStarts = [];
+        const spanEnds = [];
+        for (const minute of inWindow) {
+            const at = slotIndex.get(Number(minute));
+            if (at == null) { spanStarts.push(null); spanEnds.push(null); continue; }
+            const startId = expanded.starts[at];
+            const endId = expanded.ends[at];
+            spanStarts.push(startId ? trackStopIds.indexOf(String(startId)) : 0);
+            spanEnds.push(endId ? trackStopIds.lastIndexOf(String(endId)) : trackStopIds.length - 1);
+        }
+        const spansUsed = expanded.starts.some(Boolean) || expanded.ends.some(Boolean);
+        shape = {
+            stopOffsets,
+            stopIndices: stopIndicesFor(legs, clockTrack.stops),
+            spanStarts: spansUsed ? spanStarts : null,
+            spanEnds: spansUsed ? spanEnds : null,
+            legOrders: od.legs.map(leg => new Map((leg.stopIds || []).map((id, i) => [id, i])))
+        };
+        if (staticCache) {
+            if (!statics.shapes) statics.shapes = new Map();
+            if (statics.shapes.size > 8) statics.shapes.clear();
+            statics.shapes.set(shapeKey, shape);
+        }
+    }
     // Where each rider gets OFF, from the solver's own cells, restricted to pairs that lie inside one
     // leg and in travel order. This is what makes an alighting the people who actually boarded: with
     // only the per-stop totals, a rider refused at stop 5 still "alighted" at stop 20 and drained the
     // bus a leg early (owner spotted the consequence: "why does the segment list below show flow for
     // the segments you show as 0?"). Cells change no boarding total — they only say who is who.
     const floatCells = od.allocFloat || {};
-    const cellMatrix = od.legs.map(leg => {
-        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
+    const cellMatrix = od.legs.map((leg, position) => {
+        const order = shape.legOrders[position];
         const out = {};
         for (const [so, row] of Object.entries(floatCells)) {
             const i = order.get(so);
@@ -358,33 +407,16 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     // matrix: the values are the very cells perDepartureLoads() was handed.
     const cellByLeg = {};
     od.legs.forEach((leg, position) => { cellByLeg[leg.index] = cellMatrix[position] || {}; });
-    // schema 22: od.departureMinutes are SLOTS at the route's first stop. Resolve each slot to the
-    // run it names and then to its numeric start/end position in the track's own stop list, so a
-    // run is credited only between them. No span anywhere -> null inputs and the old arithmetic.
-    const trackStopIds = clockTrack.stops.map(stop => stop.id);
-    const slotIndex = new Map();
-    expanded.out.forEach((minute, index) => { if (!slotIndex.has(minute)) slotIndex.set(minute, index); });
-    const spanStarts = [];
-    const spanEnds = [];
-    for (const minute of inWindow) {
-        const at = slotIndex.get(Number(minute));
-        if (at == null) { spanStarts.push(null); spanEnds.push(null); continue; }
-        const startId = expanded.starts[at];
-        const endId = expanded.ends[at];
-        spanStarts.push(startId ? trackStopIds.indexOf(String(startId)) : 0);
-        spanEnds.push(endId ? trackStopIds.lastIndexOf(String(endId)) : trackStopIds.length - 1);
-    }
-    const spansUsed = expanded.starts.some(Boolean) || expanded.ends.some(Boolean);
     const loads = perDepartureLoads({
         legs,
         departures: inWindow,
         window,
         vehicle,
-        stopOffsets,
+        stopOffsets: shape.stopOffsets,
         cells: cellMatrix,
-        stopIndices: stopIndicesFor(legs, clockTrack.stops),
-        spanStarts: spansUsed ? spanStarts : null,
-        spanEnds: spansUsed ? spanEnds : null
+        stopIndices: shape.stopIndices,
+        spanStarts: shape.spanStarts,
+        spanEnds: shape.spanEnds
     });
     const capacity = windowCapacity(loads.runs, vehicle);
     // 2.4.5's reassignment loop needs the loads and the physical vehicle, not the fleet/duty report.

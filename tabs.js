@@ -299,14 +299,29 @@ function dataKey() {
 }
 
 export async function collectAnswerData({ force = false } = {}) {
+    // A load view needs current numbers. The cache key does not carry every model edit (a stop
+    // type toggle, for example), so ask the solver whether the allocation is fresh first.
+    let fresh = true;
+    try {
+        const mod = await import('./allocation.js');
+        fresh = typeof mod.allocationIsFresh === 'function' ? mod.allocationIsFresh() : true;
+    } catch (e) { fresh = true; }
+    if (!fresh && typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function') {
+        await window.ensureAllocationFresh();
+        try {
+            const mod = await import('./allocation.js');
+            fresh = typeof mod.allocationIsFresh === 'function' ? mod.allocationIsFresh() : true;
+        } catch (e) { fresh = true; }
+    }
     const key = dataKey();
-    if (!force && _dataSource && _dataSource.key === key) return _dataSource.value;
+    const allocSig = fresh ? (state.allocatedCache?.sig || '') : 'stale';
+    if (!force && fresh && _dataSource && _dataSource.key === key && _dataSource.allocSig === allocSig) return _dataSource.value;
     if (_buildPromise && _buildKey === key) return _buildPromise;
     _buildKey = key;
     const promise = (_buildPromise = buildAnswerData());
     try {
         const value = await promise;
-        _dataSource = { key, value };
+        _dataSource = { key, value, allocSig };
         return value;
     } finally {
         if (_buildPromise === promise) { _buildPromise = null; _buildKey = null; }
@@ -2256,6 +2271,9 @@ function stopScheduleSignature() {
                 JSON.stringify(route.startBoundaries || []),
                 JSON.stringify(route.endBoundaries || []),
                 JSON.stringify(route.stopDwell || null),
+                route.fareCollection || '',
+                JSON.stringify(route.lines || null),
+                JSON.stringify(route.stopPositions || null),
                 (route.stopRefs || []).map((ref) => ref ? `${ref.id}${ref.isEndStop ? '*' : ''}` : '').join(',')
             ].join('|'));
         }
@@ -2266,6 +2284,8 @@ function stopScheduleSignature() {
         JSON.stringify(state.segmentTimes || null),
         JSON.stringify(state.segmentOverrides || null),
         JSON.stringify(state.modelConstants || null),
+        JSON.stringify(state.trackLines || null),
+        JSON.stringify(state.curveRules || null),
         geometry
     ].join('~');
     return [state.activeDayTypeId || '', JSON.stringify(state.dutyRules || null), JSON.stringify(state.dutyRulesByMode || null), runtime, parts.join(';')].join('~');
@@ -4459,12 +4479,50 @@ function renderActiveData(data, force) {
     if (_activeTab === 'stats') {
         if (view === 'pivot') { renderStatsFilters(data); buildPivot(force); }
         else if (view === 'report') buildReport({ force });
-        else if (view === 'demand') { renderStatsFilters(data); renderObservedVsPredicted(data); }
-        else if (view === 'charts') _ensureChartSelectors(data);
+        else if (view === 'demand') {
+            renderStatsFilters(data);
+            renderObservedVsPredicted(data);
+            if (_diagnosticsOpened) { try { window.refreshDiagnosticsLadder?.(); } catch (e) { console.warn('Diagnostics refresh failed:', e); } }
+        }
+        else if (view === 'charts') {
+            const out = document.getElementById('chartOutput');
+            if (out && /Loads recalculating/.test(out.textContent || '')) {
+                out.innerHTML = '<div class="hint small">Loads changed. Choose a chart to draw it again.</div>';
+                out.style.display = 'block';
+            }
+            _ensureChartSelectors(data);
+        }
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
     if (_activeTab === 'vehicles' && view === 'fleet') renderVehicleTable(data);
+}
+
+// An open load view must not keep old numbers on screen while the allocation is stale. Put a
+// pending note in the result hosts this view owns until the single solve finishes.
+function markLoadViewsPending() {
+    if (typeof document === 'undefined') return;
+    const view = currentSubview();
+    if (!tabNeedsData(_activeTab, view)) return;
+    const text = 'Loads recalculating…';
+    const put = (id) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = `<div class="hint small">${escapeHtml(text)}</div>`;
+    };
+    if (_activeTab === 'routes') {
+        put('routeTableHost');
+    } else if (_activeTab === 'stops') {
+        put(view === 'schedules' ? 'stopScheduleHost' : 'stopTableHost');
+    } else if (_activeTab === 'stats') {
+        if (view === 'pivot') put('pivotHost');
+        else if (view === 'report') put('reportHost');
+        else if (view === 'demand') { put('diagNetwork'); put('diagRoutes'); }
+        else if (view === 'charts') put('chartOutput');
+    } else if (_activeTab === 'calibration' && view === 'loads') {
+        put('obsValidationHost');
+    } else if (_activeTab === 'vehicles' && view === 'fleet') {
+        put('vehicleFleetHost');
+    }
 }
 
 function ensureTabData(force = false) {
@@ -4473,9 +4531,14 @@ function ensureTabData(force = false) {
     if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
-    collectAnswerData({ force })
+    if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
+    const ready = (typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
+        ? window.ensureAllocationFresh().catch((e) => console.error('Allocation refresh failed:', e))
+        : Promise.resolve();
+    ready
+        .then(() => (seq === _answerSeq ? collectAnswerData({ force }) : null))
         .then((data) => {
-            if (seq !== _answerSeq) return;
+            if (!data || seq !== _answerSeq) return;
             renderActiveData(data, force);
             renderAnswersPeriodButtons();
             renderAnswersPeriodNote();
@@ -5014,6 +5077,10 @@ export function initTabs() {
 
     // The seam ui.js calls. Kept on window so ui.js needs no import from this module.
     window.refreshTabViews = scheduleRefresh;
+    // Voronoi uses this to know whether an open view needs load numbers. The Map tab is not a
+    // load view: it keeps the pending style until the planner opens a tab that shows numbers.
+    window.isLoadViewActive = () => tabNeedsData(_activeTab, currentSubview());
+    window.markLoadViewsPending = markLoadViewsPending;
 
     // A language switch repaints the strings this module builds with t() from data it already has.
     window.addEventListener('languageChanged', () => {
@@ -5494,7 +5561,7 @@ const WINDOW_REPORT_CACHE_LIMIT = 4;
 async function _reportsForWindow(data, windowId) {
     const wanted = windowId || 'daily';
     if (wanted === (state.period || 'daily')) return data.capacityReports;
-    const key = `${dataKey()}|window=${wanted}`;
+    const key = `${dataKey()}|alloc=${(state.allocatedCache && state.allocatedCache.sig) || ''}|window=${wanted}`;
     const hit = _windowReportCache.get(key);
     if (hit) return hit;
     if (!_allocationMod) _allocationMod = await import('./allocation.js');

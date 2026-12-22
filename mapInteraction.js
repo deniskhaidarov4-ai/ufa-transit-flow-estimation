@@ -53,7 +53,7 @@ function startStopPoiFetch(stopRef) {
             copyPoiFields(stopRef, result);
             stopRef.poisSource = result.poisSource;
             stopRef.residentialRatio = result.residentialRatio;
-            bumpStopVersion(stopRef.id); drawAllRoutes(); recalculateModel(); window.saveState?.();
+            bumpStopVersion(stopRef.id); drawAllRoutes(); recalculateModel({ deferAllocation: true }); window.saveState?.();
         } catch (err) { console.error("Background POI fetch failed:", err); }
         finally {
             state.pendingFetches--;

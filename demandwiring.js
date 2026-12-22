@@ -17,7 +17,7 @@
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
-import { streamOriginTours, DEFAULT_DETERRENCE } from './demandmodel.js';
+import { buildOriginTours, buildOriginWeights, streamOriginTours, resolveTripRate, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
 import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
 import { anchorPeakMinutes } from './calibration.js';
 import { state } from './state.js';
@@ -263,6 +263,20 @@ export function walkAccessKmInForce() {
     return _maxAccessWalkKm;
 }
 let _cache = { sig: null, result: null };
+// Exact excluded totals for origins with no place access, keyed by the zones result object and
+// the zone-tour options. They depend only on zones and constants, not on places, so a stop
+// geometry rebuild can reuse them while skipping those origins' destination loops.
+const _noAccessExcludedCache = new WeakMap();
+// Zone-to-zone destination weights per accessible origin, keyed the same way. They depend only on
+// zones and model options (not on places or access), so a stop geometry rebuild reuses them
+// instead of repeating the full destination loop for every accessible origin.
+const _originWeightsCache = new WeakMap();
+// Per-origin tour results (the eligible/all destination split and totals) plus their zone
+// attraction totals. They depend on zones/options and each zone's reachable place ID SET, not on
+// the place distances or weights. A geometry edit that keeps the same reachable place IDs reuses
+// them and skips eligibility checks and destination entry building; custom eligible callbacks
+// bypass this cache.
+const _originTourCache = new WeakMap();
 
 export function isDemandModelEnabled() {
     return _enabled;
@@ -338,7 +352,12 @@ function wireSignature(places, zones) {
     // the cached legs happen, so reusing the cached matrices would quietly serve the old
     // day's clock. Flat profiles make the split identical, but the signature must not rely
     // on that — slice (c) switches real profiles on behind the same cache.
-    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    // The departure shift also reads the model speed and wait constant, so they are part of
+    // the cached period matrices even when no observed anchor fixes the peak.
+    const constants = state?.modelConstants || {};
+    const speed = Number(constants.speedKmH) > 0 ? Number(constants.speedKmH) : 18;
+    const wait = Math.max(0, Number(constants.waitTimeMin) || 0);
+    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
 }
 
 /**
@@ -406,6 +425,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
     let attractionMassNoAccess = 0;
     let multiAccessZones = 0;
     let accessCandidateTotal = 0;
+    let accessIdSignature = '';
 
     for (let i = 0; i < list.length; i++) {
         const zone = list[i];
@@ -413,6 +433,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         access[i] = candidates;
         accessIdSets[i] = new Set(candidates.map(c => c.placeId));
         mapping[i] = candidates[0]?.placeId || null;
+        accessIdSignature += (candidates.length ? JSON.stringify(candidates.map(c => String(c.placeId)).sort()) : '') + ';';
         if (candidates.length === 0) {
             if ((Number(zone.population) || 0) > 0) {
                 originsNoAccess++;
@@ -427,6 +448,33 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         accessCandidateTotal += candidates.length;
         if (candidates.length > 1) multiAccessZones++;
     }
+
+    const resolvedRate = resolveTripRate(rate);
+    if (list.length && resolvedRate == null) throw new Error('A positive one-way trip rate is required.');
+    const noAccessOptions = { rate, elasticity, deterrence, eligible: () => false };
+    const optionsKey = typeof zones?.signature === 'string' && zones.signature.length > 0
+        ? `${zones.signature}|n=${list.length}|${resolvedRate}|${JSON.stringify(resolveDeterrence(deterrence, elasticity))}`
+        : null;
+    // Origin tours depend only on zones/options and each zone's reachable place ID set. A place
+    // edit that keeps the same IDs (different distances) can reuse them; a custom `eligible`
+    // callback can depend on anything, so it bypasses this cache.
+    const originTourKey = optionsKey && typeof eligible !== 'function'
+        ? `${optionsKey}|a=${accessIdSignature}`
+        : null;
+    let originTourEntry = null;
+    let originToursCache = null;
+    let pendingOriginTours = null;
+    if (originTourKey) {
+        originTourEntry = _originTourCache.get(zones);
+        if (originTourEntry && originTourEntry.key === originTourKey && originTourEntry.byOrigin) {
+            originToursCache = originTourEntry.byOrigin;
+        } else {
+            originTourEntry = { key: originTourKey, byOrigin: null, attraction: null, eligibleAttraction: null };
+            _originTourCache.set(zones, originTourEntry);
+            pendingOriginTours = new Array(list.length);
+        }
+    }
+    const reuseAttraction = !!(originTourEntry && originTourEntry.attraction && originTourEntry.eligibleAttraction);
 
     const matrix = {};
     // The PRODUCTION-DIRECTED tour matrix: one entry per tour, in the direction its residents
@@ -445,8 +493,8 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
     const periodInfo = placePeriodShareTable(placeList);
     const periodList = periodInfo.periods;
     const periodMatrices = periodList.map(() => ({}));
-    const attractionToursByZone = new Float64Array(list.length);
-    const eligibleAttractionToursByZone = new Float64Array(list.length);
+    const attractionToursByZone = reuseAttraction ? originTourEntry.attraction : new Float64Array(list.length);
+    const eligibleAttractionToursByZone = reuseAttraction ? originTourEntry.eligibleAttraction : new Float64Array(list.length);
     let shortTripExcludedTours = 0;
     let samePlaceExcludedTours = 0;
 
@@ -479,7 +527,8 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         return cached;
     };
 
-    const summary = streamOriginTours(list, { rate, elasticity, deterrence, eligible: eligibleFn }, (originResult, i) => {
+    const onOrigin = (originResult, i) => {
+        if (pendingOriginTours) pendingOriginTours[i] = originResult;
         const origins = access[i];
         if (!origins.length) return;
 
@@ -488,9 +537,11 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         // the result collapses to at most one bucket per destination place.
         // Latent attraction: every destination that received a share before
         // the access/mode filter. This is the demand-zone destination layer.
-        for (const d of (originResult.allDestinations || originResult.destinations)) {
-            const j = indexById.get(d.zoneId);
-            if (j != null) attractionToursByZone[j] += d.tours;
+        if (!reuseAttraction) {
+            for (const d of (originResult.allDestinations || originResult.destinations)) {
+                const j = indexById.get(d.zoneId);
+                if (j != null) attractionToursByZone[j] += d.tours;
+            }
         }
 
         const byDestPlace = {};
@@ -498,7 +549,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
             const j = indexById.get(d.zoneId);
             if (j == null) continue;
             // Accessible attraction, used for the place-pair matrix.
-            eligibleAttractionToursByZone[j] += d.tours;
+            if (!reuseAttraction) eligibleAttractionToursByZone[j] += d.tours;
             const destinations = access[j];
             for (const destCandidate of destinations) {
                 byDestPlace[destCandidate.placeId] =
@@ -556,7 +607,70 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
                 }
             }
         }
-    });
+    };
+
+    // An origin with no place inside the walk radius has no eligible destination: its callback
+    // returns at once and it adds nothing to the place matrix. Skip its full destination loop and
+    // reuse its exact excluded total from the zones/constants cache (or compute it once to fill the
+    // cache). streamOriginTours keeps the origin order and summary accumulation unchanged.
+    let noAccessExcluded = null;
+    let originWeights = null;
+    if (optionsKey) {
+        let entry = _noAccessExcludedCache.get(zones);
+        if (!entry || entry.key !== optionsKey) {
+            entry = { key: optionsKey, values: new Float64Array(list.length).fill(NaN) };
+            _noAccessExcludedCache.set(zones, entry);
+        }
+        noAccessExcluded = entry.values;
+        let weightEntry = _originWeightsCache.get(zones);
+        if (!weightEntry || weightEntry.key !== optionsKey) {
+            weightEntry = { key: optionsKey, byOrigin: new Array(list.length) };
+            _originWeightsCache.set(zones, weightEntry);
+        }
+        originWeights = weightEntry.byOrigin;
+    }
+    const summary = streamOriginTours(list, {
+        rate,
+        elasticity,
+        deterrence,
+        eligible: eligibleFn,
+        skipOrigin: (origin, i) => {
+            if (originToursCache && originToursCache[i] !== undefined) return originToursCache[i];
+            if (access[i].length) return null;
+            const population = Number(origin?.population);
+            const productionTours = Number.isFinite(population) && population > 0 ? population * (resolvedRate / 2) : 0;
+            let excludedTours;
+            if (noAccessExcluded && !Number.isNaN(noAccessExcluded[i])) {
+                excludedTours = noAccessExcluded[i];
+            } else {
+                excludedTours = buildOriginTours(origin, list, noAccessOptions).excludedTours;
+                if (noAccessExcluded) noAccessExcluded[i] = excludedTours;
+            }
+            return {
+                zoneId: origin?.id ?? `zone_${i}`,
+                productionTours,
+                allocatedTours: 0,
+                excludedTours,
+                destinations: [],
+                allDestinations: []
+            };
+        },
+        weightsFor: originWeights ? (origin, i) => {
+            let cached = originWeights[i];
+            if (!cached) {
+                cached = buildOriginWeights(origin, list, { rate, elasticity, deterrence });
+                originWeights[i] = cached;
+            }
+            return cached;
+        } : undefined
+    }, onOrigin);
+    if (originTourEntry && pendingOriginTours) {
+        originTourEntry.byOrigin = pendingOriginTours;
+        if (!reuseAttraction) {
+            originTourEntry.attraction = Float64Array.from(attractionToursByZone);
+            originTourEntry.eligibleAttraction = Float64Array.from(eligibleAttractionToursByZone);
+        }
+    }
 
     let matrixSum = 0;
     for (const op in matrix) {
@@ -613,6 +727,10 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
  * Current enabled wiring result, or {ready:false} when disabled/unavailable.
  * The result is cached by zone signature, places, rate and access threshold.
  */
+export function clearDemandWiringCache() {
+    _cache = { sig: null, result: null };
+}
+
 export function getDemandPlaceOD({ places, force = false } = {}) {
     if (!_enabled) return { ready: false, reason: 'Demand model is disabled.', enabled: false };
     const zones = computeDemandZones();
@@ -647,6 +765,7 @@ if (typeof window !== 'undefined') {
     window.getMaxAccessWalkKm = getMaxAccessWalkKm;
     window.getDemandWiringSettings = getDemandWiringSettings;
     window.getDemandPlaceOD = getDemandPlaceOD;
+    window.clearDemandWiringCache = clearDemandWiringCache;
     window.setDeterrence = setDeterrence;
     window.getDeterrence = getDeterrence;
     window.setObservedTripKm = setObservedTripKm;

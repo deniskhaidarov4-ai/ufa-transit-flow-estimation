@@ -14,7 +14,8 @@
 //     was measured, so it always read ~1 ms against a cold period solve of seconds. Only one number
 //     is honest here, so only that one is printed.
 import { state } from './state.js';
-import { setPeriod, activePeriodId, periodWindows, getNetworkSummary } from './allocation.js';
+import { setPeriod, activePeriodId, periodWindows, getNetworkSummary, allocationIsFresh, cachedNetworkSummary } from './allocation.js';
+import { forceRecalculation } from './render.js';
 import { t } from './i18n.js';
 import { DEFAULT_PERIODS } from './periods.js';
 
@@ -73,6 +74,10 @@ export function renderPeriodSelector() {
 
 function renderPeriodNote(note, active, windows) {
     if (!note) return;
+    if (!allocationIsFresh()) {
+        note.innerHTML = '<span style="color:#6c757d;">Loads recalculating…</span>';
+        return;
+    }
     if (active === 'daily') {
         const summary = safeSummary();
         note.innerHTML = summary
@@ -95,7 +100,7 @@ function renderPeriodNote(note, active, windows) {
 
 function safeSummary() {
     try {
-        return getNetworkSummary();
+        return cachedNetworkSummary();
     } catch (e) {
         console.warn('Period note could not read the network summary:', e);
         return null;
@@ -128,6 +133,10 @@ export async function choosePeriod(id) {
     const start = performance.now();
     let summary = null;
     try {
+        // Include a pending Voronoi result in this one solve instead of solving twice.
+        if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
+            await window.waitForVoronoiIdle();
+        }
         summary = getNetworkSummary();
     } catch (e) {
         console.error('Period solve failed:', e);
@@ -154,6 +163,23 @@ export function initPeriodSelector() {
     // Labels and titles are built here, so a language switch rebuilds the control.
     window.addEventListener('languageChanged', () => renderPeriodSelector());
     window.choosePeriod = choosePeriod;
+    const recalcBtn = document.getElementById('recalculateBtn');
+    if (recalcBtn) {
+        recalcBtn.addEventListener('click', async (event) => {
+            event.preventDefault();
+            if (recalcBtn.disabled) return;
+            recalcBtn.disabled = true;
+            recalcBtn.textContent = t('sidebar.recalculating');
+            try {
+                await forceRecalculation();
+            } catch (e) {
+                console.error('Manual recalculation failed:', e);
+            } finally {
+                recalcBtn.disabled = false;
+                recalcBtn.textContent = t('sidebar.recalculate');
+            }
+        });
+    }
 }
 
 if (typeof window !== 'undefined') {

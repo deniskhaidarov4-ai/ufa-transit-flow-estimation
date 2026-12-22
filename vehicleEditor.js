@@ -22,6 +22,7 @@ import { vehicleCapacities, estimateCapacity, ESTIMATE_PAX_PER_M2, ESTIMATE_NOTE
 import { openEditor } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
+import { invalidate, KINDS } from './invalidation.js';
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
@@ -62,6 +63,7 @@ export function openVehicleEditor(options = {}) {
                 vehicleLibrary: d.vehicles
             });
             state.vehicleLibrary = model.vehicleLibrary;
+            invalidate(KINDS.VEHICLE, 'fleet');
             saveWorkspace();
             return null;
         }

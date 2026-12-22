@@ -3,8 +3,9 @@
 import { state } from './state.js';
 import { computeRouteOD } from './allocation.js';
 import { computeRawOD } from './places.js';
+import { invalidate, KINDS } from './invalidation.js';
 
-export { computeRouteOD, getValidSegments, computeLegs, getProposedMaximalDemand, getNetworkSummary } from './allocation.js';
+export { computeRouteOD, computeRouteGeometry, allocationIsFresh, cachedRouteOD, getValidSegments, computeLegs, getProposedMaximalDemand, getNetworkSummary } from './allocation.js';
 export { legLabel, tripLengthMultiplier } from './utils.js';
 export { recalculateModel } from './render.js';
 
@@ -13,13 +14,19 @@ export function bumpModelVersion() {
     state.modelVersion = (state.modelVersion || 0) + 1;
 }
 
+
+// Stop model data (population, POIs, position, exclusive population, waypoint flag): bumps the
+// stop's own dataVersion through the invalidation registry, which invalidates places, rawOD and the
+// allocation but never the demand zones.
 export function bumpStopVersion(stopId) {
-    const s = state.stopDatabase[stopId];
-    if (s) s.dataVersion = (s.dataVersion || 0) + 1;
+    invalidate(KINDS.STOP_DATA, stopId);
 }
 
+// Travel-time inputs (drawn paths, typed link times, route speed/mode/lines, standing time): bumps
+// the segment cache version and the route-travel revision, so tracks, allocation and capacity move
+// while places, rawOD and demand wiring stay cached.
 export function bumpSegmentCacheVersion() {
-    state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
+    invalidate(KINDS.ROUTE_TRAVEL);
 }
 
 export function invalidateSegmentsForStop(stopId) {

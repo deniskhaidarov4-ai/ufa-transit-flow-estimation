@@ -1,10 +1,118 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
-import { computeRouteOD, getProposedMaximalDemand } from './allocation.js';
-import { routeCapacityReport } from './routeCapacity.js';
+import { computeRouteOD, computeRouteGeometry, getNetworkSummary, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches } from './allocation.js';
+import { routeCapacityReport, clearRouteCapacityCache } from './routeCapacity.js';
+import { clearDemandWiringCache } from './demandwiring.js';
+import { clearDemandZoneCache } from './demandzones.js';
+import { clearPlacePartitionCache } from './placesLayer.js';
+import { clearTrackCache } from './vehiclePositions.js';
+import { invalidate, KINDS } from './invalidation.js';
 import { displayDeparture } from './capacityLoads.js';
 import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 import { t, translateUi } from './i18n.js';
+
+let _allocationSolvePromise = null;
+let _manualRecalcPromise = null;
+
+// While an edit has invalidated the allocation, load-dependent panels show that they are
+// recalculating instead of the old numbers. No repaint solves. A load view asks for fresh numbers.
+// Only load-dependent panels show pending text. The sidebar segment editor is geometry only and
+// stays editable, so it is never overwritten here.
+function renderPendingAllocation() {
+    const setText = (id, text) => { const el = document.getElementById(id); if (el) el.innerText = text; };
+    setText('totalRidership', '…');
+    setText('totalDistance', '…');
+    const splitEl = document.getElementById('boardingsSplit'); if (splitEl) splitEl.textContent = '';
+    const note = '<tr><td colspan="4" class="hint small">Loads recalculating…</td></tr>';
+    const tableBody = document.querySelector('#segmentsTable tbody'); if (tableBody) tableBody.innerHTML = note;
+    const host = document.getElementById('routeCapacity');
+    if (host) {
+        host.style.display = 'block';
+        host.innerHTML = '<div class="hint small">Recalculating capacity…</div>';
+    }
+}
+
+function waitForVoronoiIdle() {
+    try {
+        if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
+            return Promise.resolve(window.waitForVoronoiIdle());
+        }
+    } catch (e) { console.warn('Voronoi wait failed:', e); }
+    return Promise.resolve();
+}
+
+export function allocationSolveInFlight() {
+    return Boolean(_allocationSolvePromise);
+}
+
+// One on-demand whole-network solve. Concurrent requests share the same promise. If a Voronoi
+// refinement is scheduled or running, wait for it so its result lands in the same single solve.
+// The pending state stays on screen until a load view calls this.
+export function ensureAllocationFresh(options = {}) {
+    const repaint = !options || options.repaint !== false;
+    const paintFresh = () => {
+        if (!repaint) return;
+        try { recalculateModel(); } catch (e) { console.error('Model repaint failed:', e); }
+        try { window.refreshPeriodNote?.(); } catch (e) { console.error('Period note refresh failed:', e); }
+        try { window.drawAllRoutes?.(); } catch (e) { console.error('Map repaint failed:', e); }
+    };
+    if (allocationIsFresh()) {
+        paintFresh();
+        return Promise.resolve(true);
+    }
+    if (_allocationSolvePromise) return _allocationSolvePromise;
+    _allocationSolvePromise = (async () => {
+        await waitForVoronoiIdle();
+        if (allocationIsFresh()) {
+            paintFresh();
+            return true;
+        }
+        renderPendingAllocation();
+        // Let the pending state paint before the blocking solve starts.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        if (state.activeOperatorName && state.activeRouteName) {
+            computeRouteOD(state.activeOperatorName, state.activeRouteName);
+        } else {
+            getNetworkSummary();
+        }
+        paintFresh();
+        return true;
+    })().finally(() => { _allocationSolvePromise = null; });
+    return _allocationSolvePromise;
+}
+
+// Manual trigger: ignore every derived cache and current cache signature, then compute the
+// model again from the inputs the app holds now. This is the escape hatch for a stale case
+// whose signature was missed, and it also drops the solve-scoped caches so no old report,
+// period result, chart window or vehicle track can survive the recomputation.
+export function forceRecalculation() {
+    if (_manualRecalcPromise) return _manualRecalcPromise;
+    _manualRecalcPromise = (async () => {
+        if (_allocationSolvePromise) {
+            try { await _allocationSolvePromise; } catch (e) { /* its caller owns the error */ }
+        }
+        // A model revision changes every solve signature and rebuilds the tab data source.
+        invalidate(KINDS.DEMAND_INPUT, 'manual-recalculate');
+        state.placeCache = null;
+        state.rawODCache = null;
+        state.allocatedCache = null;
+        clearAllocationCaches();
+        clearDemandWiringCache();
+        clearDemandZoneCache();
+        clearRouteCapacityCache();
+        clearPlacePartitionCache();
+        clearTrackCache();
+        // Old figures must not stay on screen while the forced solve runs.
+        try { renderPendingAllocation(); } catch (e) { console.warn('Pending panel paint failed:', e); }
+        try { window.markLoadViewsPending?.(); } catch (e) { console.warn('Pending load view paint failed:', e); }
+        try { window.refreshPeriodNote?.(); } catch (e) { console.warn('Period note pending paint failed:', e); }
+        try { window.drawAllRoutes?.(); } catch (e) { console.warn('Map pending paint failed:', e); }
+        await ensureAllocationFresh();
+        try { window.refreshTabViews?.(); } catch (e) { console.warn('Tab refresh failed:', e); }
+        return true;
+    })().finally(() => { _manualRecalcPromise = null; });
+    return _manualRecalcPromise;
+}
 
 export function recalculateModel() {
     try {
@@ -193,30 +301,49 @@ export function recalculateModel() {
             }
         }
 
-        const od = computeRouteOD(state.activeOperatorName, state.activeRouteName);
+        // A repaint never pays for a whole-network solve. When the allocation is stale, paint the
+        // pending state on load-dependent panels and keep it until a load view asks for fresh
+        // numbers. The sidebar link editor needs only geometry, so it stays usable while pending.
+        const loadsPending = !allocationIsFresh();
+        if (loadsPending) {
+            renderPendingAllocation();
+            try { window.refreshPeriodNote?.(); } catch (e) { console.warn('Period note pending paint failed:', e); }
+            try { window.markLoadViewsPending?.(); } catch (e) { console.warn('Pending load view paint failed:', e); }
+            try { window.refreshTabViews?.(); } catch (e) { console.warn('Tab refresh failed:', e); }
+        }
+
+        const od = loadsPending
+            ? computeRouteGeometry(state.activeOperatorName, state.activeRouteName)
+            : computeRouteOD(state.activeOperatorName, state.activeRouteName);
         if (!od || od.segments.length === 0) {
-            if (tableBody) tableBody.innerHTML = "";
-            const ridershipEl = document.getElementById("totalRidership"); if (ridershipEl) ridershipEl.innerText = "0";
-            const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = "0.0 km";
+            if (tableBody) tableBody.innerHTML = loadsPending ? '<tr><td colspan="4" class="hint small">Loads recalculating…</td></tr>' : "";
+            if (editTableBody) editTableBody.innerHTML = "";
+            const ridershipEl = document.getElementById("totalRidership"); if (ridershipEl) ridershipEl.innerText = loadsPending ? "…" : "0";
+            const labelEl = document.getElementById("totalRidershipLabel"); if (labelEl) labelEl.innerText = "Total Daily Boardings";
+            const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = loadsPending ? "…" : "0.0 km";
             const splitEl = document.getElementById("boardingsSplit"); if (splitEl) splitEl.textContent = "";
             const segToggleEl = document.getElementById("segmentsLegToggle"); if (segToggleEl) segToggleEl.innerHTML = "";
             state._legToggleSig = null;
-            renderCapacity(null);
+            if (!loadsPending) renderCapacity(null);
             return;
         }
 
         // Same solve, same window as the capacity panel below. Cached, so asking here does not
         // build the departures a second time.
         let capacityReport = null;
-        try {
-            capacityReport = routeCapacityReport(state.activeOperatorName, state.activeRouteName, od);
-        } catch (e) {
-            capacityReport = null;
+        if (!loadsPending) {
+            try {
+                capacityReport = routeCapacityReport(state.activeOperatorName, state.activeRouteName, od);
+            } catch (e) {
+                capacityReport = null;
+            }
         }
 
         const ridershipEl = document.getElementById("totalRidership");
         const labelEl = document.getElementById("totalRidershipLabel");
-        if (routeCategory === 'proposed') {
+        if (loadsPending) {
+            // The pending text from renderPendingAllocation stays until one solve finishes.
+        } else if (routeCategory === 'proposed') {
             if (labelEl) labelEl.innerText = "Maximal daily demand";
             if (ridershipEl) {
                 const maximal = getProposedMaximalDemand(state.activeOperatorName, state.activeRouteName);
@@ -349,7 +476,8 @@ export function recalculateModel() {
             }
         }
 
-        if (tableBody) tableBody.innerHTML = rows.join("");
+        // The tab table is load-dependent and keeps its pending note until the solve finishes.
+        if (tableBody && !loadsPending) tableBody.innerHTML = rows.join("");
         if (editTableBody) editTableBody.innerHTML = editRows.join("");
         
         // The SAME wiring for both tables: the tab table and the sidebar edit list must behave
@@ -383,15 +511,15 @@ export function recalculateModel() {
             });
         }
 
-        const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = `${totalDistance.toFixed(1)} km`;
+        const distEl = document.getElementById("totalDistance"); if (distEl) distEl.innerText = loadsPending ? "…" : `${totalDistance.toFixed(1)} km`;
 
         // 2.4.3: capacity, per-departure loads and unmet demand, in THIS panel — the numbers live
         // where the route already reports itself, and the 2.4.7 Route tab will call the same builder.
-        renderCapacity(od);
+        if (!loadsPending) renderCapacity(od);
 
         const splitEl = document.getElementById("boardingsSplit");
         if (splitEl) {
-            if (!multiLeg || routeCategory === 'proposed') splitEl.textContent = "";
+            if (loadsPending || !multiLeg || routeCategory === 'proposed') splitEl.textContent = "";
             else if (activeFilter === 'all') splitEl.textContent = legs.map(l => `${legLabel(l)}: ${l.boardings.toLocaleString()}`).join(" · ");
             else { const leg = legs[activeFilter]; splitEl.textContent = leg ? `${legLabel(leg)}: ${leg.boardings.toLocaleString()}` : ""; }
         }
@@ -622,6 +750,10 @@ function renderCapacity(od) {
 // Console access to the same report the panel shows, for a one-line check on a real workspace:
 //   getRouteCapacity('Башавтотранс', '39').loads.totals
 if (typeof window !== 'undefined') {
+    window.ensureAllocationFresh = ensureAllocationFresh;
+    window.forceRecalculation = forceRecalculation;
+    window.allocationSolveInFlight = allocationSolveInFlight;
+    window.allocationIsFresh = allocationIsFresh;
     window.getRouteCapacity = (opKey, routeKey) =>
         buildRouteCapacity(opKey, routeKey, computeRouteOD(opKey, routeKey));
 }

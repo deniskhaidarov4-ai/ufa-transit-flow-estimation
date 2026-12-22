@@ -5,7 +5,8 @@
 import { state, POI_CATEGORIES, stopPoiCount, getAttractionMass, copyPoiFields, zeroPoiFields } from './state.js';
 import { escapeHtml } from './utils.js';
 import { map } from './leaflet.js';
-import { computeRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
+import { computeRouteGeometry, allocationIsFresh, cachedRouteOD, bumpStopVersion, invalidateSegmentsForStop, recalculateModel, bumpSegmentCacheVersion } from './math.js';
+import { isCustomGeometryMode } from './transitModes.js';
 import { fetchStopData } from './api.js';
 import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow, getMercatorY, getLatFromMercatorY } from './geo.js';
 import { populationGrid } from './grid.js';
@@ -44,6 +45,23 @@ let drawingMarkers = [];
 let previewPolyline = null;
 let _stopDragActive = false;
 let _moveStopViewportTimer = null;
+
+// Incremental render caches. Each entry keeps what was last painted and the signature it was
+// painted from, so a repaint rebuilds only the marker, catchment or route line that changed.
+const _renderedMarkers = new Map();     // stopId -> { marker, layer, sig }
+const _renderedCatchments = new Map();  // stopId -> { circle, sig }
+const _renderedRoutes = new Map();      // routeKey -> { sig, group, layerCount }
+
+// A short, stable fingerprint for a long cache signature (the allocation signature is tens of
+// kilobytes on a large workspace; repeating it in every route's render signature is wasteful).
+function signatureHash(text) {
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return `${text.length}:${(hash >>> 0).toString(36)}`;
+}
 
 let activeGridLayerInstance = null;
 let activeGridDataUrl = null;
@@ -934,14 +952,33 @@ export function drawActiveGridLayer() {
 }
 
 export function drawAllRoutes() {
-    globalMarkerLayer.clearLayers(); catchmentLayer.clearLayers(); popupCatchmentLayer.clearLayers();
-    inventoryMarkerLayer.clearLayers();
+    // Load-dependent colours are allowed only when the cached allocation matches the current state.
+    // A stale cache is never solved from inside a map repaint; affected lines keep a pending style
+    // until the single deferred solve finishes.
+    const allocationFresh = allocationIsFresh();
+    const allocSig = allocationFresh ? signatureHash(state.allocatedCache?.sig || 'fresh') : 'stale';
+
+    popupCatchmentLayer.clearLayers();
     drawActiveGridLayer();
 
     const canEditGlobally = !state.isViewingShared && !state.isWorkspaceLocked;
     const canEditActive = window.canEditActiveRoute();
     const usedStopIds = buildUsedStopIdSet();
 
+    // Catchments: rebuilt per stop only when that stop's circle changes.
+    const seenCatchmentIds = new Set();
+    const upsertCatchment = (id, s, color, fillColor) => {
+        const sig = `${Number(s.lat)},${Number(s.lon)}|${color}|${fillColor}`;
+        const prev = _renderedCatchments.get(id);
+        seenCatchmentIds.add(id);
+        if (prev && prev.sig === sig) return;
+        if (prev) catchmentLayer.removeLayer(prev.circle);
+        const circle = L.circle([s.lat, s.lon], {
+            radius: 400, color, fillColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4',
+            ...(state.inventoryMode ? { renderer: inventoryRenderer } : {})
+        }).addTo(catchmentLayer);
+        _renderedCatchments.set(id, { circle, sig });
+    };
     if (state.showCatchment) {
         if (state.inventoryMode) {
             const activeRefs = (state.activeOperatorName && state.activeRouteName)
@@ -955,31 +992,31 @@ export function drawAllRoutes() {
                 const s = state.stopDatabase[id];
                 if (!s || s.isWaypoint || isNaN(s.lat) || isNaN(s.lon)) continue;
                 const isActive = activeIdSet.has(id);
-                L.circle([s.lat, s.lon], {
-                    radius: 400,
-                    color: isActive ? activeRouteColor : "#343a40",
-                    fillColor: isActive ? activeRouteColor : "#ffffff",
-                    fillOpacity: 0.15, weight: 2, dashArray: '4, 4',
-                    renderer: inventoryRenderer
-                }).addTo(catchmentLayer);
+                upsertCatchment(id, s,
+                    isActive ? activeRouteColor : '#343a40',
+                    isActive ? activeRouteColor : '#ffffff');
             }
-        } else {
-            if (state.activeRouteName && state.activeOperatorName) {
-                const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs;
-                if (routeRefs) {
-                    const routeColor = '#' + String(state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || '0d6efd').replace(/^#/, '');
-                    routeRefs.forEach(ref => {
-                        const s = state.stopDatabase[ref.id];
-                        if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
-                            L.circle([s.lat, s.lon], { radius: 400, color: routeColor, fillColor: routeColor, fillOpacity: 0.15, weight: 2, dashArray: '4, 4' }).addTo(catchmentLayer);
-                        }
-                    });
-                }
+        } else if (state.activeRouteName && state.activeOperatorName) {
+            const routeRefs = state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.stopRefs;
+            if (routeRefs) {
+                const routeColor = '#' + String(state.operators[state.activeOperatorName]?.routes?.[state.activeRouteName]?.color || '0d6efd').replace(/^#/, '');
+                routeRefs.forEach(ref => {
+                    const s = state.stopDatabase[ref.id];
+                    if (s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon)) {
+                        upsertCatchment(ref.id, s, routeColor, routeColor);
+                    }
+                });
             }
         }
     }
+    for (const [id, rec] of _renderedCatchments) {
+        if (seenCatchmentIds.has(id)) continue;
+        catchmentLayer.removeLayer(rec.circle);
+        _renderedCatchments.delete(id);
+    }
 
     const shouldRenderMarkers = state.inventoryMode || !!state.activeRouteName;
+    const seenMarkerIds = new Set();
     // Move Stop mode needs a DOM marker with a drag handler. The canvas bulk path has no
     // dragging, so in this mode every visible stop is drawn as a normal, draggable marker.
     // The geometry editor is a separate level above the main interaction mode toggles.
@@ -1044,20 +1081,50 @@ export function drawAllRoutes() {
                 const orphan = !usedStopIds.has(id);
                 const inMoveStopViewport = !moveStopViewport
                     || moveStopViewport.contains([Number(s.lat), Number(s.lon)]);
+                let popupHTML = s.isWaypoint
+                    ? `<b>${escapeHtml(s.name || 'Waypoint')}</b> (Waypoint)<br>`
+                    : renderPopupData(s);
+                if (canEditGlobally) {
+                    if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
+                    if (canEditActive && !s.isWaypoint && stopFitsRoute(s, activeRoute) && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
+                    if (isUsedByActive && canEditActive) {
+                        const isInsertAnchor = state._insertAfterStopId === id;
+                        popupHTML += `<button class="popup-btn insert-after-btn" data-id="${id}">${isInsertAnchor ? '✓ Adding stops after this stop' : '➕ Add stops after this stop'}</button>`;
+                        popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
+                    } else {
+                        if (!isUsedByActive && canEditActive && stopFitsRoute(s, activeRoute)) {
+                            const addLabel = insertAnchorName ? `🔗 Add after ${escapeHtml(insertAnchorName)}` : '🔗 Add to Active Route';
+                            popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">${addLabel}</button>`;
+                        }
+                        if (!isUsedByActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>`;
+                    }
+                    popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
+                    popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`;
+                }
+                const glyphKind = stopMarkerKind(s.stopType);
+                const isGlyph = !s.isWaypoint && bulkInventory && !isUsedByActive && !(moveStopMode && inMoveStopViewport);
+                const layerKind = s.isWaypoint ? 'waypoint' : (isGlyph ? `glyph-${glyphKind}` : `icon-${glyphKind}`);
+                const markerSig = `${layerKind}|${Number(s.lat)},${Number(s.lon)}|${canEditGlobally ? 1 : 0}:${moveStopMode ? 1 : 0}|${popupHTML}`;
+                const cachedMarker = _renderedMarkers.get(id);
+                if (cachedMarker && cachedMarker.sig === markerSig && cachedMarker.layer.hasLayer(cachedMarker.marker)) {
+                    seenMarkerIds.add(id);
+                    continue;
+                }
+                if (cachedMarker) cachedMarker.layer.removeLayer(cachedMarker.marker);
+                const markerLayer = isGlyph ? inventoryMarkerLayer : globalMarkerLayer;
                 let marker;
-                if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(globalMarkerLayer);
-                else if (bulkInventory && !isUsedByActive && !(moveStopMode && inMoveStopViewport)) {
+                if (s.isWaypoint) marker = L.marker([s.lat, s.lon], { icon: waypointIcon }).addTo(markerLayer);
+                else if (isGlyph) {
                     // Bulk path: the same bus/tram glyph painted on one canvas instead of a DOM
                     // element per stop. Not draggable (route stops keep their draggable icons),
                     // but it opens the same popup with the same actions and looks like a stop,
                     // not like a waypoint (owner, 2026-02-20).
-                    const kind = stopMarkerKind(s.stopType);
                     marker = new StopGlyphMarker([s.lat, s.lon], {
-                        radius: 12, renderer: inventoryRenderer, glyph: stopGlyphs[kind],
-                        color: STOP_MARKER_COLORS[kind]
-                    }).addTo(inventoryMarkerLayer);
+                        radius: 12, renderer: inventoryRenderer, glyph: stopGlyphs[glyphKind],
+                        color: STOP_MARKER_COLORS[glyphKind]
+                    }).addTo(markerLayer);
                 }
-                else { marker = L.marker([s.lat, s.lon], { icon: stopMarkerIcons[stopMarkerKind(s.stopType)] }).addTo(globalMarkerLayer); }
+                else { marker = L.marker([s.lat, s.lon], { icon: stopMarkerIcons[glyphKind] }).addTo(markerLayer); }
 
                 // MOVING A STOP IS A MODE (owner, 2026-12-03). Dragging used to be live whenever the
                 // workspace was editable, so a zoomed-out map moved a stop whenever the pointer
@@ -1130,7 +1197,7 @@ export function drawAllRoutes() {
                                     copyPoiFields(s2, result);
                                     s2.poisSource = result.poisSource;
                                     s2.residentialRatio = result.residentialRatio;
-                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel(); window.saveState?.();
+                                    bumpStopVersion(id); drawAllRoutes(); recalculateModel({ deferAllocation: true }); window.saveState?.();
                                 } catch (err) { console.error("Drag POI fetch failed:", err); }
                                 finally {
                                     state.pendingFetches--;
@@ -1143,28 +1210,6 @@ export function drawAllRoutes() {
                     });
                 } else if (marker.dragging) marker.dragging.disable();
 
-                let popupHTML = s.isWaypoint
-                    ? `<b>${escapeHtml(s.name || 'Waypoint')}</b> (Waypoint)<br>`
-                    : renderPopupData(s);
-
-                if (canEditGlobally) {
-                    if (!s.isWaypoint && orphan) popupHTML += `<button class="popup-btn toggle-stop-mode-btn" data-id="${id}">${s.stopType === 'tram' ? '🚌 Make Bus' : '🚋 Make Tram'}</button>`;
-                    if (canEditActive && !s.isWaypoint && stopFitsRoute(s, activeRoute) && firstStopId === id && activeRefs.length >= 2 && !isRouteClosed) popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">🏁 Finish the route</button>`;
-                    // Any editable stop can be made a waypoint, not only a stop of the active route.
-                    if (isUsedByActive && canEditActive) {
-                        const isInsertAnchor = state._insertAfterStopId === id;
-                        popupHTML += `<button class="popup-btn insert-after-btn" data-id="${id}">${isInsertAnchor ? '✓ Adding stops after this stop' : '➕ Add stops after this stop'}</button>`;
-                        popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button><button class="popup-btn danger remove-stop-btn" data-id="${id}">🗑️ Remove from Route</button>`;
-                    } else {
-                        if (!isUsedByActive && canEditActive && stopFitsRoute(s, activeRoute)) {
-                            const addLabel = insertAnchorName ? `🔗 Add after ${escapeHtml(insertAnchorName)}` : '🔗 Add to Active Route';
-                            popupHTML += `<button class="popup-btn success add-stop-btn" data-id="${id}">${addLabel}</button>`;
-                        }
-                        if (!isUsedByActive) popupHTML += `<button class="popup-btn toggle-stop-type-btn" data-id="${id}">🔄 Make ${s.isWaypoint ? 'Stop' : 'Waypoint'}</button>`;
-                    }
-                    popupHTML += `<button class="popup-btn rename-stop-btn" data-id="${id}">✏️ Rename</button>`;
-                    popupHTML += `<button class="popup-btn dark delete-stop-btn" data-id="${id}">💀 Delete Globally</button>`;
-                }
                 marker.bindPopup(popupHTML);
                 marker.on('popupopen', () => {
                     popupCatchmentLayer.clearLayers();
@@ -1191,23 +1236,70 @@ export function drawAllRoutes() {
                 marker.on('popupclose', () => {
                     popupCatchmentLayer.clearLayers();
                 });
+                seenMarkerIds.add(id);
+                _renderedMarkers.set(id, { marker, layer: markerLayer, sig: markerSig });
             } catch (err) { console.error("Error drawing marker:", id, err); }
         }
     }
+    for (const [id, rec] of _renderedMarkers) {
+        if (seenMarkerIds.has(id)) continue;
+        rec.layer.removeLayer(rec.marker);
+        _renderedMarkers.delete(id);
+    }
 
+    // Route lines: one signature per route. Geometry is read from the stop list; allocation data is
+    // used only when fresh, so a repaint never solves the network and never shows stale loads.
+    let _trackWorldSig = null;
+    const trackWorldSig = () => {
+        if (_trackWorldSig === null) {
+            try { _trackWorldSig = JSON.stringify([state.trackLines || [], state.curveRules || {}]); }
+            catch (_) { _trackWorldSig = `t${state.trackLines?.length || 0}`; }
+        }
+        return _trackWorldSig;
+    };
+    const seenRouteKeys = new Set();
     for (let op in state.operators) {
         const routes = state.operators[op].routes || {};
         for (let rte in routes) {
             try {
                 const key = routeLayerKey(op, rte);
-                if (!state.routeLayerGroups[key]) continue;
-                state.routeLayerGroups[key].clearLayers();
+                const group = state.routeLayerGroups[key];
+                if (!group) continue;
+                seenRouteKeys.add(key);
+                const route = routes[rte];
                 const isActive = (op === state.activeOperatorName && rte === state.activeRouteName);
-                const routeColor = '#' + String(routes[rte].color || '0d6efd').replace(/^#/, '');
-                const isProposed = routes[rte].category === "proposed";
+                const routeColor = '#' + String(route.color || '0d6efd').replace(/^#/, '');
+                const isProposed = route.category === "proposed";
                 const weight = isActive ? 6 : 3;
-                const od = computeRouteOD(op, rte);
-                if (!od || od.segments.length === 0) continue;
+                const refsSig = (route.stopRefs || []).map(r => {
+                    const st = state.stopDatabase[r.id];
+                    return `${r.id}:${r.isEndStop ? 1 : 0}:${st?.dataVersion || 0}:${st?.isWaypoint ? 1 : 0}:${st?.name || ''}:${Number(st?.lat)}:${Number(st?.lon)}`;
+                }).join(',');
+                const routeSig = [
+                    state.globalColorMode, isActive ? 1 : 0, weight, routeColor, isProposed ? 1 : 0,
+                    route.mode || '', state.activeDayTypeId || '', state.period || 'daily',
+                    state.segmentCacheVersion || 0, state.modelVersion || 0,
+                    allocSig, isCustomGeometryMode(route.mode) ? trackWorldSig() : '',
+                    refsSig
+                ].join('|');
+                const cachedRoute = _renderedRoutes.get(key);
+                if (cachedRoute && cachedRoute.sig === routeSig && cachedRoute.group === group
+                    && group.getLayers().length === cachedRoute.layerCount) {
+                    continue;
+                }
+                group.clearLayers();
+                let od = allocationFresh ? cachedRouteOD(op, rte) : null;
+                if (!od) od = computeRouteGeometry(op, rte);
+                if (!od || od.segments.length === 0) {
+                    _renderedRoutes.set(key, { sig: routeSig, group, layerCount: group.getLayers().length });
+                    continue;
+                }
+                let flowReport = null;
+                const flowPending = state.globalColorMode === 'flow' && !isProposed && !allocationFresh;
+                if (state.globalColorMode === 'flow' && !isProposed && allocationFresh) {
+                    try { flowReport = routeCapacityReport(op, rte, od); }
+                    catch (e) { flowReport = null; }
+                }
                 for (let i = 0; i < od.segments.length; i++) {
                     const seg = od.segments[i];
                     const s1 = state.stopDatabase[seg.startId];
@@ -1230,17 +1322,21 @@ export function drawAllRoutes() {
                             // so a green link and a green bus marker mean the same thing.
                             let level = null;
                             let average = null;
-                            try {
-                                const report = routeCapacityReport(op, rte, od);
-                                if (report && report.available && report.segments) {
-                                    level = report.segments.level[i];
-                                    average = report.segments.average[i];
-                                }
-                            } catch (e) { /* a broken route must not take the map down */ }
-                            lineColor = busColourForLevel(level);
-                            opacity = isActive ? 1.0 : 0.6;
-                            dashArray = level == null ? '6, 6' : null;
-                            flowLine = { level, average };
+                            if (flowReport && flowReport.available && flowReport.segments) {
+                                level = flowReport.segments.level[i];
+                                average = flowReport.segments.average[i];
+                            }
+                            if (flowPending) {
+                                lineColor = '#6c757d';
+                                opacity = isActive ? 0.7 : 0.4;
+                                dashArray = '6, 6';
+                                flowLine = { level: null, average: null, pending: true };
+                            } else {
+                                lineColor = busColourForLevel(level);
+                                opacity = isActive ? 1.0 : 0.6;
+                                dashArray = level == null ? '6, 6' : null;
+                                flowLine = { level, average };
+                            }
                         }
                     } else {
                         lineColor = routeColor;
@@ -1248,12 +1344,14 @@ export function drawAllRoutes() {
                         dashArray = isProposed ? '12, 8' : null;
                     }
 
-                    const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(state.routeLayerGroups[key]);
+                    const line = L.polyline(fullLatLngs, { color: lineColor, weight, opacity, dashArray }).addTo(group);
 
                     if (flowLine && state.globalColorMode === 'flow' && !isProposed) {
-                        const what = flowLine.level == null
-                            ? 'no bus in this window'
-                            : `avg ${flowLine.average.toFixed(1)} on board · level ${flowLine.level}`;
+                        const what = flowLine.pending
+                            ? 'loads recalculating'
+                            : (flowLine.level == null
+                                ? 'no bus in this window'
+                                : `avg ${flowLine.average.toFixed(1)} on board · level ${flowLine.level}`);
                         line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${what}`);
                     }
 
@@ -1283,13 +1381,19 @@ export function drawAllRoutes() {
                         });
                     }
 
-                    const segLoad = od.segmentLoads[i] || 0;
+                    const hasLoads = allocationFresh && Array.isArray(od.segmentLoads) && od.segmentLoads[i] != null;
+                    const segLoad = hasLoads ? (od.segmentLoads[i] || 0) : null;
                     if (seg.isTerminalWaypoint) line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)} (waypoint)`);
                     else if (isProposed && state.globalColorMode === 'flow') line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${seg.dist.toFixed(2)} km (proposed — no allocation)`);
-                    else line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${seg.dist.toFixed(2)} km · ${segLoad.toLocaleString()} pax`);
+                    else line.bindTooltip(`${escapeHtml(rte)}: ${escapeHtml(s1.name)} ➡️ ${escapeHtml(s2.name)}<br>${seg.dist.toFixed(2)} km${segLoad != null ? ` · ${segLoad.toLocaleString()} pax` : ' · loads recalculating'}`);
                 }
+                _renderedRoutes.set(key, { sig: routeSig, group, layerCount: group.getLayers().length });
             } catch(e) { console.error("Line error", e); }
         }
+    }
+    for (const [key, rec] of _renderedRoutes) {
+        if (seenRouteKeys.has(key)) continue;
+        _renderedRoutes.delete(key);
     }
 }
 

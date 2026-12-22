@@ -14,6 +14,7 @@
 
 import { state } from './state.js';
 import { routeCapacityReport } from './routeCapacity.js';
+import { allocationIsFresh } from './allocation.js';
 
 const ARRIVAL_EPSILON_MIN = 1e-9;
 
@@ -76,6 +77,14 @@ function rowAt(rows, minute) {
  * marker (see busStyle.busTooltip), or an unknown descriptor with the same reason.
  */
 export function loadTimelineFor(opKey, routeKey) {
+    if (!allocationIsFresh()) {
+        const reason = 'loads recalculating after the stop change';
+        return {
+            available: false,
+            reason,
+            at: () => ({ known: false, level: null, reason })
+        };
+    }
     const od = (state.allocatedCache && state.allocatedCache.perRoute
         && state.allocatedCache.perRoute[`${opKey}||${routeKey}`]) || null;
     if (!od) {

@@ -161,22 +161,35 @@ export function maxReachableLevel(vehicle) {
     return bands.length ? bands[bands.length - 1].level : LEVEL_MAX;
 }
 
+function bandIndexForLoad(value, bands) {
+    for (let i = 0; i < bands.length; i++) {
+        const band = bands[i];
+        const aboveMin = band.minInclusive ? value >= band.min : value > band.min;
+        if (aboveMin && value <= band.max) return i;
+    }
+    return -1;
+}
+
+// The level for one head count against a band table the caller built ONCE for its vehicle.
+// Callers that project many loads for the same vehicle use this instead of rebuilding the bands
+// on every stop. Over capacity stays on the top level.
+export function loadLevelFromBands(load, bands) {
+    const value = nonNegative(load);
+    const list = Array.isArray(bands) ? bands : [];
+    if (!list.length) return LEVEL_MAX;
+    const index = bandIndexForLoad(value, list);
+    return index >= 0 ? list[index].level : list[list.length - 1].level;
+}
+
 export function assessLoad(load, vehicle) {
     const caps = vehicleCapacities(vehicle);
     const value = nonNegative(load);
-    const maxLevel = maxReachableLevel(vehicle);
-    let level = maxLevel;
-    let matched = false;
     const bands = levelBands(vehicle);
-    for (const band of bands) {
-        const aboveMin = band.minInclusive ? value >= band.min : value > band.min;
-        if (aboveMin && value <= band.max) { level = band.level; matched = true; break; }
-    }
+    const index = bandIndexForLoad(value, bands);
+    const matched = index >= 0;
     // Over capacity falls past the last band; the level is then the top one, and overCapacity
     // says by how much. Never a made-up level 6, and never a silent level 1.
-    if (!matched && bands.length && value > bands[bands.length - 1].max) {
-        level = bands[bands.length - 1].level;
-    }
+    const level = matched ? bands[index].level : (bands.length ? bands[bands.length - 1].level : LEVEL_MAX);
     return {
         level,
         load: value,

@@ -15,14 +15,17 @@ import { migrateWorkspacePayload, normalizeDutyRules } from '../workspaceMigrati
 import { buildWorkspacePayload } from '../workspacePayload.js';
 import assert from 'node:assert/strict';
 import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
-import { deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
+import { buildOriginTours, streamOriginTours, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { buildPlacePartition } from '../placesLayer.js';
-import { periodWindows, activePeriodId } from '../allocation.js';
+import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh } from '../allocation.js';
+import { computeRawODSignature } from '../places.js';
+import { INVALIDATION_MAP, KINDS, invalidate } from '../invalidation.js';
 import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
 import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
+import { periodSignature } from '../demandPeriods.js';
 import { aggregatePivot, baselinePivotFor, pivotTableHtml } from '../tabs.js';
 import { serviceStats } from '../serviceSchedule.js';
 
@@ -607,6 +610,302 @@ check('the worst gap is a headway between two departures, not the wait before th
     const one = serviceStats({ mode: 'timetable', departures: [420], span: [360, 540] });
     assert.equal(one.maxGap, null, 'a single departure has no headway at all');
     return 'two departures 30 min apart -> 30 min (was 60); one departure -> —';
+});
+
+check('invalidation — label edits keep the model cache; service, travel and data edits invalidate only their layers', () => {
+    const saved = {
+        operators: state.operators, stopDatabase: state.stopDatabase, segmentTimes: state.segmentTimes,
+        vehicleLibrary: state.vehicleLibrary, period: state.period, activeDayTypeId: state.activeDayTypeId,
+        dutyRules: state.dutyRules, dutyRulesByMode: state.dutyRulesByMode,
+        trackLines: state.trackLines, curveRules: state.curveRules,
+        placeNameOverrides: state.placeNameOverrides, placeCache: state.placeCache, rawODCache: state.rawODCache,
+        allocatedCache: state.allocatedCache, segmentCacheVersion: state.segmentCacheVersion,
+        modelVersion: state.modelVersion
+    };
+    const stop = (id, lat, lon, name, population) => ({ id, lat, lon, name, population, dataVersion: 0 });
+    const timetable = (departures) => ({
+        mode: 'timetable', span: [420, 600], vehicleId: 'v1', departures,
+        departureStarts: [], departureEnds: [], headwayMin: 15,
+        headwayBands: [], peakBands: [], fleetSize: null
+    });
+    try {
+        state.stopDatabase = {
+            s1: stop('s1', 54.70, 55.95, 'A', 100),
+            s2: stop('s2', 54.72, 55.96, 'B', 200)
+        };
+        state.segmentTimes = {};
+        state.period = 'daily';
+        state.activeDayTypeId = 'default';
+        state.placeNameOverrides = {};
+        state.trackLines = [];
+        state.dutyRules = null;
+        state.dutyRulesByMode = null;
+        state.vehicleLibrary = [{ id: 'v1', name: 'Bus', seated: 20, capacity: 40, mode: 'bus' }];
+        state.operators = { Op: { routes: { R: {
+            number: '1', name: 'One', color: '0d6efd', mode: 'bus', category: 'current',
+            stopRefs: [{ id: 's1', isEndStop: false }, { id: 's2', isEndStop: true }],
+            startBoundaries: ['s1'], endBoundaries: ['s2'],
+            service: { base: timetable([420, 480, 540]), byDayType: {} }
+        } } } };
+        state.allocatedCache = { sig: allocationSignature(), source: 'test', perRoute: {}, summary: {} };
+
+        // 1. Label-only edits are not model inputs.
+        const baseSig = allocationSignature();
+        const baseRaw = computeRawODSignature();
+        state.stopDatabase.s1.name = 'Home';
+        state.operators.Op.routes.R.number = '39A';
+        state.operators.Op.routes.R.name = 'Renamed';
+        state.operators.Op.routes.R.color = 'ff0000';
+        state.placeNameOverrides['s1|s2'] = 'Central';
+        invalidate(KINDS.LABEL, 'stop');
+        assert.equal(allocationSignature(), baseSig, 'renaming stops, places or routes must not invalidate the allocation');
+        assert.equal(computeRawODSignature(), baseRaw, 'a rename must not invalidate places/raw OD');
+        assert.equal(allocationIsFresh(), true, 'the solved allocation stays fresh after a rename');
+        for (const layer of ['places', 'rawOD', 'demandWiring', 'allocation', 'capacity']) {
+            assert.ok(INVALIDATION_MAP[KINDS.LABEL].keeps.includes(layer), `label edits must keep ${layer}`);
+            assert.ok(!INVALIDATION_MAP[KINDS.LABEL].invalidates.includes(layer), `label edits must not invalidate ${layer}`);
+        }
+
+        // 2. Stop data invalidates places/rawOD/allocation through the stop's dataVersion.
+        invalidate(KINDS.STOP_DATA, 's1');
+        assert.notEqual(computeRawODSignature(), baseRaw, 'stop data must invalidate places and raw OD');
+        assert.notEqual(allocationSignature(), baseSig, 'stop data must invalidate the allocation');
+        assert.equal(allocationIsFresh(), false, 'a stop data bump must make the cached allocation stale');
+        const afterStopSig = allocationSignature();
+        const afterStopRaw = computeRawODSignature();
+
+        // 3. A service edit that leaves count and span unchanged moves the allocation only.
+        state.operators.Op.routes.R.service.base.departures = [420, 482, 540];
+        assert.notEqual(allocationSignature(), afterStopSig, 'changing a departure minute (same count and span) must invalidate the allocation');
+        assert.equal(computeRawODSignature(), afterStopRaw, 'a service edit must keep places and raw OD cached');
+        invalidate(KINDS.ROUTE_SERVICE, 'service');
+        const serviceSig = allocationSignature();
+        state.operators.Op.routes.R.service.base.peakBands = [{ from: 420, to: 480, headwayMin: 10, legKey: null }];
+        assert.notEqual(allocationSignature(), serviceSig, 'a peak-band edit must invalidate the allocation');
+        state.operators.Op.routes.R.service.base.peakBands = [];
+        const beforeBoundary = allocationSignature();
+        state.operators.Op.routes.R.startBoundaries = [];
+        assert.notEqual(allocationSignature(), beforeBoundary, 'a starting-boundary edit must invalidate allocation/capacity');
+        state.operators.Op.routes.R.startBoundaries = ['s1'];
+
+        // 4. Travel edits keep raw OD and invalidate the allocation.
+        const travelEdits = [
+            ['typed segment time', () => { state.segmentTimes['bus|s1||s2'] = 9; invalidate(KINDS.ROUTE_TRAVEL, 'segment-time'); }],
+            ['route speed', () => { state.operators.Op.routes.R.speedKmH = 22; }],
+            ['stop dwell', () => { state.operators.Op.routes.R.stopDwell = { s2: 7 }; }],
+            ['fare collection', () => { state.operators.Op.routes.R.fareCollection = 'moving'; }],
+            ['route mode', () => { state.operators.Op.routes.R.mode = 'tram'; }]
+        ];
+        for (const [label, mutate] of travelEdits) {
+            const beforeRaw = computeRawODSignature();
+            const beforeAlloc = allocationSignature();
+            mutate();
+            assert.notEqual(allocationSignature(), beforeAlloc, `${label} must invalidate the allocation`);
+            assert.equal(computeRawODSignature(), beforeRaw, `${label} must not invalidate places/raw OD`);
+        }
+        const beforeVehicle = allocationSignature();
+        state.vehicleLibrary[0].capacity = 60;
+        assert.notEqual(allocationSignature(), beforeVehicle, 'vehicle capacity must invalidate the allocation');
+        const beforeRules = allocationSignature();
+        state.dutyRules = { maxShiftMin: 480 };
+        assert.notEqual(allocationSignature(), beforeRules, 'duty rules must invalidate the allocation');
+        return 'rename kept rawOD + allocation fresh; stop data, service, travel, vehicle and rules invalidated only their layers';
+    } finally {
+        Object.assign(state, saved);
+    }
+});
+
+check('timing signatures cover every value that moves a trip between periods', () => {
+    const saved = {
+        patterns: state.patterns, dayTypes: state.dayTypes,
+        defaultPatternId: state.defaultPatternId, activeDayTypeId: state.activeDayTypeId
+    };
+    const blocks = (from, to, share) => [{ from, to, share }];
+    try {
+        state.activeDayTypeId = 'dt1';
+        state.dayTypes = [{
+            id: 'dt1', name: 'Day', categoryPattern: {}, categoryEnabled: {},
+            defaultPatternId: null, provenance: { source: null, date: null, placeholder: true }
+        }];
+        state.defaultPatternId = 'p1';
+        state.patterns = [{
+            id: 'p1', name: 'Pattern',
+            profiles: { office: { out: blocks(420, 540, 1) } },
+            cellOverrides: { 'place_0': { office: { in: blocks(480, 600, 1) } } }
+        }];
+        const base = periodSignature();
+
+        state.patterns[0].profiles.office.out = blocks(420, 540, 0.5);
+        const profileShare = periodSignature();
+        assert.notEqual(profileShare, base, 'a profile block value must change the period signature');
+        state.patterns[0].profiles.office.out = blocks(420, 540, 1);
+
+        state.patterns[0].cellOverrides['place_0'].office.in = blocks(480, 600, 0.75);
+        const cellShare = periodSignature();
+        assert.notEqual(cellShare, base, 'a cell override block value must change the period signature');
+        state.patterns[0].cellOverrides['place_0'].office.in = blocks(480, 600, 1);
+
+        state.dayTypes[0].categoryEnabled = { office: false };
+        const categoryOff = periodSignature();
+        assert.notEqual(categoryOff, base, 'switching a category off must change the period signature');
+        state.dayTypes[0].categoryEnabled = {};
+
+        state.dayTypes[0].defaultPatternId = 'p2';
+        const dayDefault = periodSignature();
+        assert.notEqual(dayDefault, base, 'a day-type default pattern must change the period signature');
+        state.dayTypes[0].defaultPatternId = null;
+
+        state.defaultPatternId = 'p2';
+        const globalDefault = periodSignature();
+        assert.notEqual(globalDefault, base, 'the workspace default pattern must change the period signature');
+        return 'profile values, cell overrides, category switches and default patterns all move the signature';
+    } finally {
+        Object.assign(state, saved);
+    }
+});
+
+check('demand wiring — skipping no-access origins keeps bit-identical output and refreshes its cache', () => {
+    // One far zone has no place within the walk radius. Its exact excluded total is a floating sum
+    // over every destination weight, not population × rate / 2, so this fixture also fails if the
+    // skipped origin is replaced by the plain production number.
+    const d = { form: 'peaked', peakMin: 15, decay: 0.05 };
+    const far = zone('zFar', 54.90, 56.20, 779, 0);
+    const zones = {
+        ready: true, signature: 'dw-skip-a', zones: [
+            far,
+            zone('z0', 54.70, 55.90, 1000, 50),
+            zone('z1', 54.72, 55.93, 317, 63),
+            zone('z2', 54.74, 55.96, 334, 76)
+        ]
+    };
+    const places = [
+        place('p0', 54.70, 55.90, 1000, 50),
+        place('p0b', 54.701, 55.901, 0, 0),
+        place('p1', 54.72, 55.93, 317, 63),
+        place('p2', 54.74, 55.96, 334, 76)
+    ];
+    const options = { rate: 2.0, elasticity: 1.3, deterrence: d, eligible: () => false };
+    const farExcluded = buildOriginTours(far, zones.zones, options).excludedTours;
+    assert.ok(!Object.is(farExcluded, 779), `the fixture must distinguish the exact excluded sum (${farExcluded}) from production 779`);
+
+    // The skip hook must keep the stream summary and callback results bit-identical to a full run.
+    const fullStream = streamOriginTours(zones.zones, options, () => {});
+    const skippedStream = streamOriginTours(zones.zones, {
+        ...options,
+        skipOrigin: (origin, i) => i === 0 ? buildOriginTours(origin, zones.zones, options) : null
+    }, () => {});
+    assert.equal(JSON.stringify(skippedStream), JSON.stringify(fullStream), 'skipOrigin must leave the stream summary bit-identical');
+
+    const args = { places, zones, rate: 2.0, maxAccessWalkKm: 1.0, elasticity: 1.3, deterrence: d };
+    const first = buildDemandPlaceOD(args);
+    assert.ok(first.ready, 'fixture must build');
+    assert.ok(Object.is(first.summary.totalExcludedTours, farExcluded),
+        `skipped origin must keep the exact excluded sum ${farExcluded}, got ${first.summary.totalExcludedTours}`);
+    assert.equal(first.summary.excludedOrigins, 1, 'only the far origin is excluded');
+    assert.ok((first.matrix.p0?.p1 || 0) > 0, 'near places must still trade');
+
+    const again = buildDemandPlaceOD(args);
+    assert.equal(JSON.stringify(again), JSON.stringify(first), 'same zones and options must return bit-identical output');
+
+    // A fresh zones object (same content and signature) misses the WeakMap caches, so comparing
+    // against it proves the cached weights are bit-identical and refresh when options move.
+    const freshZones = () => ({ ready: true, signature: zones.signature, zones: zones.zones.map(z => ({ ...z, centroid: { ...z.centroid } })) });
+
+    const moved = [places[0], place('p0b', 54.702, 55.902, 0, 0), places[2], places[3]];
+    const movedRun = buildDemandPlaceOD({ ...args, places: moved });
+    assert.notEqual(JSON.stringify(movedRun.matrix), JSON.stringify(first.matrix), 'a moved place must change the matrix');
+    assert.ok(Object.is(movedRun.summary.totalExcludedTours, farExcluded),
+        'a place-only change keeps the cached excluded sum exact');
+    const movedFresh = buildDemandPlaceOD({ ...args, places: moved, zones: freshZones() });
+    assert.equal(JSON.stringify(movedRun), JSON.stringify(movedFresh),
+        'a place-only rebuild must reuse the cached origin weights and match an uncached build bit-for-bit');
+
+    zones.signature = 'dw-skip-b';
+    zones.zones[2].attractionMass += 41;
+    const farExcludedB = buildOriginTours(far, zones.zones, options).excludedTours;
+    assert.ok(!Object.is(farExcludedB, farExcluded), 'the zone change must move the exact excluded sum');
+    const afterZones = buildDemandPlaceOD(args);
+    assert.ok(Object.is(afterZones.summary.totalExcludedTours, farExcludedB),
+        'a zones signature/content change must refresh the excluded cache');
+    assert.equal(JSON.stringify(afterZones), JSON.stringify(buildDemandPlaceOD({ ...args, zones: freshZones() })),
+        'a zones change must refresh the origin weights bit-identically');
+
+    const rate = 3.5;
+    const farExcludedRate = buildOriginTours(far, zones.zones, { ...options, rate }).excludedTours;
+    const afterRate = buildDemandPlaceOD({ ...args, rate });
+    assert.ok(Object.is(afterRate.summary.totalExcludedTours, farExcludedRate),
+        'a rate change must refresh the excluded cache');
+    assert.equal(JSON.stringify(afterRate), JSON.stringify(buildDemandPlaceOD({ ...args, rate, zones: freshZones() })),
+        'a rate change must refresh the origin weights bit-identically');
+
+    const power = { form: 'power' };
+    const farExcludedPower = buildOriginTours(far, zones.zones, { ...options, deterrence: power }).excludedTours;
+    const afterPower = buildDemandPlaceOD({ ...args, deterrence: power });
+    assert.ok(Object.is(afterPower.summary.totalExcludedTours, farExcludedPower),
+        'a deterrence change must refresh the excluded cache');
+    assert.equal(JSON.stringify(afterPower), JSON.stringify(buildDemandPlaceOD({ ...args, deterrence: power, zones: freshZones() })),
+        'a deterrence change must refresh the origin weights bit-identically');
+
+    const elasticity = 0.8;
+    const farExcludedElasticity = buildOriginTours(far, zones.zones, { ...options, elasticity }).excludedTours;
+    const afterElasticity = buildDemandPlaceOD({ ...args, elasticity });
+    assert.ok(Object.is(afterElasticity.summary.totalExcludedTours, farExcludedElasticity),
+        'an elasticity change must refresh the excluded cache');
+    assert.equal(JSON.stringify(afterElasticity), JSON.stringify(buildDemandPlaceOD({ ...args, elasticity, zones: freshZones() })),
+        'an elasticity change must refresh the origin weights bit-identically');
+
+    const back = buildDemandPlaceOD(args);
+    assert.ok(Object.is(back.summary.totalExcludedTours, farExcludedB),
+        'switching back to the base options must rebuild the correct cached sum');
+    return 'skipOrigin stream and full output exact; zones, rate, deterrence and elasticity refresh caches; places reuse cached weights';
+
+});
+
+check('demand wiring — origin tour cache stays bit-identical and follows reachable place IDs', () => {
+    // zO reaches pA only; zD reaches pA and pB. With pB just outside zO's radius, zO's trips to
+    // zD are eligible, because zD has a place outside zO's reachable set. Moving pB next to zD
+    // brings it inside zO's radius too, so zD's places become a subset of zO's and the trip is no
+    // longer eligible. That eligibility change must invalidate the cached origin result.
+    const d = { form: 'peaked', peakMin: 15, decay: 0.05 };
+    const zones = {
+        ready: true, signature: 'dw-tours-a', zones: [
+            zone('zO', 54.70, 55.90, 1000, 0),
+            zone('zD', 54.708, 55.90, 0, 100)
+        ]
+    };
+    const pA = place('pA', 54.702, 55.90, 1000, 10);
+    const pB = place('pB', 54.712, 55.90, 0, 100);
+    const args = { places: [pA, pB], zones, rate: 2.0, maxAccessWalkKm: 1.0, elasticity: 1.3, deterrence: d };
+    const freshZones = () => ({ ready: true, signature: zones.signature, zones: zones.zones.map(z => ({ ...z, centroid: { ...z.centroid } })) });
+    const freshEqual = (actual, places, extra = {}) => assert.equal(
+        JSON.stringify(actual),
+        JSON.stringify(buildDemandPlaceOD({ ...args, ...extra, places, zones: freshZones() })),
+        'cached origin tours must match an uncached build bit-for-bit');
+
+    const base = buildDemandPlaceOD(args);
+    assert.ok(base.ready, 'fixture must build');
+    assert.ok(base.summary.totalAllocatedTours > 0, 'zO must serve zD while zD has a place outside zO reach');
+
+    // Same reachable place IDs, slightly moved place: cache reuses origin tours, output exact.
+    const within = [place('pA', 54.7022, 55.901, 1000, 10), pB];
+    const withinRes = buildDemandPlaceOD({ ...args, places: within });
+    assert.notEqual(JSON.stringify(withinRes.matrix), JSON.stringify(base.matrix), 'a moved place must change the matrix');
+    freshEqual(withinRes, within);
+
+    // Reachable place ID set changes: zO gains pB, so zD is all same-place and excluded.
+    const pBNear = place('pB', 54.708, 55.90, 0, 100);
+    const moved = [within[0], pBNear];
+    const movedRes = buildDemandPlaceOD({ ...args, places: moved });
+    assert.equal(movedRes.summary.totalAllocatedTours, 0, 'no eligible destination remains when zD places are all in zO reach');
+    assert.ok(movedRes.summary.totalExcludedTours > 0, 'the former trips become walk/other, not dropped');
+    assert.ok(movedRes.zoneAttractionTours.every(v => v === 0), 'eligible zone attraction must clear with the origin tour cache');
+    freshEqual(movedRes, moved);
+
+    // A custom eligible callback bypasses the cache, so it cannot be served a stale origin result.
+    const customRes = buildDemandPlaceOD({ ...args, places: [within[0], pB], eligible: () => false });
+    assert.equal(customRes.summary.totalAllocatedTours, 0, 'custom eligible must bypass cached origin tours');
+    freshEqual(customRes, [within[0], pB], { eligible: () => false });
+    return 'same reachable IDs reuse exact tours; access-ID change, zone attraction and custom eligible all refresh';
 });
 
 const failed = results.filter(r => !r.ok);

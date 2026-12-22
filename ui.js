@@ -30,7 +30,7 @@ export function toggleSection(sectionId) {
 }
 window.toggleSection = toggleSection;
 
-export function updateUI() {
+export function updateUI(options = {}) {
     initLayerGroups(); 
     populateGlobalCalibration();
     
@@ -140,7 +140,7 @@ export function updateUI() {
     const wsIdText = document.getElementById('wsIdText');
     if (wsIdText) wsIdText.innerText = state.activeWorkspaceId || '—';
 
-    drawAllRoutes(); recalculateModel();
+    drawAllRoutes(); recalculateModel(options);
 
     // 2.4.7: a model edit that repaints the map must also repaint the view the planner is looking
     // at. tabs.js owns that decision (active tab only, debounced), so this file needs no import

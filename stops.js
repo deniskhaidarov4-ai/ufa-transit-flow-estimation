@@ -10,6 +10,8 @@ import { findWaypointPaths, insertStopRefsAfter } from './waypointPaths.js';
 import { stopFitsRoute, modeLabel } from './transitModes.js';
 import { syncRouteStopsWithLines } from './trackCurves.js';
 import { routeDesignSpeedKmH } from './trackModel.js';
+import { invalidate, KINDS } from './invalidation.js';
+import { refreshCachedPlaceNames } from './places.js';
 
 function syncRouteStopsToLines(route) {
     if (!route) return;
@@ -88,7 +90,7 @@ function commitStopAddition(route, anchorIdx, stopId, chain, routeKey) {
     queueHistoryAction('stop_add_to_route', { stopId, stopName: (stop && stop.name) || stopId, routeKey });
     saveState();
     drawAllRoutes();
-    recalculateModel();
+    recalculateModel({ deferAllocation: true });
     window.updateRoutePaths();
     map.closePopup();
 }
@@ -143,7 +145,7 @@ window.moveStopInRoute = function(index, direction) {
     refs[index + direction] = temp; 
     saveState(); 
     drawAllRoutes(); 
-    recalculateModel(); 
+    recalculateModel({ deferAllocation: true }); 
     window.updateRoutePaths(); 
 };
 
@@ -158,7 +160,7 @@ window.moveStopToPosition = function(oldIndex, newIndex) {
     
     saveState();
     drawAllRoutes();
-    recalculateModel();
+    recalculateModel({ deferAllocation: true });
     window.updateRoutePaths();
 };
 
@@ -179,7 +181,7 @@ window.toggleEndStop = function(index) {
     if (state.isViewingShared || !window.canEditActiveRoute()) return; 
     const route = state.operators[state.activeOperatorName].routes[state.activeRouteName]; 
     route.stopRefs[index].isEndStop = !route.stopRefs[index].isEndStop; 
-    saveState(); recalculateModel(); window.updateUI(); 
+    saveState(); window.updateUI({ deferAllocation: true }); 
 };
 
 // A BOUNDARY is where a bus enters or leaves service. There are TWO independent sets — starting
@@ -211,7 +213,7 @@ window.toggleBoundary = function(index, kind) {
     // Keep the key even when empty: delete would make the next load think the planner never chose,
     // and the default would silently come back.
     route[key] = list;
-    saveState(); recalculateModel(); window.updateUI();
+    saveState(); window.updateUI({ deferAllocation: true });
     return { ok: true, count: list.length };
 };
 
@@ -255,10 +257,10 @@ window.toggleStopType = function(stopId) {
             copyPoiFields(s2, result);
             s2.poisSource = result.poisSource;
             s2.residentialRatio = result.residentialRatio;
-            bumpStopVersion(stopId); drawAllRoutes(); recalculateModel(); saveState();
+            bumpStopVersion(stopId); drawAllRoutes(); recalculateModel({ deferAllocation: true }); saveState();
         }).catch(err => console.error("toggleStopType fetchStopData failed:", err));
     } 
-    saveState(); drawAllRoutes(); recalculateModel(); 
+    saveState(); drawAllRoutes(); recalculateModel({ deferAllocation: true }); 
     if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
 
@@ -330,7 +332,7 @@ window.confirmAddStopWithWaypoints = function(selectedPathIndex) {
     
     queueHistoryAction('stop_add_to_route', { stopId: pending.toId, stopName: (state.stopDatabase[pending.toId] && state.stopDatabase[pending.toId].name) || pending.toId, routeKey: pending.rte });    saveState(); 
     drawAllRoutes(); 
-    recalculateModel(); 
+    recalculateModel({ deferAllocation: true }); 
     window.updateRoutePaths(); 
     map.closePopup();
 };
@@ -352,7 +354,7 @@ window.removeStopFromRoute = function(stopId) {
         }
         saveState(); 
         drawAllRoutes(); 
-        recalculateModel();
+        recalculateModel({ deferAllocation: true });
         window.updateRoutePaths(); 
     } 
 };
@@ -375,7 +377,7 @@ window.deleteStopGlobally = function(stopId) {
     delete state.stopDatabase[stopId]; 
     if (state._insertAfterStopId === stopId) setInsertAfterAnchor(null);
     bumpSegmentCacheVersion();
-    queueHistoryAction('stop_remove_from_route', { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId, routeKey: state.activeRouteName });    saveState(); drawAllRoutes(); recalculateModel(); 
+    queueHistoryAction('stop_remove_from_route', { stopId, stopName: (state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId, routeKey: state.activeRouteName });    saveState(); drawAllRoutes(); recalculateModel({ deferAllocation: true }); 
     if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths();
     if (window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();
 };
@@ -388,6 +390,10 @@ window.renameStop = function(stopId) {
     if (!newName || newName.trim() === "") return; 
     const oldName = stop.name;
     stop.name = newName.trim();
+    // A name is a label, not a model input. Do not bump the stop's dataVersion: places, rawOD,
+    // demand wiring and the allocation stay fresh; only the map and tables repaint the new label.
+    refreshCachedPlaceNames();
+    invalidate(KINDS.LABEL, 'stop');
     queueHistoryAction('stop_rename', { stopId, stopName: stop.name, oldName, newName: stop.name }); 
     saveState(); drawAllRoutes(); recalculateModel(); 
 };

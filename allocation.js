@@ -17,6 +17,7 @@ import { segmentTimeFor, roundSegmentMinutes } from './segmentTimes.js';
 import { routeCurveCapKmH, customRoutePathResolver } from './trackCurves.js';
 import { isCustomGeometryMode } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
+import { modelRevisionKey } from './invalidation.js';
 
 export function getValidSegments(routeStopRefs, route = null) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -289,7 +290,7 @@ function rebuildRouteDerived(entry, struct) {
         struct.category === 'current' ? legBoard : {});
 }
 
-function routeBuiltLoads(routeKey, perRoute) {
+function routeBuiltLoads(routeKey, perRoute, staticCache) {
     const entry = perRoute[routeKey];
     if (!entry || !Array.isArray(entry.legs) || !entry.legs.length) return null;
     if (!entry.capacityWindow || !Array.isArray(entry.departureMinutes) || !entry.departureMinutes.length) return null;
@@ -297,43 +298,87 @@ function routeBuiltLoads(routeKey, perRoute) {
     if (at < 0) return null;
     const opKey = routeKey.slice(0, at);
     const routeKey2 = routeKey.slice(at + 2);
-    const built = buildRouteCapacity(opKey, routeKey2, entry, { loadsOnly: true });
+    const built = buildRouteCapacity(opKey, routeKey2, entry, { loadsOnly: true, staticCache });
     return built && built.available ? built : null;
 }
+
+// Per built route loads, each queried pair stores the spare seats of every departure once, sorted
+// by its boarding clock with prefix sums. pairFree() is called many times per chunk and round on the
+// same (route, leg, stop pair); the old scan re-walked every departure and stop each time. The cache
+// dies with the built object, which is exactly when its loads change.
+const _pairFreeCache = new WeakMap();
 
 // How many extra riders the route could carry between these two stops, summed over its departures.
 // A departure's own queue already used the later runs, so this is the room left after that.
 function pairFree(built, legIndex, so, sd, afterMinute = null) {
     const cap = built && built.loads ? built.loads.capacityPerRun : null;
     if (!(cap > 0)) return 0;
-    let free = 0;
-    for (const departure of built.loads.departures) {
-        const leg = departure.legs.find(item => item.legIndex === legIndex);
-        if (!leg) continue;
-        const stops = leg.stops || [];
-        let i = -1;
-        let j = -1;
-        for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
-        if (i < 0) continue;
-        // The rider has been waiting at this stop since the first refusal. A competing route's
-        // earlier bus cannot be caught, so only a departure STRICTLY after that clock minute
-        // contributes room. A null minute means the route has no timed path; it stays eligible
-        // rather than inventing a time, and the same-period window is still enforced above.
-        if (afterMinute != null && Number.isFinite(stops[i].minute) && stops[i].minute < afterMinute) continue;
-        for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
-        if (j < 0) continue;
-        let peak = 0;
-        for (let k = i; k < j; k++) if (stops[k].onboard > peak) peak = stops[k].onboard;
-        free += Math.max(0, cap - peak);
+    let routeCache = _pairFreeCache.get(built);
+    if (!routeCache) { routeCache = new Map(); _pairFreeCache.set(built, routeCache); }
+    const cacheKey = `${legIndex}::${so}||${sd}`;
+    let entry = routeCache.get(cacheKey);
+    if (!entry) {
+        const timed = [];
+        let untimed = 0;
+        for (const departure of built.loads.departures) {
+            const leg = departure.legs.find(item => item.legIndex === legIndex);
+            if (!leg) continue;
+            const stops = leg.stops || [];
+            let i = -1;
+            let j = -1;
+            for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
+            if (i < 0) continue;
+            for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
+            if (j < 0) continue;
+            let peak = 0;
+            for (let k = i; k < j; k++) if (stops[k].onboard > peak) peak = stops[k].onboard;
+            const spare = Math.max(0, cap - peak);
+            if (!(spare > 0)) continue;
+            // The rider has been waiting at this stop since the first refusal. A competing route's
+            // earlier bus cannot be caught, so only a departure STRICTLY after that clock minute
+            // contributes room. A null minute means the route has no timed path; it stays eligible
+            // rather than inventing a time, and the same-period window is still enforced above.
+            const minute = stops[i].minute;
+            if (Number.isFinite(minute)) timed.push([minute, spare]);
+            else untimed += spare;
+        }
+        timed.sort((a, b) => a[0] - b[0]);
+        const minutes = new Float64Array(timed.length);
+        const prefix = new Float64Array(timed.length + 1);
+        let running = 0;
+        for (let i = 0; i < timed.length; i++) {
+            minutes[i] = timed[i][0];
+            running += timed[i][1];
+            prefix[i + 1] = running;
+        }
+        entry = { untimed, minutes, prefix, total: untimed + running };
+        routeCache.set(cacheKey, entry);
     }
-    return free;
+    if (afterMinute == null) return entry.total;
+    // First timed departure at or after the waiting clock; earlier buses are already gone.
+    let lo = 0, hi = entry.minutes.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (entry.minutes[mid] < afterMinute) lo = mid + 1;
+        else hi = mid;
+    }
+    return entry.untimed + (entry.prefix[entry.minutes.length] - entry.prefix[lo]);
 }
 
-function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, maxIterations = REASSIGNMENT_MAX_ITERATIONS }) {
+function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false }) {
     const pending = new Map();
     const rejected = new Map();
     const changed = new Set();
+    // One solve owns one static cache: profile, track, expanded departures and stop clocks are
+    // rebuilt once per route instead of once per reassignment round. Loads still rebuild when a
+    // route's cells change.
+    const routeStaticCache = new Map();
     let cache = new Map();
+    // Riders added to a route since its capacity loads were last built. A placement updates the
+    // route's cells at once but leaves the full perDepartureLoads rebuild until the next query
+    // actually needs it, so many placements a chunk makes on one route share one rebuild.
+    // `rebuildEachPlacement` is the unbatched loop, kept for tests to compare exact results.
+    const pendingAdded = new Map();
     let moved = 0;
     let unattributed = 0;
     // Wave 8's UI remainder: the same refusal must be readable at the STOP where it happened, not
@@ -346,9 +391,10 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     let converged = true;
 
     function builtFor(routeKey) {
-        if (cache.has(routeKey)) return cache.get(routeKey);
-        const built = routeBuiltLoads(routeKey, perRoute);
+        if (cache.has(routeKey) && !(pendingAdded.get(routeKey) > 0)) return cache.get(routeKey);
+        const built = routeBuiltLoads(routeKey, perRoute, routeStaticCache);
         cache.set(routeKey, built);
+        pendingAdded.delete(routeKey);
         return built;
     }
 
@@ -503,9 +549,13 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         for (const routeKey of changed) {
             const struct = routeStructs[routeKey];
             if (struct) rebuildRouteDerived(perRoute[routeKey], struct);
+            // Only a changed route's capacity loads are stale. Clearing the whole map made every
+            // other route rebuild its per-departure loads in the next round, which is the dominant
+            // cost of the reassignment pass.
+            cache.delete(routeKey);
+            pendingAdded.delete(routeKey);
         }
         changed.clear();
-        cache = new Map();
     }
 
     // Extract the initial refusal once. Everything after this point is a MOVE of that fixed demand:
@@ -518,22 +568,38 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         iterations += 1;
         let movedThisRound = 0;
         // Boardings added this round are not in the route total until the round ends, so keep a
-        // running count and re-read the route's loads after every placement. Otherwise two chunks
-        // in the same round would each see the same spare seat and both claim it.
+        // running count as they are placed; routeRoomFor() subtracts it. Otherwise two chunks in
+        // the same round could each spend the same spare seat.
         const addedByRoute = new Map();
 
-        const roomFor = (option, afterMinute) => {
-            const built = builtFor(option.routeKey);
+        const routeRoomFor = (routeKey, built) => {
+            const departures = built.loads.departures.length;
+            const capacityTotal = built.loads.capacityPerRun * departures;
+            return Math.max(0, capacityTotal - perRoute[routeKey].totalBoardings
+                - (addedByRoute.get(routeKey) || 0));
+        };
+
+        // `enough`, when given, lets a dirty route skip its rebuild: return `enough` only when
+        // fresh room is proved to be at least that much. Each rider added since the build can
+        // remove at most one seat from a pair's spare; a destination-mix change can move existing
+        // riders as well, so subtract twice the added riders. Any query the bound cannot clear
+        // rebuilds the loads.
+        const roomFor = (option, afterMinute, enough = null) => {
+            const routeKey = option.routeKey;
+            const pending = pendingAdded.get(routeKey) || 0;
+            const stale = pending > 0 ? cache.get(routeKey) : null;
+            if (enough != null && stale && stale.loads && stale.loads.capacityKnown
+                && routeRoomFor(routeKey, stale) >= enough
+                && pairFree(stale, option.legIndex, option.so, option.sd, afterMinute) - 2 * pending >= enough) {
+                return enough;
+            }
+            const built = builtFor(routeKey);
             if (!built || !built.loads || !built.loads.capacityKnown) return 0;
             const pairRoom = pairFree(built, option.legIndex, option.so, option.sd, afterMinute);
             // A route's total physical capacity is also a ceiling. The pair spare can overstate it
             // when the stop profile leaves a departure under-filled; the total guard is what keeps
             // reassignment from printing more boardings than the buses have places.
-            const departures = built.loads.departures.length;
-            const capacityTotal = built.loads.capacityPerRun * departures;
-            const routeRoom = Math.max(0, capacityTotal - perRoute[option.routeKey].totalBoardings
-                - (addedByRoute.get(option.routeKey) || 0));
-            return Math.min(pairRoom, routeRoom);
+            return Math.min(pairRoom, routeRoomFor(routeKey, built));
         };
 
         for (const [key, chunk] of pending) {
@@ -561,7 +627,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             for (const option of options) {
                 const desired = place * (option.free / totalFree);
                 if (!(desired > 1e-9)) continue;
-                const add = Math.min(desired, roomFor(option, chunk.afterMinute));
+                const add = Math.min(desired, roomFor(option, chunk.afterMinute, desired));
                 if (!(add > 1e-9)) continue;
                 const entry = perRoute[option.routeKey];
                 if (!entry.allocFloat[option.so]) entry.allocFloat[option.so] = {};
@@ -571,8 +637,11 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 const alight = entry.stopAlightings && entry.stopAlightings[option.legIndex];
                 if (alight) alight[option.sd] = (alight[option.sd] || 0) + add;
                 addedByRoute.set(option.routeKey, (addedByRoute.get(option.routeKey) || 0) + add);
-                // The next option must see this placement in the route's load profile.
-                cache.delete(option.routeKey);
+                // Leave the route dirty; the next query that needs exact room rebuilds its loads
+                // once with every placement batched so far. A skipped rebuild is already covered
+                // by the bound in roomFor().
+                if (rebuildEachPlacement) cache.delete(option.routeKey);
+                else pendingAdded.set(option.routeKey, (pendingAdded.get(option.routeKey) || 0) + add);
                 changed.add(option.routeKey);
                 placed += add;
             }
@@ -637,35 +706,82 @@ function pairWeight(so, sd) {
     return (popA * massB) + (popB * massA);
 }
 
+// The normalized service is fixed in shape (normalizeService in serviceSchedule.js), so this
+// fingerprint is stable for equal services and changes on every field the solver reads: a departure
+// minute, a headway band, a per-run boundary, the fleet size, the vehicle id, noService, duties.
+// A length/span summary missed an edited timetable minute or band and served the old allocation.
+function serviceFingerprint(service) {
+    if (!service) return 'none';
+    return JSON.stringify([
+        service.mode, service.vehicleId || null, service.span, service.spanEndOpen === true,
+        service.headwayMin, service.fleetSize == null ? null : service.fleetSize,
+        service.headwayBands || [], service.peakBands || [],
+        service.departures || [], service.departureStarts || [], service.departureEnds || [],
+        service.departuresReturn || [], service.assumedReturn === true,
+        service.noService === true, service.dutiesMode === true, service.duties || null
+    ]);
+}
+
+function segmentTimesFingerprint() {
+    const times = state.segmentTimes || {};
+    const keys = Object.keys(times).sort();
+    const parts = [];
+    for (const key of keys) parts.push(`${key}=${Number(times[key])}`);
+    return parts.join(',');
+}
+
 function computeAllocationSig() {
     const rawSig = computeRawODSignature();
     const demandSig = getDemandWiringSignature(computePlaces());
+    const rulesSig = JSON.stringify([state.dutyRules || null, state.dutyRulesByMode || null]);
+    const segmentTimesSig = segmentTimesFingerprint();
+    let customGeometrySig = null;
+    const customGeometry = () => {
+        if (customGeometrySig === null) {
+            customGeometrySig = `${JSON.stringify(state.curveRules || null)}|${JSON.stringify(state.trackLines || null)}`;
+        }
+        return customGeometrySig;
+    };
     const parts = [];
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
             const route = state.operators[op].routes[rte];
             const refsSig = route.stopRefs.map(r => `${r.id}:${r.isEndStop ? 1 : 0}`).join(',');
+            // Garage boundaries move where a generated run starts/ends and what the shift plan works.
+            const startBoundaries = Array.isArray(route.startBoundaries) ? route.startBoundaries : [];
+            const endBoundaries = Array.isArray(route.endBoundaries) ? route.endBoundaries : [];
+            const boundariesSig = `${startBoundaries.join(',')}/${endBoundaries.join(',')}`;
             // 2.4.2 (c): waiting now comes from the route's own departures, so a service edit changes
-            // the answer and MUST change the signature. Without this, editing a headway would silently
-            // serve the previous window's allocation from the cache.
+            // the answer and MUST change the signature. The whole normalized service is included.
             const service = resolveService(route, state.activeDayTypeId).spec;
             // 2.4.5: capacity now decides who is refused and where they can go, so the vehicle on
-            // the route is part of the answer. Without this, assigning a bigger bus would serve the
-            // previous allocation from the cache and report successful reassignment that never ran.
+            // the route is part of the answer.
             const vehicle = service ? findVehicle(state.vehicleLibrary, service.vehicleId) : null;
             const caps = vehicleCapacities(vehicle);
             const vehicleSig = vehicle ? `${caps.seated}+${caps.standing}+${caps.total}` : 'no-vehicle';
-            const serviceSig = service
-                ? `${service.mode}:${service.headwayMin}:${service.span[0]}-${service.span[1]}:${service.departures.length}:${service.fleetSize == null ? '-' : service.fleetSize}:${service.headwayBands.length}:${vehicleSig}`
-                : 'none';
-            parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}||${serviceSig}`);
+            const serviceSig = service ? `${serviceFingerprint(service)}|${vehicleSig}` : 'none';
+            // Travel inputs of this route: mode, speed, standing time, fare collection and the
+            // custom-line geometry it follows. A change here moves journey times, dwell or cycles.
+            const mode = route.mode || 'bus';
+            const routeTravelSig = [
+                mode,
+                Number(route.speedKmH) || '',
+                route.fareCollection || '',
+                JSON.stringify(route.stopDwell || null),
+                JSON.stringify(route.lines || null),
+                JSON.stringify(route.stopPositions || null),
+                isCustomGeometryMode(mode) ? customGeometry() : ''
+            ].join(':');
+            parts.push(`${op}||${rte}||${route.category || 'current'}||${refsSig}||${boundariesSig}||${serviceSig}||${routeTravelSig}`);
         }
     }
     parts.sort();
     const sens = state.allocationSensitivity ?? 5;
     const seg = state.segmentCacheVersion || 0;
     const mv = state.modelVersion || 0;   // v2.3.11.1 (A11) — makes bumpModelVersion meaningful
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}`;
+    // The revision stamp records edits made through the domain API; the content parts above stay
+    // the final guard so a direct state change is still noticed.
+    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}|rules=${rulesSig}|times=${segmentTimesSig}|rev=${modelRevisionKey()}`;
 }
 
 function getActiveDemandMatrix(places, matrixOverride) {
@@ -1368,7 +1484,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop })
+        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, rebuildEachPlacement: options.rebuildEachPlacement === true })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
             rejectedByPair: {}, rejectedPairs: 0, reassignmentByStop: [], rejectionByStop: [],
             unattributed: 0 };
@@ -1429,6 +1545,11 @@ export function getNetworkSummary() {
         state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
     }
     return state.allocatedCache.summary;
+}
+
+// The cached summary only. A sidebar note uses this so painting it never starts a full solve.
+export function cachedNetworkSummary() {
+    return allocationIsFresh() ? state.allocatedCache.summary : null;
 }
 
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -1500,6 +1621,11 @@ function sumBoardingsFloat(perRoute) {
 }
 
 let _periodAllocCache = { sig: null, result: null };
+
+export function clearAllocationCaches() {
+    _periodAllocCache = { sig: null, result: null };
+    _routeWindowCache.clear();
+}
 
 /**
  * The day's route loads seen through each reporting period.
@@ -1600,6 +1726,56 @@ export function getProposedMaximalDemand(op, rte) {
 
 export function computeRouteOD(op, rte, view = 'allocated') {
     return routeODFromBase(getAllocationResult(op, rte), view);
+}
+
+// Geometry only: the route's segments and legs from the stop list, with no allocation solve.
+// The map needs the path to draw a line; it does not need every route's load. This is the shape
+// routeODFromBase() returns, with zero loads and no solution behind it.
+export function computeRouteGeometry(op, rte) {
+    const route = state.operators?.[op]?.routes?.[rte] || null;
+    if (!route || !Array.isArray(route.stopRefs) || !route.stopRefs.length) {
+        return routeODFromBase(null);
+    }
+    const segments = getValidSegments(route.stopRefs, route);
+    const segmentLoads = new Array(segments.length).fill(0);
+    const legs = computeLegs(segments, segmentLoads, {});
+    const orderedIds = [];
+    const seenIds = new Set();
+    const stopLeg = {};
+    for (const leg of legs) {
+        for (const sid of leg.stops || []) {
+            stopLeg[sid] = leg.legIndex;
+            if (!seenIds.has(sid)) { seenIds.add(sid); orderedIds.push(sid); }
+        }
+    }
+    return {
+        orderedIds, segments, flowByOD: {}, segmentLoads,
+        totalBoardings: 0, totalBoardingsFloat: 0, legs,
+        bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {},
+        placeOfStop: {}, stopLeg, servedPlacePairs: new Set(),
+        category: route.category || 'current',
+        capacityWindow: null, departureMinutes: null, runs: null,
+        stopBoardings: {}, stopAlightings: {}
+    };
+}
+
+// True only when the cached allocation was solved for the state the app holds now. Callers that
+// repaint the map use this to decide whether cached loads may be shown; a stale cache is never
+// presented as current.
+export function allocationSignature() {
+    return computeAllocationSig();
+}
+
+export function allocationIsFresh() {
+    return Boolean(state.allocatedCache)
+        && state.allocatedCache.sig === computeAllocationSig();
+}
+
+// The cached route OD for a caller that has already checked allocationIsFresh(). It never solves
+// and returns null when the route has no cached entry.
+export function cachedRouteOD(op, rte, view = 'allocated') {
+    const base = state.allocatedCache?.perRoute?.[`${op}||${rte}`] || null;
+    return base ? routeODFromBase(base, view) : null;
 }
 
 // The shape every caller reads, built from ONE solver entry. Shared by the active window and by
@@ -1731,4 +1907,5 @@ if (typeof window !== 'undefined') {
     window.periodWindows = periodWindows;
     // Read by the period selector and by cost measurement; the daily readouts never need it.
     window.getPeriodAllocations = getPeriodAllocations;
+    window.clearAllocationCaches = clearAllocationCaches;
 }

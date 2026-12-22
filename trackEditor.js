@@ -18,6 +18,7 @@
 // Ferry is schematic: there are no radius rules and sharp corners are allowed.
 import { state } from './state.js';
 import { saveState } from './firebase.js';
+import { invalidate, KINDS } from './invalidation.js';
 import { map } from './leaflet.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import { t } from './i18n.js';
@@ -2527,6 +2528,9 @@ async function saveTrackEditor(options = {}) {
         }
     }
     const savedId = line.id;
+    // Line geometry and the stops that moved with it changed travel times: invalidate travel
+    // caches (tracks, allocation, capacity) without touching places, rawOD or demand wiring.
+    invalidate(KINDS.ROUTE_TRAVEL, 'line-geometry');
     let saved = true;
     try {
         saved = await saveState(false, { immediate: true });
