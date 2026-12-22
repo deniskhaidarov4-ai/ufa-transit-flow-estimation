@@ -1956,6 +1956,7 @@ function wireEvents() {
     const preview = document.getElementById('schemePreview');
 
     const editorControls = document.getElementById('schemeEditorControls');
+    const editorToolbar = document.getElementById('schemeEditorToolbar');
     let markerRotationPushed = false;
     let routeMarkerRotationPushed = false;
     let labelRotationPushed = false;
@@ -1964,6 +1965,32 @@ function wireEvents() {
     let labelDyPushed = false;
 
     const stopList = document.getElementById('schemeStopList');
+
+    editorToolbar?.addEventListener('click', (e) => {
+
+        const t = e.target;
+
+        if (t.id === 'schemeUndoBtn') undoEdit();
+        else if (t.id === 'schemeRedoBtn') redoEdit();
+        else if (t.id === 'schemeResetAllBtn') resetAllEdits();
+        else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
+        else if (t.id === 'schemeEditorDownloadPng') downloadPng();
+        else if (t.id === 'schemeEditorExportWorkBtn') exportEditorWork();
+        else if (t.id === 'schemeEditorImportWorkBtn') document.getElementById('schemeEditorImportWorkInput')?.click();
+
+    });
+
+    editorToolbar?.addEventListener('change', (e) => {
+
+        const t = e.target;
+
+        if (t.id === 'schemeEditorImportWorkInput') {
+            const file = t.files && t.files[0];
+            t.value = '';
+            void importEditorWorkFile(file);
+        }
+
+    });
 
     editorControls?.addEventListener('click', (e) => {
 
@@ -1979,23 +2006,11 @@ function wireEvents() {
             return;
         }
 
-        if (t.id === 'schemeUndoBtn') { undoEdit(); }
-
-        else if (t.id === 'schemeRedoBtn') { redoEdit(); }
-
-        else if (t.id === 'schemeResetAllBtn') { resetAllEdits(); }
-
-        else if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
+        if (t.id === 'schemeResetStopBtn') { resetSelectedEdit(); }
         else if (t.id === 'schemeOctilinearBtn') applyOctilinearGeometry({ history: true, render: true });
         else if (t.id === 'schemeDeleteWaypointBtn') deleteWaypointsFromSelection();
         else if (t.id === 'schemeResetMarkersBtn') resetSelectedMarkerSlots();
         else if (t.id === 'schemeSnapCapsuleBtn') snapSelectedCapsuleRotation();
-
-        else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
-
-        else if (t.id === 'schemeEditorDownloadPng') downloadPng();
-        else if (t.id === 'schemeEditorExportWorkBtn') exportEditorWork();
-        else if (t.id === 'schemeEditorImportWorkBtn') document.getElementById('schemeEditorImportWorkInput')?.click();
 
         else if (t.closest?.('#schemeEditorEditGroupsBtn')) openEditGroupsModal();
 
@@ -2018,12 +2033,7 @@ function wireEvents() {
 
         const t = e.target;
 
-        if (t.id === 'schemeEditorImportWorkInput') {
-            const file = t.files && t.files[0];
-            t.value = '';
-            void importEditorWorkFile(file);
-        }
-        else if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
+        if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
         else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
         else if (t.dataset?.schemeSegmentStyle) setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
         else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });

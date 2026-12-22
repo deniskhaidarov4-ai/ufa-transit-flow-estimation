@@ -398,6 +398,99 @@ async function run() {
         return 'selected-stop fields come after Changes and before Editing tool';
     });
 
+    record('Editor actions sit in a top toolbar and remaining controls are grouped sections', () => {
+        const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        const toolbar = document.getElementById('schemeEditorToolbar');
+        const sidebar = document.getElementById('schemeEditorControls');
+        const layout = editorPanel.querySelector('.scheme-editor-layout');
+        assert(editorPanel && toolbar && sidebar && layout, 'missing Editor toolbar, sidebar, or layout');
+        assert(toolbar.parentElement === editorPanel, 'toolbar must sit in the Editor panel');
+        assert(toolbar.compareDocumentPosition(layout) & Node.DOCUMENT_POSITION_FOLLOWING, 'toolbar must come before the Editor layout');
+        const actionIds = [
+            'schemeUndoBtn', 'schemeRedoBtn', 'schemeResetAllBtn',
+            'schemeEditorDownloadSvg', 'schemeEditorDownloadPng',
+            'schemeEditorExportWorkBtn', 'schemeEditorImportWorkBtn', 'schemeEditorImportWorkInput',
+        ];
+        for (const id of actionIds) {
+            assert(toolbar.querySelectorAll('#' + id).length === 1, `${id} must exist once in the top toolbar`);
+            assert(!sidebar.querySelector('#' + id), `${id} must not stay in the scrolling sidebar`);
+        }
+        assert(toolbar.querySelectorAll('.scheme-editor-toolbar-group').length === 3, 'toolbar must group actions into three groups');
+
+        const sectionIds = [
+            'schemeEditorSectionChanges', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionLineStyles',
+            'schemeEditorSectionTools', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
+        ];
+        const actualSections = [...sidebar.querySelectorAll('details.scheme-editor-section')]
+            .map((d) => d.id)
+            .filter((id) => id !== 'schemeEditorSectionHelp');
+        assert(actualSections.join(',') === sectionIds.join(','), `Editor sections are ${actualSections.join(', ')}`);
+        const openState = {
+            schemeEditorSectionChanges: true,
+            schemeEditorSectionSelectedStop: true,
+            schemeEditorSectionLineStyles: false,
+            schemeEditorSectionTools: true,
+            schemeEditorSectionSnapping: false,
+            schemeEditorSectionRouteOrder: false,
+        };
+        for (const id of sectionIds) {
+            const el = document.getElementById(id);
+            assert(el.tagName === 'DETAILS', `${id} must be a details element`);
+            assert(el.querySelector(':scope > summary'), `${id} has no summary`);
+            assert(el.querySelector(':scope > .scheme-section-body'), `${id} has no body`);
+            assert(el.open === openState[id], `${id} open state must be ${openState[id]}`);
+        }
+        const inside = (sectionId, id) => {
+            const sec = document.getElementById(sectionId);
+            const el = document.getElementById(id);
+            assert(sec && el && sec.contains(el), `${id} must sit inside ${sectionId}`);
+        };
+        inside('schemeEditorSectionChanges', 'schemeChangesList');
+        inside('schemeEditorSectionSelectedStop', 'schemeEditSelectionText');
+        inside('schemeEditorSectionSelectedStop', 'schemeEditMarkerFields');
+        inside('schemeEditorSectionLineStyles', 'schemeEditorLineStylesRow');
+        for (const id of ['schemeEditorToolRow', 'schemeTransferRow', 'schemeDirectionArrowRow', 'schemeAngleAlignRow', 'schemeEditorEditGroupRow']) {
+            inside('schemeEditorSectionTools', id);
+        }
+        for (const id of ['schemeOctilinearRow', 'schemeAnchorStatus', 'schemeShowGuides', 'schemeAlignEnabled', 'schemeAlignX', 'schemeShowAngles']) {
+            inside('schemeEditorSectionSnapping', id);
+        }
+        inside('schemeEditorSectionRouteOrder', 'schemeRouteOrderRow');
+
+        const help = document.getElementById('schemeEditorSectionHelp');
+        assert(help && help.tagName === 'DETAILS' && help.open === false, 'Help must be a closed details section');
+        const helpNote = help.querySelector('.scheme-note[data-i18n="ui.schemes.dragNote"]');
+        assert(helpNote && helpNote.textContent.length > 200, 'long drag note must move into Help');
+        assert(!sidebar.querySelector(':scope > .scheme-note[data-i18n="ui.schemes.dragNote"]'), 'long note must not stay directly in the sidebar');
+
+        const build = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+        build.classList.remove('is-active');
+        editorPanel.classList.add('is-active');
+        setSchemesSubview('editor');
+        const lineStyles = document.getElementById('schemeEditorSectionLineStyles');
+        const lineStyleRow = document.getElementById('schemeEditorLineStylesRow');
+        assert(lineStyleRow.checkVisibility() === false, 'Line styles controls must start hidden');
+        lineStyles.open = true;
+        assert(lineStyleRow.checkVisibility() === true, 'Line styles controls must show when opened');
+        lineStyles.open = false;
+        assert(helpNote.checkVisibility() === false, 'Help text must start hidden');
+        help.open = true;
+        assert(helpNote.checkVisibility() === true, 'Help text must show when opened');
+        help.open = false;
+
+        const S = window.__schemesDebug.state;
+        S.manual = { old: { highlight: true } };
+        S.editHistory = { undo: [{ editedMarkers: {}, manual: {} }], redo: [] };
+        const undoBtn = document.getElementById('schemeUndoBtn');
+        undoBtn.disabled = false;
+        undoBtn.click();
+        assert(S.editHistory.undo.length === 0 && S.editHistory.redo.length === 1, 'toolbar Undo must call the undo handler');
+        S.manual = {};
+        S.editHistory = { undo: [], redo: [] };
+        window.__schemesDebug.render();
+        return 'top toolbar wired; 6 grouped sections + closed Help; long note moved';
+    });
+
     record('Editor replaces mode checkboxes with one tool picker', () => {
         const oldIds = [
             'schemeWaypointAddMode', 'schemeSegmentMoveMode', 'schemeReorderMode',
