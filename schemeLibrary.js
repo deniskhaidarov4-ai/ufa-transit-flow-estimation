@@ -6,6 +6,7 @@
 
 import { hashString } from './hash.js';
 import { sanitizeEditorWorkEdits } from './schemeEditor.js';
+import { DEFAULT_LINE_STYLE_OPTIONS } from './schemeStyles.js';
 
 export const SCHEME_LIBRARY_VERSION = 1;
 export const SCHEME_MODES = ['metro', 'geographic', 'thermometer'];
@@ -222,6 +223,125 @@ function normalizeItem(raw) {
     copyMeta(out, raw, ['createdAt', 'updatedAt', 'updatedBy']);
     out.edits = sanitizeEditorWorkEdits(raw.edits);
     return out;
+}
+
+// One stable id per selection item. A rename keeps the id.
+export function newSchemeId(items = []) {
+    const used = new Set((Array.isArray(items) ? items : []).map((x) => String((x && x.id) || '')));
+    let max = 0;
+    for (const id of used) {
+        const m = /^sch_(\d+)$/.exec(id);
+        if (m) max = Math.max(max, Number(m[1]) || 0);
+    }
+    let n = max + 1;
+    while (used.has(`sch_${n}`)) n += 1;
+    return `sch_${n}`;
+}
+
+function stableJson(value) {
+    if (value === null || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+}
+
+function sameEditValue(a, b) {
+    return stableJson(a) === stableJson(b);
+}
+
+function diffEditMap(full, base) {
+    const out = {};
+    for (const [key, value] of Object.entries(full || {})) {
+        if (!Object.prototype.hasOwnProperty.call(base || {}, key) || !sameEditValue(value, base[key])) out[key] = value;
+    }
+    return out;
+}
+
+function mergeSegmentStyles(base, over) {
+    const out = {};
+    for (const [routeKey, segments] of Object.entries(base.segmentStyles || {})) out[routeKey] = { ...segments };
+    for (const [routeKey, segments] of Object.entries(over.segmentStyles || {})) {
+        out[routeKey] = { ...(out[routeKey] || {}), ...segments };
+    }
+    return out;
+}
+
+function mergeByItemId(baseList, overList) {
+    const out = new Map();
+    for (const item of baseList || []) if (item && item.id) out.set(String(item.id), item);
+    for (const item of overList || []) if (item && item.id) out.set(String(item.id), item);
+    return [...out.values()];
+}
+
+function diffByItemId(fullList, baseList) {
+    const base = new Map();
+    for (const item of baseList || []) if (item && item.id) base.set(String(item.id), item);
+    return (fullList || []).filter((item) => {
+        if (!item || !item.id) return false;
+        const old = base.get(String(item.id));
+        return !old || !sameEditValue(item, old);
+    });
+}
+
+// One edit rule (41.3): master edits load first, then the selection edits
+// override them per key. A selection stores only its own overrides.
+export function mergeEditorWorkEdits(masterRaw, overrideRaw) {
+    const base = sanitizeEditorWorkEdits(masterRaw);
+    const over = sanitizeEditorWorkEdits(overrideRaw);
+    const lineOptions = { ...base.lineStyles.options };
+    for (const key of Object.keys(DEFAULT_LINE_STYLE_OPTIONS)) {
+        if (over.lineStyles.options[key] !== DEFAULT_LINE_STYLE_OPTIONS[key]) {
+            lineOptions[key] = over.lineStyles.options[key];
+        }
+    }
+    return sanitizeEditorWorkEdits({
+        markers: { ...base.markers, ...over.markers },
+        anchorStopId: over.anchorStopId || base.anchorStopId,
+        geometryEdits: {
+            edges: { ...base.geometryEdits.edges, ...over.geometryEdits.edges },
+            removedWaypoints: [...new Set([
+                ...base.geometryEdits.removedWaypoints,
+                ...over.geometryEdits.removedWaypoints,
+            ])],
+        },
+        nodeOrders: { ...base.nodeOrders, ...over.nodeOrders },
+        chainBorders: over.chainBorders || base.chainBorders,
+        manual: { ...base.manual, ...over.manual },
+        lineStyles: {
+            routeStyles: { ...base.lineStyles.routeStyles, ...over.lineStyles.routeStyles },
+            perSegment: { ...base.lineStyles.perSegment, ...over.lineStyles.perSegment },
+            segmentStyles: mergeSegmentStyles(base.lineStyles, over.lineStyles),
+            options: lineOptions,
+        },
+        transferLinks: mergeByItemId(base.transferLinks, over.transferLinks),
+        directionArrows: mergeByItemId(base.directionArrows, over.directionArrows),
+    });
+}
+
+// Store only the selection's own override relative to the master edits.
+export function editorWorkOverride(fullRaw, masterRaw) {
+    const full = sanitizeEditorWorkEdits(fullRaw);
+    const base = sanitizeEditorWorkEdits(masterRaw);
+    const removed = full.geometryEdits.removedWaypoints
+        .filter((id) => !base.geometryEdits.removedWaypoints.includes(id));
+    return sanitizeEditorWorkEdits({
+        markers: diffEditMap(full.markers, base.markers),
+        anchorStopId: full.anchorStopId === base.anchorStopId ? null : full.anchorStopId,
+        geometryEdits: {
+            edges: diffEditMap(full.geometryEdits.edges, base.geometryEdits.edges),
+            removedWaypoints: removed,
+        },
+        nodeOrders: diffEditMap(full.nodeOrders, base.nodeOrders),
+        chainBorders: sameEditValue(full.chainBorders, base.chainBorders) ? null : full.chainBorders,
+        manual: diffEditMap(full.manual, base.manual),
+        lineStyles: {
+            routeStyles: diffEditMap(full.lineStyles.routeStyles, base.lineStyles.routeStyles),
+            perSegment: diffEditMap(full.lineStyles.perSegment, base.lineStyles.perSegment),
+            segmentStyles: diffEditMap(full.lineStyles.segmentStyles, base.lineStyles.segmentStyles),
+            options: sameEditValue(full.lineStyles.options, base.lineStyles.options) ? {} : full.lineStyles.options,
+        },
+        transferLinks: diffByItemId(full.transferLinks, base.transferLinks),
+        directionArrows: diffByItemId(full.directionArrows, base.directionArrows),
+    });
 }
 
 // Clean a stored `schemes` block. Unknown keys are dropped, edits go through

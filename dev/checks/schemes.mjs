@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -27,11 +27,11 @@ const {
     snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
 } = await import('../../schemeGeometry.js');
 const {
-    sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle,
+    sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle, DEFAULT_LINE_STYLE_OPTIONS,
 } = await import('../../schemeStyles.js');
 const { hashString } = await import('../../hash.js');
 const {
-    routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary,
+    routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, newSchemeId,
 } = await import('../../schemeLibrary.js');
 const { state } = await import('../../state.js');
 await import('../../routes.js');
@@ -2442,6 +2442,87 @@ check('scheme library: normalizeSchemeLibrary keeps a good block and is idempote
     assert.deepEqual(twice, clean, 'second pass gives the same block');
     assert.equal(JSON.stringify(twice), JSON.stringify(clean), 'stored JSON is stable');
     return 'keeps master and item fields, drops unknown keys, edits cleaned, idempotent';
+});
+
+check('scheme library: master edits merge first, then selection overrides per key', () => {
+    const master = {
+        markers: {
+            A: { dx: 0.01, dy: 0.02 },
+            B: { dx: 0.03, dy: 0.04 },
+        },
+        anchorStopId: 'A',
+        geometryEdits: {
+            edges: { e1: { coords: [[0, 0], [8, 8]], ids: ['', ''] } },
+            removedWaypoints: ['w1'],
+        },
+        nodeOrders: { A: ['R1', 'R2'] },
+        chainBorders: { start: 'A', end: 'B' },
+        manual: { A: { side: 'left' }, B: { highlight: true } },
+        lineStyles: {
+            routeStyles: { R1: 'dashed' },
+            perSegment: { R1: true },
+            segmentStyles: { R1: { seg1: 'track' } },
+            options: { haloWidth: 2.5 },
+        },
+        transferLinks: [{ id: 'A||B', from: 'A', to: 'B', style: 'dotted' }],
+        directionArrows: [{ id: 'e1', edgeId: 'e1', from: 'A', to: 'B', direction: 'forward' }],
+    };
+    const selection = {
+        markers: { B: { dx: 0.05, dy: 0.06 }, C: { dx: 0.07, dy: 0.08 } },
+        anchorStopId: 'C',
+        geometryEdits: {
+            edges: { e2: { coords: [[8, 8], [16, 16]], ids: ['', ''] } },
+            removedWaypoints: ['w2'],
+        },
+        nodeOrders: { B: ['R2', 'R1'] },
+        chainBorders: { start: 'B', end: 'C' },
+        manual: { B: { side: 'right' }, C: { hiddenLabel: true } },
+        lineStyles: {
+            routeStyles: { R2: 'outline' },
+            perSegment: { R2: true },
+            segmentStyles: { R2: { seg2: 'halo' } },
+            options: { haloWidth: 3 },
+        },
+        transferLinks: [{ id: 'B||C', from: 'B', to: 'C', style: 'connector' }],
+        directionArrows: [{ id: 'e2', edgeId: 'e2', from: 'B', to: 'C', direction: 'reverse' }],
+    };
+    const merged = mergeEditorWorkEdits(master, selection);
+    assert.deepEqual(merged.markers.A, { dx: 0.01, dy: 0.02 }, 'master marker A stays');
+    assert.deepEqual(merged.markers.B, { dx: 0.05, dy: 0.06 }, 'selection marker B overrides master B');
+    assert.deepEqual(merged.markers.C, { dx: 0.07, dy: 0.08 }, 'selection marker C is added');
+    assert.equal(merged.anchorStopId, 'C', 'selection scalar overrides master');
+    assert.ok(merged.geometryEdits.edges.e1 && merged.geometryEdits.edges.e2, 'geometry edges merge per edge key');
+    assert.deepEqual(merged.geometryEdits.removedWaypoints, ['w1', 'w2'], 'removed waypoints add up');
+    assert.deepEqual(merged.nodeOrders, { A: ['R1', 'R2'], B: ['R2', 'R1'] }, 'node orders merge per node key');
+    assert.deepEqual(merged.chainBorders, { start: 'B', end: 'C' }, 'selection chain borders override master');
+    assert.deepEqual(merged.manual.A, { side: 'left' });
+    assert.deepEqual(merged.manual.B, { side: 'right' });
+    assert.deepEqual(merged.manual.C, { hiddenLabel: true });
+    assert.deepEqual(merged.lineStyles.routeStyles, { R1: 'dashed', R2: 'outline' });
+    assert.deepEqual(merged.lineStyles.perSegment, { R1: true, R2: true });
+    assert.deepEqual(merged.lineStyles.segmentStyles, { R1: { seg1: 'track' }, R2: { seg2: 'halo' } });
+    assert.equal(merged.lineStyles.options.haloWidth, 3, 'selection line style option overrides');
+    assert.equal(merged.lineStyles.options.dashLength, DEFAULT_LINE_STYLE_OPTIONS.dashLength, 'missing option keeps the default');
+    assert.deepEqual(merged.transferLinks.map((x) => x.id), ['A||B', 'B||C'], 'links merge by id');
+    assert.deepEqual(merged.directionArrows.map((x) => x.id), ['e1', 'e2'], 'arrows merge by id');
+
+    // The selection stores only what differs from the master.
+    const override = editorWorkOverride(merged, master);
+    assert.deepEqual(Object.keys(override.markers).sort(), ['B', 'C'], 'only changed or new markers are stored as overrides');
+    assert.equal(override.anchorStopId, 'C');
+    assert.deepEqual(Object.keys(override.geometryEdits.edges), ['e2']);
+    assert.deepEqual(override.geometryEdits.removedWaypoints, ['w2']);
+    assert.deepEqual(Object.keys(override.nodeOrders), ['B']);
+    assert.deepEqual(Object.keys(override.manual).sort(), ['B', 'C']);
+    assert.deepEqual(override.lineStyles.routeStyles, { R2: 'outline' });
+    assert.deepEqual(override.transferLinks.map((x) => x.id), ['B||C']);
+    assert.deepEqual(override.directionArrows.map((x) => x.id), ['e2']);
+    assert.deepEqual(mergeEditorWorkEdits(master, override), merged, 'master plus stored override equals the merged work');
+    assert.deepEqual(editorWorkOverride(master, master), sanitizeEditorWorkEdits({}), 'unchanged work stores no overrides');
+    assert.equal(newSchemeId([]), 'sch_1');
+    assert.equal(newSchemeId([{ id: 'sch_1' }, { id: 'sch_3' }]), 'sch_4', 'new id skips used ids');
+    assert.equal(newSchemeId([{ id: 'sch_1' }]), 'sch_2');
+    return 'master then selection per key; selection stores only its own overrides';
 });
 
 check('scheme library: normalizeSchemeLibrary drops junk items and bad blocks', () => {

@@ -54,7 +54,7 @@ import {
 } from './schemeStyles.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
-    markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits,
     sheetWidthOf, offsetPxFromShare, offsetShareFromPx,
     capsuleRotationSnap,
     editorOctilinearPlan,
@@ -69,7 +69,8 @@ import {
     normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
-import { saveWorkspace } from './persistence.js';
+import { saveWorkspace, hasSaveHandler } from './persistence.js';
+import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -169,6 +170,7 @@ const S = {
     selectedStopEndpoints: [],
 
     editSchemeKey: null,
+    openSchemeId: 'master',
 
     editHistory: { undo: [], redo: [] },
 
@@ -550,7 +552,6 @@ function populateRouteOrderList() {
     }
 
     const graph = S.metroGeojson ? buildChainGraph(S.metroGeojson) : null;
-    if (graph) migrateLegacyChainOrders(currentSchemeEditsKey(), graph);
     if (!graph) {
         renderSavedChainList(null);
         showEmpty('Build a Metro layout to choose a chain of segments between capsules.');
@@ -902,12 +903,7 @@ function lineStyleRenderOptions() {
 }
 
 function saveLineStyles() {
-    try {
-        localStorage.setItem('schemeLineStyles.v1', JSON.stringify({
-            ...currentLineStyleState(),
-            options: currentLineStyleOptions(),
-        }));
-    } catch (e) {}
+    saveCurrentEdits();
 }
 
 function syncLineStyleLabels() {
@@ -1405,6 +1401,113 @@ function syncSheetSelects() {
 
 }
 
+const SCHEME_SETTING_IDS = new Set([
+    'schemeModeSel', 'schemeThermoSel', 'schemeCollapse', 'schemeSelModeSel', 'schemeStopSel',
+    'schemeIncludeOpp', 'schemeFirstNToggle', 'schemeFirstN', 'schemeFontSel', 'schemeFontCustom',
+    'schemeFontSize', 'schemeBold', 'schemeStripParen', 'schemeSegmentLabels', 'schemeLabelAngleAuto',
+    'schemeLabelAngle', 'schemeLabelRotation', 'schemeLabelDx', 'schemeLabelDy', 'schemeBadgeSE',
+    'schemeBadgeRelief', 'schemeMarkEnds', 'schemeMarkTicks', 'schemeMarkInterchange', 'schemeSheetSel',
+    'schemeSheetOrientationSel', 'editorSheetSizeSel', 'editorSheetOrientationSel', 'schemeLineSpacing',
+    'schemeMaxAggrDist', 'schemeGeoPen', 'schemeOsmToggle', 'schemeOsmEmbed', 'schemeShowGuides',
+    'schemeAlignEnabled', 'schemeAlignX', 'schemeAlignY', 'schemeShowAngles', 'schemeOctilinearMode',
+]);
+
+function isSchemeSettingControl(el) {
+    if (!el) return false;
+    if (el.id && SCHEME_SETTING_IDS.has(el.id)) return true;
+    return el.dataset ? el.dataset.schemeRoute !== undefined : false;
+}
+
+function syncSchemeSettingControls() {
+    const id = (x) => document.getElementById(x);
+    const setVal = (x, v) => { const el = id(x); if (el) el.value = String(v); };
+    const setChk = (x, v) => { const el = id(x); if (el) el.checked = !!v; };
+    const setTxt = (x, v) => { const el = id(x); if (el) el.textContent = String(v); };
+    setVal('schemeModeSel', S.mode);
+    setVal('schemeThermoSel', S.thermoKey || '');
+    setChk('schemeCollapse', S.collapse !== false);
+    setVal('schemeSelModeSel', S.selMode);
+    setVal('schemeStopSel', S.focalStopId || '');
+    setChk('schemeIncludeOpp', S.includeOpposite);
+    setChk('schemeFirstNToggle', S.firstNEnabled);
+    setVal('schemeFirstN', S.firstN);
+    setTxt('schemeFirstNVal', S.firstN);
+    setVal('schemeFontSel', S.fontFamily);
+    setVal('schemeFontCustom', S.fontCustom || '');
+    setVal('schemeFontSize', S.fontSize);
+    setTxt('schemeFontSizeVal', S.fontSize);
+    setChk('schemeBold', S.bold);
+    setChk('schemeStripParen', S.stripParen);
+    setChk('schemeSegmentLabels', S.showSegmentLabels !== false);
+    setChk('schemeLabelAngleAuto', S.labelAngle == null);
+    setVal('schemeLabelAngle', S.labelAngle == null ? 0 : S.labelAngle);
+    setTxt('schemeLabelAngleVal', S.labelAngle == null ? 'auto' : `${S.labelAngle}°`);
+    setVal('schemeLabelRotation', S.labelRotation);
+    setTxt('schemeLabelRotationVal', `${S.labelRotation}°`);
+    setVal('schemeLabelDx', S.labelDx);
+    setVal('schemeLabelDy', S.labelDy);
+    setTxt('schemeLabelDxVal', `${S.labelDx} px`);
+    setTxt('schemeLabelDyVal', `${S.labelDy} px`);
+    const badges = S.showBadges || {};
+    setChk('schemeBadgeSE', badges.se !== false);
+    setChk('schemeBadgeRelief', badges.relief !== false);
+    const marks = S.showMarks || {};
+    setChk('schemeMarkEnds', marks.ends !== false);
+    setChk('schemeMarkTicks', marks.ticks !== false);
+    setChk('schemeMarkInterchange', marks.interchange !== false);
+    setVal('schemeSheetSel', S.sheetSize);
+    setVal('schemeSheetOrientationSel', S.sheetOrientation);
+    setVal('editorSheetSizeSel', S.sheetSize);
+    setVal('editorSheetOrientationSel', S.sheetOrientation);
+    setVal('schemeLineSpacing', S.lineSpacing);
+    const layout = getLayoutOptions();
+    setVal('schemeMaxAggrDist', layout.maxAggrDist);
+    setTxt('schemeMaxAggrDistVal', layout.maxAggrDist);
+    setVal('schemeGeoPen', layout.geoPen);
+    setTxt('schemeGeoPenVal', layout.geoPen);
+    setChk('schemeOsmToggle', S.osm);
+    setChk('schemeOsmEmbed', S.osmEmbed !== false);
+    setChk('schemeShowGuides', S.showGuides !== false);
+    setChk('schemeAlignEnabled', S.alignEnabled !== false);
+    setChk('schemeAlignX', S.alignX !== false);
+    setChk('schemeAlignY', S.alignY !== false);
+    setChk('schemeShowAngles', S.showAngles !== false);
+    setChk('schemeOctilinearMode', S.octilinearMode === true);
+}
+
+let schemeReadOnlyDisabled = new Set();
+const SCHEME_READONLY_ALLOW = new Set([
+    'schemeDownloadSvg', 'schemeDownloadPng', 'schemeEditorDownloadSvg',
+    'schemeEditorDownloadPng', 'schemeEditorExportWorkBtn',
+    'schemeRouteFilter', 'schemeStopFilter',
+]);
+
+function applySchemeReadOnly() {
+    const editable = canEditScheme();
+    if (editable) {
+        for (const el of schemeReadOnlyDisabled) {
+            if (el && el.isConnected) el.disabled = false;
+        }
+        schemeReadOnlyDisabled = new Set();
+        const canvas = document.getElementById('schemeEditCanvas');
+        if (canvas) canvas.style.pointerEvents = '';
+        return;
+    }
+    for (const rootId of ['schemeControls', 'schemeEditorControls', 'schemeEditorToolbar']) {
+        const root = document.getElementById(rootId);
+        if (!root || typeof root.querySelectorAll !== 'function') continue;
+        for (const el of root.querySelectorAll('input, select, textarea, button')) {
+            if (el.id && SCHEME_READONLY_ALLOW.has(el.id)) continue;
+            if (!el.disabled) {
+                el.disabled = true;
+                schemeReadOnlyDisabled.add(el);
+            }
+        }
+    }
+    const canvas = document.getElementById('schemeEditCanvas');
+    if (canvas) canvas.style.pointerEvents = 'none';
+}
+
 function syncVisibility() {
 
     const mode = S.mode;
@@ -1505,7 +1608,9 @@ function syncVisibility() {
 
     show('schemeParenRow', mode !== 'metro', false);
 
+    syncSchemeSettingControls();
     syncEditUi();
+    applySchemeReadOnly();
 
 }
 
@@ -1647,7 +1752,7 @@ function currentSchemeLabel() {
 function exportEditorWork() {
     switchSchemeEdits();
     const payload = buildEditorWork({
-        schemeKey: currentSchemeEditsKey(),
+        schemeKey: openSchemeKey(),
         mode: S.mode,
         label: currentSchemeLabel(),
         markers: S.editedMarkers,
@@ -1666,7 +1771,7 @@ function exportEditorWork() {
 }
 
 async function importEditorWorkFile(file) {
-    if (!file) return;
+    if (!file || !canEditScheme()) return;
     let raw;
     try {
         raw = JSON.parse(await file.text());
@@ -1682,7 +1787,7 @@ async function importEditorWorkFile(file) {
         return;
     }
     switchSchemeEdits();
-    const currentKey = currentSchemeEditsKey();
+    const currentKey = openSchemeKey();
     const keyMatch = !parsed.schemeKey || parsed.schemeKey === currentKey;
     const changes = collectEditorChanges();
     const notes = [];
@@ -1733,7 +1838,6 @@ async function importEditorWorkFile(file) {
     S.selectedStopEndpoints = [];
     S.activeChain = null;
     saveCurrentEdits();
-    saveNodeOrders();
     render();
     setStatus(t('ui.schemes.status05', { name: file.name || 'file' }));
 }
@@ -2032,6 +2136,7 @@ async function downloadPng() {
 
 function toggleManual(key, patch) {
 
+    if (!canEditScheme()) return;
     const cur = { ...(S.manual[key] || {}) };
 
     S.manual[key] = { ...cur, ...patch };
@@ -2277,6 +2382,7 @@ function wireEvents() {
     // Ctrl/Cmd+Z undoes and Ctrl/Cmd+Shift+Z (or Ctrl+Y) redoes in the editor.
     // Skip when focus is in a text field or other input so typing keeps its own undo.
     document.addEventListener('keydown', (e) => {
+        if (!canEditScheme()) return;
         if (S.activeSubview !== 'editor' || !(e.ctrlKey || e.metaKey) || e.isComposing || e.altKey) return;
         const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
         if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
@@ -2295,6 +2401,7 @@ function wireEvents() {
     // Delete or Backspace removes selected waypoints, or all waypoints between
     // two Shift+clicked stops. Skip text fields and dialogs so typing is safe.
     document.addEventListener('keydown', (e) => {
+        if (!canEditScheme()) return;
         if (S.activeSubview !== 'editor' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
         const keyName = String(e.key || '');
         if (keyName !== 'Delete' && keyName !== 'Backspace') return;
@@ -2654,9 +2761,11 @@ function wireEvents() {
 
         if (t.id === 'schemeSelectAll') {
 
+            if (!canEditScheme()) return;
             for (const r of filteredRouteRows()) S.checked.add(r.key);
 
             S.view = null; render();
+            saveOpenSchemeSettings();
 
         } else if (t.closest?.('[data-scheme-route-toggle]')) {
             const key = t.closest('[data-scheme-route-toggle]').getAttribute('data-scheme-route-toggle');
@@ -2668,7 +2777,9 @@ function wireEvents() {
 
         } else if (t.id === 'schemeClear') {
 
+            if (!canEditScheme()) return;
             S.checked.clear(); S.view = null; render();
+            saveOpenSchemeSettings();
 
         } else if (t.id === 'schemeDownloadSvg') downloadSvg();
 
@@ -2680,6 +2791,19 @@ function wireEvents() {
 
         }
 
+    });
+
+    const saveSettingsChange = (e) => {
+        if (!canEditScheme() || !isSchemeSettingControl(e.target)) return;
+        saveOpenSchemeSettings();
+    };
+    controls?.addEventListener('change', saveSettingsChange);
+    editorControls?.addEventListener('change', saveSettingsChange);
+    controls?.addEventListener('input', (e) => {
+        if (!canEditScheme() || !isSchemeSettingControl(e.target)) return;
+        const type = String(e.target.type || '').toLowerCase();
+        if (type === 'checkbox' || type === 'radio' || e.target.tagName === 'SELECT') return;
+        saveOpenSchemeSettings();
     });
 
     ensureEditGroupModalWired(document.getElementById('schemeEditGroupModal'));
@@ -3710,38 +3834,205 @@ function migrateLegacyChainOrders(key, graph = null) {
     return true;
 }
 
-function saveNodeOrders() {
-    const key = currentSchemeEditsKey();
-    const all = readNodeOrdersStore();
-    if (Object.keys(S.nodeOrders || {}).length || S.chainBorders) {
-        all[key] = {
-            orders: JSON.parse(JSON.stringify(S.nodeOrders || {})),
-            active: S.chainBorders ? { start: String(S.chainBorders.start), end: String(S.chainBorders.end) } : null,
-        };
-    } else {
-        delete all[key];
+const MASTER_SCHEME_ID = 'master';
+const DEFAULT_SCHEME_SETTINGS = {
+    fontFamily: 'PT Sans', fontCustom: '', fontSize: 13, bold: false,
+    labelRotation: 60, labelAngle: null, labelDx: 0, labelDy: 0, stripParen: false,
+    showSegmentLabels: true, collapse: true, sheetSize: 'A2', sheetOrientation: 'landscape',
+    showBadges: true, showMarks: true, osm: false, osmEmbed: true,
+    lineSpacing: 100, layoutOptions: null,
+    showGuides: true, alignEnabled: true, alignX: true, alignY: true, showAngles: true,
+    octilinearMode: false,
+};
+const SHEET_SIZES = ['A2', 'A3', 'A4', 'A5'];
+
+function canEditScheme() {
+    if (!canEditRole(state.currentUserRole)) return false;
+    if (state.isViewingShared || state.isWorkspaceLocked) return false;
+    return true;
+}
+
+function clampSchemeNumber(value, min, max, fallback) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+}
+
+function currentSchemeSettingsSnapshot() {
+    const layout = getLayoutOptions();
+    const angle = S.labelAngle == null || !Number.isFinite(Number(S.labelAngle)) ? null : Number(S.labelAngle);
+    return {
+        fontFamily: String(S.fontFamily || DEFAULT_SCHEME_SETTINGS.fontFamily),
+        fontCustom: String(S.fontCustom || ''),
+        fontSize: clampSchemeNumber(S.fontSize, 9, 28, DEFAULT_SCHEME_SETTINGS.fontSize),
+        bold: !!S.bold,
+        labelRotation: clampSchemeNumber(S.labelRotation, 0, 345, DEFAULT_SCHEME_SETTINGS.labelRotation),
+        labelAngle: angle == null ? null : clampSchemeNumber(angle, 0, 345, null),
+        labelDx: clampSchemeNumber(S.labelDx, -40, 40, 0),
+        labelDy: clampSchemeNumber(S.labelDy, -40, 40, 0),
+        stripParen: !!S.stripParen,
+        showSegmentLabels: S.showSegmentLabels !== false,
+        collapse: S.collapse !== false,
+        sheetSize: SHEET_SIZES.includes(S.sheetSize) ? S.sheetSize : DEFAULT_SCHEME_SETTINGS.sheetSize,
+        sheetOrientation: String(S.sheetOrientation || '') === 'portrait' ? 'portrait' : 'landscape',
+        showBadges: {
+            se: !S.showBadges || S.showBadges.se !== false,
+            relief: !S.showBadges || S.showBadges.relief !== false,
+        },
+        showMarks: {
+            ends: !S.showMarks || S.showMarks.ends !== false,
+            ticks: !S.showMarks || S.showMarks.ticks !== false,
+            interchange: !S.showMarks || S.showMarks.interchange !== false,
+        },
+        osm: !!S.osm,
+        osmEmbed: S.osmEmbed !== false,
+        lineSpacing: clampSchemeNumber(S.lineSpacing, 0, 300, DEFAULT_SCHEME_SETTINGS.lineSpacing),
+        layoutOptions: {
+            maxAggrDist: clampSchemeNumber(layout.maxAggrDist, 0, 1000, 60),
+            geoPen: clampSchemeNumber(layout.geoPen, 0, 100, 12),
+        },
+        showGuides: S.showGuides !== false,
+        alignEnabled: S.alignEnabled !== false,
+        alignX: S.alignX !== false,
+        alignY: S.alignY !== false,
+        showAngles: S.showAngles !== false,
+        octilinearMode: !!S.octilinearMode,
+    };
+}
+
+function applySchemeSettings(raw) {
+    const s = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const base = DEFAULT_SCHEME_SETTINGS;
+    const layout = getLayoutOptions();
+    S.fontFamily = typeof s.fontFamily === 'string' && s.fontFamily.trim() ? s.fontFamily : base.fontFamily;
+    S.fontCustom = typeof s.fontCustom === 'string' ? s.fontCustom : '';
+    S.fontSize = clampSchemeNumber(s.fontSize, 9, 28, base.fontSize);
+    S.bold = s.bold === true;
+    S.labelRotation = clampSchemeNumber(s.labelRotation, 0, 345, base.labelRotation);
+    S.labelAngle = s.labelAngle == null ? null : clampSchemeNumber(s.labelAngle, 0, 345, null);
+    S.labelDx = clampSchemeNumber(s.labelDx, -40, 40, 0);
+    S.labelDy = clampSchemeNumber(s.labelDy, -40, 40, 0);
+    S.stripParen = s.stripParen === true;
+    S.showSegmentLabels = s.showSegmentLabels !== false;
+    S.collapse = s.collapse !== false;
+    S.sheetSize = SHEET_SIZES.includes(s.sheetSize) ? s.sheetSize : base.sheetSize;
+    S.sheetOrientation = s.sheetOrientation === 'portrait' ? 'portrait' : 'landscape';
+    const badges = s.showBadges && typeof s.showBadges === 'object' && !Array.isArray(s.showBadges) ? s.showBadges : {};
+    S.showBadges = { ...(S.showBadges || {}), se: badges.se !== false, relief: badges.relief !== false };
+    const marks = s.showMarks && typeof s.showMarks === 'object' && !Array.isArray(s.showMarks) ? s.showMarks : {};
+    S.showMarks = {
+        ...(S.showMarks || {}),
+        ends: marks.ends !== false,
+        ticks: marks.ticks !== false,
+        interchange: marks.interchange !== false,
+    };
+    S.osm = s.osm === true;
+    S.osmEmbed = s.osmEmbed !== false;
+    S.lineSpacing = clampSchemeNumber(s.lineSpacing, 0, 300, base.lineSpacing);
+    const lo = s.layoutOptions && typeof s.layoutOptions === 'object' && !Array.isArray(s.layoutOptions) ? s.layoutOptions : {};
+    S.layoutOptions = {
+        ...layout,
+        maxAggrDist: clampSchemeNumber(lo.maxAggrDist, 0, 1000, clampSchemeNumber(layout.maxAggrDist, 0, 1000, 60)),
+        geoPen: clampSchemeNumber(lo.geoPen, 0, 100, clampSchemeNumber(layout.geoPen, 0, 100, 12)),
+    };
+    S.showGuides = s.showGuides !== false;
+    S.alignEnabled = s.alignEnabled !== false;
+    S.alignX = s.alignX !== false;
+    S.alignY = s.alignY !== false;
+    S.showAngles = s.showAngles !== false;
+    S.octilinearMode = s.octilinearMode === true;
+}
+
+function currentSchemeRouteRefs() {
+    const keys = S.mode === 'thermometer'
+        ? (S.thermoKey ? [S.thermoKey] : [])
+        : [...(S.checked || [])];
+    const out = [];
+    const seen = new Set();
+    for (const key of keys) {
+        const hit = routeBySchemeKey(key);
+        if (!hit) continue;
+        const uid = hit.route.uid || routeUidOf(hit.op, hit.rte);
+        if (!uid || seen.has(uid)) continue;
+        seen.add(uid);
+        out.push({ uid, key, op: hit.op, name: String(hit.route.name || hit.route.number || hit.rte) });
     }
-    writeNodeOrdersStore();
+    return out;
 }
 
-function currentSchemeEditsKey() {
-    return schemeEditsKey({
-        mode: S.mode, thermoKey: S.thermoKey, collapse: S.collapse,
-        selMode: S.selMode, focalStopId: S.focalStopId, includeOpposite: S.includeOpposite,
-        firstNEnabled: S.firstNEnabled, firstN: S.firstN, checked: S.checked,
-    });
+function routeKeyForSchemeRef(ref) {
+    const uid = String((ref && ref.uid) || '');
+    if (uid) {
+        for (const [op, operator] of Object.entries(state.operators || {})) {
+            for (const [rte, route] of Object.entries((operator && operator.routes) || {})) {
+                if (route && route.uid === uid) return `${op}||${rte}`;
+            }
+        }
+    }
+    const key = String((ref && ref.key) || '');
+    return routeBySchemeKey(key) ? key : null;
 }
 
-function switchSchemeEdits() {
-    const key = currentSchemeEditsKey();
-    if (S.editSchemeKey === key) return;
-    S.editSchemeKey = key;
-    const stored = normalizeStoreEntry(readEditsStore()[key]);
-    S.editedMarkers = JSON.parse(JSON.stringify(stored.markers || {}));
+function currentSchemeViewSnapshot(settings) {
+    return {
+        selMode: S.selMode === 'stop' ? 'stop' : 'routes',
+        focalStopId: S.focalStopId || null,
+        includeOpposite: !!S.includeOpposite,
+        firstNEnabled: !!S.firstNEnabled,
+        firstN: clampSchemeNumber(S.firstN, 1, 1000, 8),
+        collapse: S.collapse !== false,
+        settings,
+    };
+}
 
-    S.geometryEdits = sanitizeGeometryEdits(stored.geometryEdits);
-    S.transferLinks = sanitizeTransferLinks(stored.transferLinks);
-    S.directionArrows = sanitizeDirectionArrows(stored.directionArrows);
+function applySelectionSchemeState(item) {
+    if (!item) return;
+    if (['metro', 'geographic', 'thermometer'].includes(item.mode)) S.mode = item.mode;
+    const view = item.view && typeof item.view === 'object' && !Array.isArray(item.view) ? item.view : {};
+    S.selMode = view.selMode === 'stop' ? 'stop' : 'routes';
+    S.focalStopId = view.focalStopId ? String(view.focalStopId) : null;
+    S.includeOpposite = view.includeOpposite === true;
+    S.firstNEnabled = view.firstNEnabled === true;
+    S.firstN = clampSchemeNumber(view.firstN, 1, 1000, 8);
+    S.collapse = view.collapse !== false;
+    const keys = [];
+    for (const ref of Array.isArray(item.routeRefs) ? item.routeRefs : []) {
+        const key = routeKeyForSchemeRef(ref);
+        if (key && !keys.includes(key)) keys.push(key);
+    }
+    S.checked = new Set(keys);
+    if (item.mode === 'thermometer' && keys.length) S.thermoKey = keys[0];
+    applySchemeSettings(view.settings);
+}
+
+function applyMasterSchemeState(master) {
+    if (!master) return;
+    if (['metro', 'geographic', 'thermometer'].includes(master.mode)) S.mode = master.mode;
+    applySchemeSettings(master.settings);
+}
+
+function openSchemeKey() {
+    return S.openSchemeId || MASTER_SCHEME_ID;
+}
+
+function openSchemeItem() {
+    const lib = state.schemes;
+    if (!lib || !Array.isArray(lib.items)) return null;
+    const id = openSchemeKey();
+    if (id === MASTER_SCHEME_ID) return null;
+    return lib.items.find((item) => item.id === id) || null;
+}
+
+function mergedOpenSchemeEdits() {
+    const lib = state.schemes;
+    if (!lib || !lib.master) return sanitizeEditorWorkEdits({});
+    if (openSchemeKey() === MASTER_SCHEME_ID) return sanitizeEditorWorkEdits(lib.master.edits);
+    const item = openSchemeItem();
+    if (!item) return sanitizeEditorWorkEdits(lib.master.edits);
+    return mergeEditorWorkEdits(lib.master.edits, item.edits);
+}
+
+function resetEditSessionState() {
     S.transferMode = false;
     S.transferFrom = null;
     S.editorGeometryMeta = null;
@@ -3754,46 +4045,239 @@ function switchSchemeEdits() {
     S.directionArrowMode = false;
     S.selectedWaypoints = [];
     S.selectedStopEndpoints = [];
-
-    S.anchorStopId = stored.anchorStopId || null;
-
     S.selectedStop = null;
     S.selectedRouteMarker = null;
     S.selectedTransferLink = null;
+    S.activeChain = null;
     changeOrderState = { stamps: {}, seq: 0, top: '' };
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
-    const orderEntry = readSchemeNodeOrderEntry(key);
-    S.nodeOrders = orderEntry.orders;
-    S.chainBorders = orderEntry.active;
-    S.activeChain = null;
-    migrateLegacyChainOrders(key);
+}
+
+function loadEditorWorkIntoState(work) {
+    const clean = sanitizeEditorWorkEdits(work);
+    S.editedMarkers = JSON.parse(JSON.stringify(clean.markers || {}));
+    S.geometryEdits = sanitizeGeometryEdits(clean.geometryEdits);
+    S.transferLinks = sanitizeTransferLinks(clean.transferLinks);
+    S.directionArrows = sanitizeDirectionArrows(clean.directionArrows);
+    S.nodeOrders = JSON.parse(JSON.stringify(clean.nodeOrders || {}));
+    S.chainBorders = clean.chainBorders ? { ...clean.chainBorders } : null;
+    S.manual = JSON.parse(JSON.stringify(clean.manual || {}));
+    const styles = sanitizeLineStyleState(clean.lineStyles);
+    S.lineStyles = styles;
+    S.routeStyles = styles.routeStyles;
+    S.perSegment = styles.perSegment;
+    S.segmentStyles = styles.segmentStyles;
+    S.outlineWidth = styles.options.outlineWidth;
+    S.haloWidth = styles.options.haloWidth;
+    S.markerOutlineWidth = styles.options.markerOutlineWidth;
+    S.dashLength = styles.options.dashLength;
+    S.dashGap = styles.options.dashGap;
+    S.anchorStopId = clean.anchorStopId || null;
+    resetEditSessionState();
+}
+
+function stampSchemeRecord(record, withCreated = false) {
+    if (!record) return;
+    const now = new Date().toISOString();
+    if (withCreated && !record.createdAt) record.createdAt = now;
+    record.updatedAt = now;
+    if (state.currentUserEmail) record.updatedBy = String(state.currentUserEmail);
+}
+
+function persistWorkspace() {
+    if (hasSaveHandler()) saveWorkspace();
+}
+
+function ensureSchemeLibrary() {
+    if (state.schemes && state.schemes.master) return state.schemes;
+    const lib = normalizeSchemeLibrary({
+        version: 1,
+        master: { mode: S.mode, settings: currentSchemeSettingsSnapshot(), edits: {} },
+        items: [],
+    }) || {
+        version: 1,
+        master: { mode: S.mode, settings: currentSchemeSettingsSnapshot(), edits: sanitizeEditorWorkEdits({}) },
+        items: [],
+    };
+    stampSchemeRecord(lib.master);
+    state.schemes = lib;
+    S.schemeLibraryRef = lib;
+    return lib;
+}
+
+function saveOpenSchemeSettings() {
+    if (!canEditScheme()) return;
+    const lib = ensureSchemeLibrary();
+    const settings = currentSchemeSettingsSnapshot();
+    const item = openSchemeItem();
+    if (item) {
+        if (['metro', 'geographic', 'thermometer'].includes(S.mode)) item.mode = S.mode;
+        item.routeRefs = currentSchemeRouteRefs();
+        item.view = currentSchemeViewSnapshot(settings);
+        stampSchemeRecord(item);
+    } else {
+        if (['metro', 'geographic', 'thermometer'].includes(S.mode)) lib.master.mode = S.mode;
+        lib.master.settings = settings;
+        stampSchemeRecord(lib.master);
+    }
+    S.schemeLibraryRef = lib;
+    persistWorkspace();
+}
+
+function currentSchemeEditsKey() {
+    return schemeEditsKey({
+        mode: S.mode, thermoKey: S.thermoKey, collapse: S.collapse,
+        selMode: S.selMode, focalStopId: S.focalStopId, includeOpposite: S.includeOpposite,
+        firstNEnabled: S.firstNEnabled, firstN: S.firstN, checked: S.checked,
+    });
+}
+
+function currentRawEditorWork() {
+    return {
+        markers: S.editedMarkers || {},
+        anchorStopId: S.anchorStopId || null,
+        geometryEdits: S.geometryEdits,
+        nodeOrders: S.nodeOrders || {},
+        chainBorders: S.chainBorders || null,
+        manual: S.manual || {},
+        lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
+        transferLinks: S.transferLinks || [],
+        directionArrows: S.directionArrows || [],
+    };
+}
+
+function saveNodeOrders() {
+    saveCurrentEdits();
+}
+
+function switchSchemeEdits() {
+    const key = openSchemeKey();
+    if (S.editSchemeKey === key) return;
+    S.editSchemeKey = key;
+    loadEditorWorkIntoState(mergedOpenSchemeEdits());
 }
 
 function saveCurrentEdits() {
-    const key = currentSchemeEditsKey();
-    const store = readEditsStore();
-    const markers = S.editedMarkers || {};
-    const geometry = sanitizeGeometryEdits(S.geometryEdits);
-
-    const transferLinks = sanitizeTransferLinks(S.transferLinks || []);
-    const directionArrows = sanitizeDirectionArrows(S.directionArrows || []);
-    if (Object.keys(markers).length || S.anchorStopId || !geometryEditsEmpty(geometry) || transferLinks.length || directionArrows.length) {
-
-        store[key] = {
-            markers: JSON.parse(JSON.stringify(markers)),
-            anchorStopId: S.anchorStopId || null,
-            geometryEdits: geometry,
-            transferLinks,
-            directionArrows,
-        };
-
+    if (!canEditScheme()) return;
+    const lib = ensureSchemeLibrary();
+    const full = sanitizeEditorWorkEdits(currentRawEditorWork());
+    const item = openSchemeItem();
+    if (item) {
+        item.edits = editorWorkOverride(full, lib.master.edits);
+        stampSchemeRecord(item);
     } else {
-
-        delete store[key];
-
+        lib.master.edits = full;
+        if (['metro', 'geographic', 'thermometer'].includes(S.mode)) lib.master.mode = S.mode;
+        stampSchemeRecord(lib.master);
     }
-    writeEditsStore();
+    S.schemeLibraryRef = lib;
+    persistWorkspace();
+}
+
+function legacyWorkForKey(key) {
+    const store = readEditsStore();
+    const rawOrders = readNodeOrdersStore();
+    const rawOrder = rawOrders && rawOrders[key] && typeof rawOrders[key] === 'object' && !Array.isArray(rawOrders[key])
+        ? rawOrders[key] : null;
+    const hasEdits = Object.prototype.hasOwnProperty.call(store, key);
+    if (!hasEdits && !rawOrder) return null;
+    const entry = normalizeStoreEntry(store[key]);
+    const orderList = rawOrder && rawOrder.orders && typeof rawOrder.orders === 'object' && !Array.isArray(rawOrder.orders)
+        ? rawOrder.orders : {};
+    const orders = {};
+    for (const [nodeId, order] of Object.entries(orderList)) {
+        if (!Array.isArray(order)) continue;
+        const clean = order.map(String).filter(Boolean);
+        if (clean.length) orders[String(nodeId)] = [...new Set(clean)];
+    }
+    const active = rawOrder && rawOrder.active && rawOrder.active.start && rawOrder.active.end
+        ? { start: String(rawOrder.active.start), end: String(rawOrder.active.end) } : null;
+    return sanitizeEditorWorkEdits({
+        markers: entry.markers,
+        anchorStopId: entry.anchorStopId,
+        geometryEdits: entry.geometryEdits,
+        nodeOrders: orders,
+        chainBorders: active,
+        transferLinks: entry.transferLinks,
+        directionArrows: entry.directionArrows,
+    });
+}
+
+// One-time copy of the old screen-key localStorage edits into a new selection
+// item. After this copy the old keys are ignored.
+function migrateLegacyLocalStorage() {
+    if (state.schemes) return false;
+    const key = currentSchemeEditsKey();
+    const work = legacyWorkForKey(key);
+    if (!work) return false;
+    const id = newSchemeId([]);
+    const lib = normalizeSchemeLibrary({
+        version: 1,
+        master: { mode: S.mode, settings: {}, edits: {} },
+        items: [{
+            id,
+            name: 'Recovered scheme',
+            mode: S.mode,
+            routeRefs: currentSchemeRouteRefs(),
+            view: currentSchemeViewSnapshot(currentSchemeSettingsSnapshot()),
+            edits: work,
+        }],
+    });
+    if (!lib || !lib.items.length) return false;
+    const item = lib.items[0];
+    stampSchemeRecord(lib.master);
+    stampSchemeRecord(item, true);
+    state.schemes = lib;
+    S.schemeLibraryRef = lib;
+    S.openSchemeId = item.id;
+    S.editSchemeKey = null;
+    applySelectionSchemeState(item);
+    loadEditorWorkIntoState(mergeEditorWorkEdits(lib.master.edits, item.edits));
+    S.editSchemeKey = item.id;
+    if (canEditScheme()) persistWorkspace();
+    return true;
+}
+
+function syncOpenSchemeFromWorkspace() {
+    if (!state.schemes || !state.schemes.master) return false;
+    const normalized = normalizeSchemeLibrary(state.schemes);
+    if (normalized) state.schemes = normalized;
+    const lib = state.schemes;
+    const keep = S.openSchemeId && S.openSchemeId !== MASTER_SCHEME_ID
+        && lib.items.some((item) => item.id === S.openSchemeId);
+    S.openSchemeId = keep ? S.openSchemeId : MASTER_SCHEME_ID;
+    S.schemeLibraryRef = lib;
+    S.editSchemeKey = null;
+    if (S.openSchemeId === MASTER_SCHEME_ID) applyMasterSchemeState(lib.master);
+    else applySelectionSchemeState(openSchemeItem());
+    loadEditorWorkIntoState(mergedOpenSchemeEdits());
+    S.editSchemeKey = S.openSchemeId;
+    return true;
+}
+
+function openSchemeById(id) {
+    if (!state.schemes || !state.schemes.master) return false;
+    const wanted = id === MASTER_SCHEME_ID
+        ? MASTER_SCHEME_ID
+        : (state.schemes.items.some((item) => item.id === id) ? id : MASTER_SCHEME_ID);
+    if (wanted === openSchemeKey()) return true;
+    if (canEditScheme()) {
+        saveOpenSchemeSettings();
+        saveCurrentEdits();
+    }
+    S.openSchemeId = wanted;
+    S.editSchemeKey = null;
+    if (wanted === MASTER_SCHEME_ID) applyMasterSchemeState(state.schemes.master);
+    else applySelectionSchemeState(openSchemeItem());
+    loadEditorWorkIntoState(mergedOpenSchemeEdits());
+    S.editSchemeKey = wanted;
+    S.view = null;
+    if (S.mounted) {
+        syncVisibility();
+        render();
+    }
+    return true;
 }
 
 // Route colour (item 11). The colour is a workspace field (route.color), not a scheme edit.
@@ -3942,6 +4426,7 @@ function restoreEditSnapshot(snap) {
 }
 
 function undoEdit() {
+    if (!canEditScheme()) return;
     const h = S.editHistory;
     if (!h || !h.undo.length) return;
     h.redo.push(editHistorySnapshot());
@@ -3949,6 +4434,7 @@ function undoEdit() {
 }
 
 function redoEdit() {
+    if (!canEditScheme()) return;
     const h = S.editHistory;
     if (!h || !h.redo.length) return;
     h.undo.push(editHistorySnapshot());
@@ -3956,6 +4442,7 @@ function redoEdit() {
 }
 
 function setSchemeAnchor(key) {
+    if (!canEditScheme()) return;
     S.anchorStopId = key || null;
     const root = document.querySelector('#schemeEditCanvas svg');
     if (root) setAnchorMarker(root, S.anchorStopId);
@@ -4077,6 +4564,7 @@ function selectTransferLink(id, root) {
 }
 
 function deleteSelectedTransferLink() {
+    if (!canEditScheme()) return;
     const id = S.selectedTransferLink ? String(S.selectedTransferLink) : '';
     if (!id) return;
     const links = S.transferLinks || [];
@@ -4119,7 +4607,7 @@ function selectSchemeStop(key, routeMarker) {
 }
 
 function handleTransferMarkerClick(key, root) {
-    if (!key) return;
+    if (!key || !canEditScheme()) return;
     S.selectedTransferLink = null;
     paintSelectedTransferLink(root);
     if (root && markerIsWaypoint(root, key)) {
@@ -4164,6 +4652,7 @@ function handleTransferMarkerClick(key, root) {
 }
 
 function updateSelectedEdit(patch, options = {}) {
+    if (!canEditScheme()) return;
     const key = S.selectedStop;
     if (!key) return;
     if (options.history !== false) pushEditHistory();
@@ -4179,6 +4668,7 @@ function updateSelectedEdit(patch, options = {}) {
 }
 
 function resetSelectedEdit() {
+    if (!canEditScheme()) return;
     const key = S.selectedStop;
     if (!key) return;
     const hasMarkerEdit = !!(S.editedMarkers || {})[key];
@@ -4238,6 +4728,7 @@ function resetSelectedMarkerSlots() {
 }
 
 function resetAllEdits() {
+    if (!canEditScheme()) return;
     const changes = collectEditorChanges();
     if (!changes.length) return;
     if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
@@ -4407,7 +4898,7 @@ function renderChangesList() {
 }
 
 function revertEditorChange(kind, key) {
-    if (!kind || key == null) return;
+    if (!kind || key == null || !canEditScheme()) return;
     const k = String(key);
     pushEditHistory();
     if (kind === 'marker') {
@@ -4570,6 +5061,7 @@ function applyEditorView() {
 }
 
 function applyOctilinearGeometry({ history = true, render = true } = {}) {
+    if (!canEditScheme()) return '';
     const root = document.querySelector('#schemeEditCanvas svg');
     if (!root) return '';
     const plan = editorOctilinearPlan(root, { anchorKey: S.anchorStopId });
@@ -4840,6 +5332,7 @@ function syncEditUi() {
     if (alignYToggle) { alignYToggle.checked = S.alignY !== false; alignYToggle.disabled = S.alignEnabled === false; }
     const anglesToggle = document.getElementById('schemeShowAngles');
     if (anglesToggle) anglesToggle.checked = S.showAngles !== false;
+    applySchemeReadOnly();
     const anchorEl = document.getElementById('schemeAnchorStatus');
     if (anchorEl) {
         anchorEl.textContent = S.anchorStopId
@@ -5017,6 +5510,9 @@ export function mountSchemesTab() {
 
     renderStopOptions();
 
+    if (!state.schemes) migrateLegacyLocalStorage();
+    if (state.schemes && S.schemeLibraryRef !== state.schemes) syncOpenSchemeFromWorkspace();
+
     const activePanel = document.querySelector('#tabPanel-schemes .subview-panel.is-active');
     S.activeSubview = activePanel && activePanel.dataset.subview === 'editor' ? 'editor' : 'build';
 
@@ -5028,7 +5524,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme };
 
 }
 

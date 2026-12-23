@@ -93,6 +93,9 @@ state.stopDatabase = {
 };
 state.activeOperatorName = 'TestOp';
 state.activeRouteName = 'T1';
+state.currentUserRole = 'owner';
+state.isViewingShared = false;
+state.isWorkspaceLocked = false;
 state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 20 };
 
 const sectionIds = [
