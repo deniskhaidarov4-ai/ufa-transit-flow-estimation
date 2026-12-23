@@ -7,6 +7,7 @@ import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeM
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions, lineStopOf } from './trackModel.js';
 import { projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems } from './trackCurves.js';
+import { newRouteUid } from './schemeLibrary.js';
 
 function fillModeSelect(select, selected) {
     if (!select) return;
@@ -505,6 +506,7 @@ window.forkRoute = function(op, rte) {
     const forkEnds = Array.isArray(sourceRoute.endBoundaries) ? sourceRoute.endBoundaries.filter(id => forkedRefs.some(ref => ref.id === id)) : null;
 
     state.operators[op].routes[newName] = {
+        uid: newRouteUid(),
         stopRefs: forkedRefs,
         // A fork carries the garage marks its stops still support. Absent source stays absent, so
         // the first appended stop applies the default (first=starting, last=ending).
@@ -613,6 +615,7 @@ window.confirmNewRoute = function() {
     const newMode = normalizeMode(document.getElementById('nr_mode')?.value);
     
     state.operators[targetOp].routes[newName] = {
+        uid: newRouteUid(),
         stopRefs: [],
         visible: true,
         creator: state.currentUserEmail || "",
@@ -658,6 +661,7 @@ window.createNewOperator = function() {
         visible: true,
         routes: {
             "Route 1": {
+                uid: newRouteUid(),
                 stopRefs: [],
                 visible: true,
                 creator: state.currentUserEmail || "",

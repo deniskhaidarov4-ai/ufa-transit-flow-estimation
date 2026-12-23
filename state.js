@@ -8,6 +8,7 @@ import { POI_CATEGORIES } from './poiCategories.js';
 import { defaultOperatingModel } from './operatingModel.js';
 import { DEFAULT_DETERRENCE } from './demandmodel.js';
 import { defaultCurveRules } from './trackModel.js';
+import { newRouteUid } from './schemeLibrary.js';
 export { POI_CATEGORIES };
 
 // v1 = pre-2.3.5b. v2 = 8-category POI schema. v3 = activeGridLayer. v4 = Baseline effective population & POI grids.
@@ -194,7 +195,11 @@ export { POI_CATEGORIES };
 // v40 = LINE STOPS (owner, 2026-12-22). A track line may carry `stops: [{ id, chainageM }]`, the
 //      stops attached to that line. Old lines have no field and read no stops, so no geometry,
 //      route or chainage moves.
-export const SCHEMA_VERSION = 40;
+// v41 = ROUTE UID AND SAVED SCHEME LIBRARY (owner, 2026-12-23). Every route gains a stable
+//      `uid` so a scheme selection follows the route after a rename or move. The optional
+//      `schemes` block holds the master edits and saved selection items. Old routes get a uid
+//      from their operator and route key; no model number moves.
+export const SCHEMA_VERSION = 41;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -279,7 +284,7 @@ export const state = {
     stopDatabase: {}, 
     nextStopId: 1,
     operators: {
-        "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+        "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: "", category: "current", color: '0d6efd', annualRidership: 0 } } }
     },
     activeRouteName: null,
     activeOperatorName: null,
@@ -412,6 +417,8 @@ export const state = {
     // geometry lines. A route picks one or more lines of its own mode through `route.lines`.
     curveRules: defaultCurveRules(),
     trackLines: [],
+    // v41: the saved scheme library block, or null when no scheme library exists yet.
+    schemes: null,
     segmentCacheVersion: 0,
     placeNameOverrides: {},
     placeCache: { result: null, sig: null },

@@ -5,6 +5,7 @@ import { normalizeObservations } from './observations.js';
 import { normalizeCostAssumptions, normalizeActiveRouteBySubview, normalizeDutyRulesByMode } from './workspaceMigrations.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
 import { solveBeta0 } from './math.js';
+import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
 
 export function migrateStopDatabase(stops) {
     let corrupted = 0;
@@ -135,6 +136,7 @@ export function applyHydratedWorkspace(parsed) {
     state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];
     state.curveRules = normalizeCurveRules(parsed.curveRules);
     state.trackLines = normalizeTrackLines(parsed.trackLines);
+    state.schemes = normalizeSchemeLibrary(parsed.schemes);
     state.dutyRulesByMode = normalizeDutyRulesByMode(parsed.dutyRulesByMode, routeStopIdsIn(state.operators));
     let migratedPaths = false;
     for (let id in state.stopDatabase) {
@@ -157,11 +159,11 @@ export function applyHydratedWorkspace(parsed) {
         if (Object.keys(state.stopDatabase).length > 0) {
             const allStops = Object.keys(state.stopDatabase);
             state.operators = {
-                "Recovered Operator": { visible: true, routes: { "Recovered Route": { stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+                "Recovered Operator": { visible: true, routes: { "Recovered Route": { uid: newRouteUid(), stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } }
             };
             state.activeRouteName = "Recovered Route"; state.activeOperatorName = "Recovered Operator";
         } else {
-            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } } };
+            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } } };
             state.activeRouteName = null; state.activeOperatorName = null;
         }
     } else {

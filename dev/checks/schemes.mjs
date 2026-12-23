@@ -33,6 +33,8 @@ const { hashString } = await import('../../hash.js');
 const {
     routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary,
 } = await import('../../schemeLibrary.js');
+const { state } = await import('../../state.js');
+await import('../../routes.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -2508,6 +2510,62 @@ check('scheme library: normalizeSchemeLibrary cleans the anchor', () => {
     });
     assert.equal(clean.items[1].anchor, null, 'all-junk anchor becomes null');
     return 'keeps only string ids and finite coordinate pairs, drops junk nodes, edges and refs';
+});
+
+check('scheme library: fork gets a new route uid and keeps its own stopRefs, and a rename keeps the uid', () => {
+    const saved = {
+        operators: state.operators,
+        activeOperatorName: state.activeOperatorName,
+        activeRouteName: state.activeRouteName,
+        _activeRouteMine: state._activeRouteMine,
+        isViewingShared: state.isViewingShared,
+        isWorkspaceLocked: state.isWorkspaceLocked,
+        updateUI: window.updateUI,
+    };
+    try {
+        window.updateUI = () => {};
+        state.isViewingShared = false;
+        state.isWorkspaceLocked = false;
+        state.operators = {
+            Op: { visible: true, routes: {
+                Parent: {
+                    uid: 'rt_parent_uid',
+                    stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: false }],
+                    startBoundaries: ['s1'], endBoundaries: ['s2'],
+                    visible: true, creator: '', category: 'current', color: '0d6efd',
+                    annualRidership: 0, mode: 'bus', number: 'Parent', name: '',
+                },
+            } },
+        };
+        window.forkRoute('Op', 'Parent');
+        const routes = state.operators.Op.routes;
+        const parent = routes.Parent;
+        const forkKey = Object.keys(routes).find((key) => key !== 'Parent');
+        assert.ok(forkKey, 'fork route is created');
+        const fork = routes[forkKey];
+        assert.equal(parent.uid, 'rt_parent_uid', 'parent keeps its uid');
+        assert.match(fork.uid, /^rt_[0-9a-f]{12}$/);
+        assert.notEqual(fork.uid, parent.uid, 'fork gets a new uid');
+        assert.notEqual(fork.stopRefs, parent.stopRefs, 'fork has its own stopRefs array');
+        assert.deepEqual(fork.stopRefs, parent.stopRefs, 'fork keeps the source stop list');
+        fork.stopRefs[0].id = 'changed';
+        assert.equal(parent.stopRefs[0].id, 's1', 'editing fork stopRefs does not change the parent');
+        // A rename keeps the route object, so the uid stays.
+        const moved = fork;
+        delete routes[forkKey];
+        routes.Renamed = moved;
+        normalizeRouteUids(state.operators);
+        assert.equal(routes.Renamed.uid, fork.uid, 'rename keeps the route object uid');
+    } finally {
+        state.operators = saved.operators;
+        state.activeOperatorName = saved.activeOperatorName;
+        state.activeRouteName = saved.activeRouteName;
+        state._activeRouteMine = saved._activeRouteMine;
+        state.isViewingShared = saved.isViewingShared;
+        state.isWorkspaceLocked = saved.isWorkspaceLocked;
+        window.updateUI = saved.updateUI;
+    }
+    return 'new fork uid, separate stopRefs, rename keeps the uid';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

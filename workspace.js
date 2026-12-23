@@ -13,6 +13,7 @@ import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeObservations } from './observations.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
+import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
@@ -26,7 +27,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         operators: {
             "Default Operator": {
                 visible: true,
-                routes: { "Route 1": { stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } }
+                routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } }
             }
         },
         stopDatabase: {},
@@ -264,6 +265,7 @@ window.importWorkspace = function(e) {
             state.unmergedStops = Array.isArray(parsed.unmergedStops) ? parsed.unmergedStops : [];
             state.curveRules = normalizeCurveRules(parsed.curveRules);
             state.trackLines = normalizeTrackLines(parsed.trackLines);
+            state.schemes = normalizeSchemeLibrary(parsed.schemes);
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.modelConstants = parsed.modelConstants || defaultModelConstants();

@@ -23,6 +23,7 @@ import {
 } from './workspaceMigrations.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
+import { normalizeSchemeLibrary } from './schemeLibrary.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -153,5 +154,8 @@ export function buildWorkspacePayload() {
         const stats = normalizeScenarioStatsBase(state.scenarioStatsBase);
         if (stats) payload.scenarioStatsBase = stats;
     }
+    // v41: the scheme library is written only when a valid block exists. No library = no key.
+    const schemes = normalizeSchemeLibrary(state.schemes);
+    if (schemes) payload.schemes = schemes;
     return payload;
 }

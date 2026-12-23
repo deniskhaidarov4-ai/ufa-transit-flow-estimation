@@ -28,6 +28,7 @@ import {
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
+import { newRouteUid } from './schemeLibrary.js';
 
 export { migrateStopDatabase, buildWorkspacePayload };
 
@@ -255,6 +256,7 @@ function blankPayload(name) {
                 visible: true,
                 routes: {
                     "Route 1": {
+                        uid: newRouteUid(),
                         stopRefs: [], visible: true, creator: DEV_EMAIL,
                         category: 'current', color: '0d6efd', annualRidership: 0
                     }

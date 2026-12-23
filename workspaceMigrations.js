@@ -54,6 +54,7 @@ import { normalizeObservations } from './observations.js';
 import { normalizeRules } from './duties.js';
 import { MAX_START_BOUNDARIES, MAX_END_BOUNDARIES, normalizeManualDuties } from './serviceSchedule.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
+import { normalizeRouteUids, normalizeSchemeLibrary } from './schemeLibrary.js';
 
 // Each entry migrates a payload FROM the numbered version TO the next one.
 //
@@ -133,6 +134,28 @@ export function normalizeUnmergedStops(raw) {
     if (Array.isArray(raw)) raw.forEach(take);
     else if (raw && typeof raw === 'object') Object.keys(raw).forEach(take);
     return ids;
+}
+
+// v41: route uid repair. Every route in the live operators and the scenario base gets a stable
+// uid; a scenario copy for the same operator and route key matches the live uid when one exists.
+function repairRouteUids(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.operators) normalizeRouteUids(payload.operators);
+    const scenarioOps = payload.scenarioBase && payload.scenarioBase.operators;
+    if (scenarioOps) normalizeRouteUids(scenarioOps);
+    if (!payload.operators || !scenarioOps || typeof payload.operators !== 'object' || typeof scenarioOps !== 'object') return;
+    for (const opKey of Object.keys(scenarioOps)) {
+        const liveRoutes = payload.operators[opKey] && payload.operators[opKey].routes;
+        const baseRoutes = scenarioOps[opKey] && scenarioOps[opKey].routes;
+        if (!liveRoutes || !baseRoutes || typeof liveRoutes !== 'object' || typeof baseRoutes !== 'object') continue;
+        for (const routeKey of Object.keys(baseRoutes)) {
+            const liveRoute = liveRoutes[routeKey];
+            const baseRoute = baseRoutes[routeKey];
+            if (liveRoute && baseRoute && typeof liveRoute.uid === 'string' && liveRoute.uid) {
+                baseRoute.uid = liveRoute.uid;
+            }
+        }
+    }
 }
 
 const PAYLOAD_MIGRATIONS = {
@@ -632,6 +655,14 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         if ('trackLines' in payload) payload.trackLines = normalizeTrackLines(payload.trackLines);
         return payload;
+    },
+    // v40 -> v41: every route gets a stable uid; a present schemes block is cleaned. Absent schemes
+    // stays absent. No route geometry, service or model figure moves.
+    40: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        repairRouteUids(payload);
+        if ('schemes' in payload) payload.schemes = normalizeSchemeLibrary(payload.schemes);
+        return payload;
     }
 };
 
@@ -730,6 +761,10 @@ export function migrateWorkspacePayload(parsed) {
     // payload already at the current version can still arrive with junk in a route's stopDwell.
     normalizeRouteStopDwell(parsed);
     normalizeRouteOperatingFields(parsed);
+    // v41: route uids and a present scheme library are repaired on every load path. An absent
+    // schemes key stays absent, and a junk uid is replaced even on a payload already at v41.
+    repairRouteUids(parsed);
+    if ('schemes' in parsed) parsed.schemes = normalizeSchemeLibrary(parsed.schemes);
     // Route colours are stored without '#'. Strip a leading '#' on every load
     // path, so an old workspace stored as '#0d6efd' arrives as '0d6efd' at once,
     // without waiting for a re-save. An absent colour stays absent.
