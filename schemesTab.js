@@ -171,6 +171,7 @@ const S = {
 
     editSchemeKey: null,
     openSchemeId: 'master',
+    schemeSelectorOpen: false,
 
     editHistory: { undo: [], redo: [] },
 
@@ -1108,6 +1109,7 @@ function render() {
     const { result, entries } = buildCurrent({ withBg: true });
 
     switchSchemeEdits();
+    renderSchemeSelector();
 
     S.lastResult = result;
 
@@ -2793,6 +2795,24 @@ function wireEvents() {
 
     });
 
+    const selectorRoot = document.getElementById('schemeSelector');
+    selectorRoot?.addEventListener('click', (e) => {
+        const target = e.target;
+        if (target.closest?.('#schemeSelectorToggle')) {
+            S.schemeSelectorOpen = !S.schemeSelectorOpen;
+            renderSchemeSelector();
+            return;
+        }
+        const pick = target.closest?.('[data-scheme-pick]');
+        if (pick) {
+            openSchemeById(pick.getAttribute('data-scheme-pick'));
+            return;
+        }
+        if (target.closest?.('#schemeCreateBtn')) { createSchemeSelection(); return; }
+        if (target.closest?.('#schemeRenameBtn')) { renameOpenScheme(); return; }
+        if (target.closest?.('#schemeDeleteBtn')) { deleteOpenScheme(); return; }
+    });
+
     const saveSettingsChange = (e) => {
         if (!canEditScheme() || !isSchemeSettingControl(e.target)) return;
         saveOpenSchemeSettings();
@@ -4005,10 +4025,29 @@ function applySelectionSchemeState(item) {
     applySchemeSettings(view.settings);
 }
 
-function applyMasterSchemeState(master) {
+function allCurrentRouteKeys() {
+    const keys = [];
+    for (const [op, operator] of Object.entries(state.operators || {})) {
+        for (const [rte, route] of Object.entries((operator && operator.routes) || {})) {
+            if (route) keys.push(`${op}||${rte}`);
+        }
+    }
+    return keys;
+}
+
+function applyMasterSchemeState(master, options = {}) {
     if (!master) return;
     if (['metro', 'geographic', 'thermometer'].includes(master.mode)) S.mode = master.mode;
     applySchemeSettings(master.settings);
+    if (options.selectAll) {
+        const keys = allCurrentRouteKeys();
+        S.checked = new Set(keys);
+        if (S.mode === 'thermometer') {
+            const active = state.activeOperatorName && state.activeRouteName
+                ? `${state.activeOperatorName}||${state.activeRouteName}` : null;
+            S.thermoKey = (active && keys.includes(active)) ? active : (keys[0] || null);
+        }
+    }
 }
 
 function openSchemeKey() {
@@ -4249,10 +4288,100 @@ function syncOpenSchemeFromWorkspace() {
     S.openSchemeId = keep ? S.openSchemeId : MASTER_SCHEME_ID;
     S.schemeLibraryRef = lib;
     S.editSchemeKey = null;
-    if (S.openSchemeId === MASTER_SCHEME_ID) applyMasterSchemeState(lib.master);
+    if (S.openSchemeId === MASTER_SCHEME_ID) applyMasterSchemeState(lib.master, { selectAll: true });
     else applySelectionSchemeState(openSchemeItem());
     loadEditorWorkIntoState(mergedOpenSchemeEdits());
     S.editSchemeKey = S.openSchemeId;
+    return true;
+}
+
+function schemeRefExists(ref) {
+    const uid = String((ref && ref.uid) || '');
+    if (uid) {
+        for (const operator of Object.values(state.operators || {})) {
+            for (const route of Object.values((operator && operator.routes) || {})) {
+                if (route && route.uid === uid) return true;
+            }
+        }
+    }
+    const key = String((ref && ref.key) || '');
+    return !!routeBySchemeKey(key);
+}
+
+function schemeItemMissingRoute(item) {
+    return !!item && Array.isArray(item.routeRefs) && item.routeRefs.some((ref) => !schemeRefExists(ref));
+}
+
+function schemeDisplayName(id) {
+    if (id === MASTER_SCHEME_ID) return t('ui.schemes.masterScheme');
+    const item = state.schemes && Array.isArray(state.schemes.items)
+        ? state.schemes.items.find((entry) => entry.id === id) : null;
+    if (!item) return t('ui.schemes.masterScheme');
+    return schemeItemMissingRoute(item)
+        ? t('ui.schemes.missingRouteName', { name: item.name })
+        : item.name;
+}
+
+function renderSchemeSelector() {
+    const root = document.getElementById('schemeSelector');
+    if (!root) return;
+    const lib = state.schemes && state.schemes.master ? state.schemes : null;
+    const openId = openSchemeKey();
+    const openLabel = schemeDisplayName(openId);
+    const editable = canEditScheme();
+    const openItem = openSchemeItem();
+    const rows = [];
+    rows.push(`<button type="button" class="scheme-selector-item${openId === MASTER_SCHEME_ID ? ' is-open' : ''}" data-scheme-pick="${MASTER_SCHEME_ID}" aria-current="${openId === MASTER_SCHEME_ID ? 'true' : 'false'}">${esc(t('ui.schemes.masterScheme'))}</button>`);
+    for (const item of lib ? lib.items : []) {
+        const label = schemeItemMissingRoute(item)
+            ? t('ui.schemes.missingRouteName', { name: item.name })
+            : item.name;
+        rows.push(`<button type="button" class="scheme-selector-item${openId === item.id ? ' is-open' : ''}" data-scheme-pick="${esc(item.id)}" aria-current="${openId === item.id ? 'true' : 'false'}">${esc(label)}</button>`);
+    }
+    const open = S.schemeSelectorOpen === true;
+    const canRenameDelete = editable && !!openItem;
+    root.innerHTML = `<button type="button" id="schemeSelectorToggle" class="scheme-selector-toggle" aria-expanded="${open ? 'true' : 'false'}" aria-controls="schemeSelectorPanel" aria-label="${esc(t('ui.schemes.schemeSelector'))}">`
+        + `<span class="scheme-selector-name">${esc(openLabel)}</span>`
+        + `<span class="scheme-selector-arrow" aria-hidden="true">${open ? '▾' : '▸'}</span>`
+        + '</button>'
+        + `<div id="schemeSelectorPanel" class="scheme-selector-panel"${open ? '' : ' hidden'}>`
+        + `<div class="scheme-selector-list" role="listbox" aria-label="${esc(t('ui.schemes.schemeSelector'))}">${rows.join('')}</div>`
+        + '<div class="scheme-selector-actions">'
+        + `<button type="button" id="schemeCreateBtn" class="scenario-btn"${editable ? '' : ' disabled'}>${esc(t('ui.schemes.createScheme'))}</button>`
+        + `<button type="button" id="schemeRenameBtn" class="scenario-btn"${canRenameDelete ? '' : ' disabled'}>${esc(t('ui.schemes.renameScheme'))}</button>`
+        + `<button type="button" id="schemeDeleteBtn" class="scenario-btn"${canRenameDelete ? '' : ' disabled'}>${esc(t('ui.schemes.deleteScheme'))}</button>`
+        + '</div></div>';
+}
+
+function nextSchemeName(items) {
+    const used = new Set((items || []).map((item) => String(item.name || '')));
+    let n = (items || []).length + 1;
+    let name = t('ui.schemes.newSchemeName', { n });
+    while (used.has(name)) {
+        n += 1;
+        name = t('ui.schemes.newSchemeName', { n });
+    }
+    return name;
+}
+
+function showSchemeState(id) {
+    if (!state.schemes || !state.schemes.master) return false;
+    const wanted = id === MASTER_SCHEME_ID
+        ? MASTER_SCHEME_ID
+        : (state.schemes.items.some((item) => item.id === id) ? id : MASTER_SCHEME_ID);
+    S.openSchemeId = wanted;
+    S.editSchemeKey = null;
+    if (wanted === MASTER_SCHEME_ID) applyMasterSchemeState(state.schemes.master, { selectAll: true });
+    else applySelectionSchemeState(openSchemeItem());
+    loadEditorWorkIntoState(mergedOpenSchemeEdits());
+    S.editSchemeKey = wanted;
+    S.view = null;
+    if (S.mounted) {
+        syncVisibility();
+        render();
+    } else {
+        renderSchemeSelector();
+    }
     return true;
 }
 
@@ -4261,22 +4390,73 @@ function openSchemeById(id) {
     const wanted = id === MASTER_SCHEME_ID
         ? MASTER_SCHEME_ID
         : (state.schemes.items.some((item) => item.id === id) ? id : MASTER_SCHEME_ID);
-    if (wanted === openSchemeKey()) return true;
+    if (wanted === openSchemeKey()) {
+        renderSchemeSelector();
+        return true;
+    }
     if (canEditScheme()) {
         saveOpenSchemeSettings();
         saveCurrentEdits();
     }
-    S.openSchemeId = wanted;
-    S.editSchemeKey = null;
-    if (wanted === MASTER_SCHEME_ID) applyMasterSchemeState(state.schemes.master);
-    else applySelectionSchemeState(openSchemeItem());
-    loadEditorWorkIntoState(mergedOpenSchemeEdits());
-    S.editSchemeKey = wanted;
-    S.view = null;
-    if (S.mounted) {
-        syncVisibility();
-        render();
+    return showSchemeState(wanted);
+}
+
+function createSchemeSelection() {
+    if (!canEditScheme()) return false;
+    saveOpenSchemeSettings();
+    saveCurrentEdits();
+    const lib = ensureSchemeLibrary();
+    const id = newSchemeId(lib.items);
+    const settings = currentSchemeSettingsSnapshot();
+    const item = {
+        id,
+        name: nextSchemeName(lib.items),
+        mode: ['metro', 'geographic', 'thermometer'].includes(S.mode) ? S.mode : 'thermometer',
+        routeRefs: currentSchemeRouteRefs(),
+        view: currentSchemeViewSnapshot(settings),
+        anchor: null,
+        edits: sanitizeEditorWorkEdits({}),
+    };
+    stampSchemeRecord(item, true);
+    lib.items.push(item);
+    S.schemeLibraryRef = lib;
+    persistWorkspace();
+    showSchemeState(id);
+    return true;
+}
+
+function renameOpenScheme() {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item) return false;
+    if (typeof window === 'undefined' || typeof window.prompt !== 'function') return false;
+    const raw = window.prompt(t('ui.schemes.renamePrompt'), item.name);
+    if (raw == null) return false;
+    const name = String(raw).trim();
+    if (!name || name === item.name) return false;
+    item.name = name;
+    stampSchemeRecord(item);
+    persistWorkspace();
+    renderSchemeSelector();
+    setStatus(t('ui.schemes.statusSchemeRenamed', { name }));
+    return true;
+}
+
+function deleteOpenScheme() {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item || !state.schemes) return false;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        if (!window.confirm(t('ui.schemes.deleteConfirm', { name: item.name }))) return false;
     }
+    const name = item.name;
+    state.schemes.items = state.schemes.items.filter((entry) => entry.id !== item.id);
+    S.openSchemeId = MASTER_SCHEME_ID;
+    S.editSchemeKey = null;
+    S.schemeLibraryRef = state.schemes;
+    persistWorkspace();
+    showSchemeState(MASTER_SCHEME_ID);
+    setStatus(t('ui.schemes.statusSchemeDeleted', { name }));
     return true;
 }
 
@@ -5524,7 +5704,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme };
 
 }
 
@@ -7103,7 +7283,10 @@ if (typeof window !== 'undefined') {
 
     window.addEventListener('languageChanged', () => {
 
-        if (S.mounted) syncEditUi();
+        if (S.mounted) {
+            syncEditUi();
+            renderSchemeSelector();
+        }
 
     });
 
