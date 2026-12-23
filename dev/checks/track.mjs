@@ -10,7 +10,8 @@ import { dutyReport } from '../../duties.js';
 import {
     defaultCurveRules, normalizeCurveRules, validateCurveRule, normalizeTrackLines,
     normalizeRouteLineSequence, normalizeRouteStopPositions,
-    TRACK_MODES, RULE_MODES, trackDraftSnapshot, applyTrackDraftSnapshot
+    TRACK_MODES, RULE_MODES, trackDraftSnapshot, applyTrackDraftSnapshot,
+    connectionSideRule, connectionWithSide
 } from '../../trackModel.js';
 import {
     buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, projectPointOnAxis, pointAtChainage,
@@ -1799,6 +1800,27 @@ check('track undo: a draft snapshot covers name, speed, double track, loops, cro
     assert.equal(trackDraftSnapshot(null), null);
     assert.equal(applyTrackDraftSnapshot(null, snap), false);
     return 'every draft field restores from one snapshot';
+});
+
+check('connection side rule: side only on a double-track host, axis join for two double-track lines', () => {
+    assert.equal(connectionSideRule(false, true), 'side', 'single-track line on a double-track host picks a side');
+    assert.equal(connectionSideRule(true, true), 'axis', 'two double-track lines join axis to axis');
+    assert.equal(connectionSideRule(false, false), 'none', 'single-track host has no side');
+    assert.equal(connectionSideRule(true, false), 'none', 'double-track line on a single-track host has no side');
+    const base = { lineId: 'host', at: 'interior', chainageM: 500 };
+    const right = connectionWithSide({ ...base, side: -1 }, 1, false, true);
+    assert.deepEqual(right, { ...base, side: 1 }, 'side mode stores the chosen right track');
+    assert.deepEqual(connectionWithSide(base, -1, false, true), { ...base, side: -1 }, 'side mode stores the chosen left track');
+    const axis = connectionWithSide({ ...base, side: 1 }, -1, true, true);
+    assert.deepEqual(axis, base, 'axis join drops a side even when one is passed');
+    assert.equal('side' in axis, false, 'axis join stores no side');
+    assert.deepEqual(connectionWithSide({ ...base, side: 1 }, 1, true, false), base, 'single-track host drops the side');
+    assert.deepEqual(connectionWithSide({ ...base, side: 1 }, 1, false, false), base, 'no host side on a single-track line');
+    assert.deepEqual(connectionWithSide({ ...base, side: 1 }, 0, false, true), base, 'a non-side value clears the side');
+    const original = { ...base, side: 1 };
+    connectionWithSide(original, -1, false, true);
+    assert.equal(original.side, 1, 'helper does not change the input connection');
+    return 'side for single to double host; axis drops side for two double lines; no side on single host';
 });
 
 function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }

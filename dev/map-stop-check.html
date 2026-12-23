@@ -35,7 +35,7 @@ chainage, while a far click and a shift-click waypoint stay where they are.</div
 import { state, SCHEMA_VERSION } from '../state.js';
 import { defaultCurveRules } from '../trackModel.js';
 import { applyHydratedWorkspace } from '../hydration.js';
-import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver } from '../trackCurves.js';
+import { projectStopOnLine, convertCornerLineToSegments, customRoutePathResolver, pointAtChainage } from '../trackCurves.js';
 import { setInteractionModeState } from '../interactionMode.js';
 import { map } from '../leaflet.js';
 import { drawAllRoutes, trackGeometryLayer, globalMarkerLayer } from '../map.js';
@@ -1241,6 +1241,152 @@ async function run() {
     });
     document.getElementById('te_cancel')?.click();
     await wait(40);
+
+    // B1: a node's connection to a double-track host shows its side and allows a side change
+    // or a disconnect without moving the node. Each change is one Undo step and saves cleanly.
+    map.setView([54.708, 55.92], 13, { animate: false });
+    const b1OldRule = state.curveRules.tram;
+    const b1Rule = { ...b1OldRule, transitionSeconds: 0 };
+    state.curveRules.tram = b1Rule;
+    const b1Host = {
+        id: 'b1_host', name: 'B1 Double host', mode: 'tram', doubleTrack: true,
+        nodes: [{ id: 'b1h1', lat: 54.708, lon: 55.905 }, { id: 'b1h2', lat: 54.708, lon: 55.935 }],
+        segments: [{ id: 'b1hs', kind: 'straight', from: 'b1h1', to: 'b1h2' }]
+    };
+    const b1SideOne = pointAtChainage(b1Host, b1Rule, 900, 20, 1);
+    const b1SideMinus = pointAtChainage(b1Host, b1Rule, 900, 20, -1);
+    const b1Axis = pointAtChainage(b1Host, b1Rule, 900, 20, 0);
+    assert(b1SideOne.ok && b1SideMinus.ok && b1Axis.ok, 'fixture points must project onto the double-track host');
+    const b1Dep = {
+        id: 'b1_dep', name: 'B1 Single branch', mode: 'tram', blueprint: true,
+        nodes: [
+            { id: 'b1d1', lat: b1SideOne.lat, lon: b1SideOne.lon,
+                connection: { lineId: 'b1_host', at: 'interior', chainageM: 900, side: 1 } },
+            { id: 'b1d2', lat: b1SideOne.lat + 0.001, lon: b1SideOne.lon }
+        ],
+        segments: [{ id: 'b1ds', kind: 'straight', from: 'b1d1', to: 'b1d2' }]
+    };
+    state.trackLines.push(b1Host, b1Dep);
+    const b1Role = state.currentUserRole;
+    state.currentUserRole = 'owner';
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    const b1Select = document.getElementById('te_line');
+    const b1Load = async () => {
+        b1Select.value = 'b1_dep';
+        b1Select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(80);
+    };
+    const b1Reload = async () => {
+        b1Select.value = '__new__';
+        b1Select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(50);
+        await b1Load();
+    };
+    await b1Load();
+    const b1SideSel = () => document.querySelector('#te_corner_table [data-te-conn-side="0"]');
+    const b1DisconnectBtn = () => document.querySelector('#te_corner_table [data-te-conn-disconnect="0"]');
+    const b1RowLat = () => Number(document.querySelector('#te_corner_table [data-te-lat="0"]').value);
+    const b1RowLon = () => Number(document.querySelector('#te_corner_table [data-te-lon="0"]').value);
+    const b1OffsetM = (lat, lon, target) => {
+        const mPerLon = 111320 * Math.cos(lat * Math.PI / 180);
+        return Math.hypot((lat - target.lat) * 111320, (lon - target.lon) * mPerLon);
+    };
+    record('B1: a connected node shows its host-track side and a Disconnect control', () => {
+        const sel = b1SideSel();
+        assert(sel && sel.value === '1', `expected side select at right track, got ${sel && sel.value}`);
+        assert(sel.options[0].textContent === 'Right track' && sel.options[1].textContent === 'Left track',
+            'side select must offer Right track and Left track');
+        assert(b1DisconnectBtn(), 'connected node must have a Disconnect button');
+        const rowText = (document.querySelector('#te_corner_table tbody tr') || {}).textContent || '';
+        assert(/connected to B1 Double host/.test(rowText), `row must name the host line: ${rowText}`);
+        return 'side select Right track, Disconnect button, host name shown';
+    });
+    state.currentUserRole = 'viewer';
+    await b1Reload();
+    record('B1: viewers see the side but cannot change it or disconnect', () => {
+        const sel = b1SideSel();
+        assert(sel && sel.disabled, 'viewer side select must be disabled');
+        assert(b1DisconnectBtn() && b1DisconnectBtn().disabled, 'viewer Disconnect button must be disabled');
+        return 'side shown, controls disabled for viewer';
+    });
+    state.currentUserRole = 'owner';
+    await b1Reload();
+    const b1LatBefore = b1RowLat();
+    const b1LonBefore = b1RowLon();
+    const b1Pick = b1SideSel();
+    b1Pick.value = '-1';
+    b1Pick.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(100);
+    record('B1: changing the side moves the node to the other host track', () => {
+        const sel = b1SideSel();
+        assert(sel && sel.value === '-1', 'side select must show Left track after the change');
+        const off = b1OffsetM(b1RowLat(), b1RowLon(), b1SideMinus);
+        assert(off < 0.8, `node must sit on the left track, off by ${off.toFixed(2)} m`);
+        assert(Math.abs(b1RowLat() - b1LatBefore) > 1e-5 || Math.abs(b1RowLon() - b1LonBefore) > 1e-5,
+            'node must move away from the old track');
+        return 'node moved to the left track';
+    });
+    document.getElementById('te_undo').click();
+    await wait(80);
+    record('B1: one Undo step restores the previous side and position', () => {
+        const sel = b1SideSel();
+        assert(sel && sel.value === '1', 'Undo must restore side +1');
+        const off = b1OffsetM(b1RowLat(), b1RowLon(), b1SideOne);
+        assert(off < 0.8, `Undo must return the node to the right track, off by ${off.toFixed(2)} m`);
+        return 'side +1 and right-track point restored by one Undo';
+    });
+    const b1Pick2 = b1SideSel();
+    b1Pick2.value = '-1';
+    b1Pick2.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(80);
+    document.getElementById('te_save_blueprint').click();
+    await wait(180);
+    const b1Saved = state.trackLines.find(l => l && l.id === 'b1_dep');
+    const b1SavedHost = state.trackLines.find(l => l && l.id === 'b1_host');
+    record('B1: the editor row, map and saved track agree after a side change', () => {
+        assert(b1Saved && b1Saved.nodes[0].connection, 'saved line must keep the connection');
+        assert(b1Saved.nodes[0].connection.side === -1, `saved side must be -1, got ${b1Saved.nodes[0].connection.side}`);
+        const off = b1OffsetM(b1Saved.nodes[0].lat, b1Saved.nodes[0].lon, b1SideMinus);
+        assert(off < 0.1, `saved node must sit on the left track, off by ${off.toFixed(2)} m`);
+        assert(Math.abs(b1RowLat() - b1Saved.nodes[0].lat) < 1e-5, 'editor row must show the saved point');
+        let markerOnMap = false;
+        map.eachLayer(layer => {
+            if (!layer || typeof layer.getLatLng !== 'function') return;
+            const p = layer.getLatLng();
+            if (Math.abs(p.lat - b1Saved.nodes[0].lat) < 1e-5 && Math.abs(p.lng - b1Saved.nodes[0].lon) < 1e-5) markerOnMap = true;
+        });
+        assert(markerOnMap, 'map marker must sit at the saved connected point');
+        const hostNode = b1SavedHost && b1SavedHost.nodes.find(n => b1OffsetM(n.lat, n.lon, b1Axis) < 0.5);
+        assert(hostNode, 'host line must have a junction node at the connection chainage on its axis');
+        return 'saved side -1, node on left track, row and map match, host axis node inserted';
+    });
+    const b1NodeBeforeDisconnect = { lat: b1Saved.nodes[0].lat, lon: b1Saved.nodes[0].lon };
+    const b1RowBeforeDisconnect = { lat: b1RowLat(), lon: b1RowLon() };
+    b1DisconnectBtn().click();
+    await wait(100);
+    record('B1: Disconnect clears the connection and keeps the node in its place', () => {
+        assert(!b1SideSel(), 'side select must disappear after disconnect');
+        assert(!b1DisconnectBtn(), 'Disconnect button must disappear after disconnect');
+        assert(Math.abs(b1RowLat() - b1RowBeforeDisconnect.lat) < 1e-9 && Math.abs(b1RowLon() - b1RowBeforeDisconnect.lon) < 1e-9,
+            'the node must stay in its place after disconnect');
+        return 'connection removed; node coordinates unchanged';
+    });
+    document.getElementById('te_save_blueprint').click();
+    await wait(180);
+    record('B1: the saved track keeps no connection after disconnect', () => {
+        const after = state.trackLines.find(l => l && l.id === 'b1_dep');
+        assert(after && !after.nodes[0].connection, 'saved node must have no connection after disconnect');
+        assert(Math.abs(after.nodes[0].lat - b1NodeBeforeDisconnect.lat) < 1e-9
+            && Math.abs(after.nodes[0].lon - b1NodeBeforeDisconnect.lon) < 1e-9, 'saved node must stay in place');
+        return 'connection absent from saved track; node position kept';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    state.trackLines = state.trackLines.filter(l => l && l.id !== 'b1_host' && l.id !== 'b1_dep');
+    state.curveRules.tram = b1OldRule;
+    state.currentUserRole = b1Role;
+
     delete state.stopDatabase.reg_stop_a;
     delete state.stopDatabase.reg_stop_b;
     delete state.operators.TestOp.routes.R1;

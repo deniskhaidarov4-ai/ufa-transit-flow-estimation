@@ -22,11 +22,12 @@ import { invalidate, KINDS } from './invalidation.js';
 import { map } from './leaflet.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import { t } from './i18n.js';
+import { canEditRole } from './globalRoles.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
     defaultCurveRules, newTrackLineId, newTrackNodeId, newTrackSegmentId,
     normalizeRouteStopPositions, normalizeTrackLines, normalizeLineStops, lineStopOf, routeDesignSpeedKmH,
-    trackDraftSnapshot, applyTrackDraftSnapshot
+    trackDraftSnapshot, applyTrackDraftSnapshot, connectionSideRule, connectionWithSide
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, projectPointOnAxis, validateDependentLines, lineClosureProblems,
@@ -404,9 +405,10 @@ function cleanConnection(connection, selfId = null, mode = null, selfDoubleTrack
     const chainageM = Number(connection.chainageM);
     if (!at || !Number.isFinite(chainageM) || chainageM < 0) return null;
     const out = { lineId, at, chainageM };
-    // A track side belongs to a track-to-track join only. Two double track lines join axis to axis.
-    const bothDouble = selfDoubleTrack === true && target.doubleTrack === true;
-    if (!bothDouble && (connection.side === 1 || connection.side === -1)) out.side = connection.side;
+    // 2026-12-23 rule: a side belongs to a single-track line on a double-track host.
+    // Two double-track lines join axis to axis; a single-track host has no side.
+    if (connectionSideRule(selfDoubleTrack === true, target.doubleTrack === true) === 'side'
+        && (connection.side === 1 || connection.side === -1)) out.side = connection.side;
     return out;
 }
 
@@ -416,8 +418,8 @@ function connectionPoint(connection, targetLine = null, activeDoubleTrack = fals
     if (!connection || !target) return null;
     const mode = normalizeMode(target.mode);
     const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
-    const bothDouble = activeDoubleTrack === true && target.doubleTrack === true;
-    const side = !bothDouble && (connection.side === 1 || connection.side === -1) ? connection.side : 0;
+    const sideRule = connectionSideRule(activeDoubleTrack === true, target.doubleTrack === true);
+    const side = sideRule === 'side' && (connection.side === 1 || connection.side === -1) ? connection.side : 0;
     // A track-to-track connection on a double track target keeps its track side.
     if (side !== 0) {
         const chainageM = connection.at === 'start' ? 0
@@ -1287,6 +1289,68 @@ function commitNodeCoordinates(index, lat, lon) {
     return true;
 }
 
+function connectionSideText(side) {
+    return t(side === 1 ? 'ui.geom.connectionRightTrack' : 'ui.geom.connectionLeftTrack');
+}
+
+// Move a connected node to the other track of a double-track host. The node's line must build
+// after the move; one Undo step records the old connection side and geometry.
+function changeNodeConnectionSide(index, side) {
+    if (!editor || !canEditRole(state.currentUserRole)) return false;
+    if (side !== 1 && side !== -1) return false;
+    const node = editor.nodes[index];
+    if (!node || !node.connection) return false;
+    const host = findTrackLine(node.connection.lineId);
+    if (!host) return false;
+    if (connectionSideRule(editor.doubleTrack === true, host.doubleTrack === true) !== 'side') return false;
+    if (node.connection.side === side) return false;
+    const nextConnection = connectionWithSide(node.connection, side, editor.doubleTrack === true, host.doubleTrack === true);
+    const pt = connectionPoint(nextConnection, host, editor.doubleTrack === true);
+    if (!pt) {
+        setStatusText(t('ui.geom.sideChangeFailed', { reason: t('ui.geom.connectionNotOnLine') }), '#c92a2a');
+        return false;
+    }
+    const before = lineSnapshot();
+    const oldNodes = clone(editor.nodes);
+    const moved = moveNodeInLine(lineShape(), index, pt.lat, pt.lon, currentRule(), editor.speedKmH);
+    const landed = moved && moved.line ? moved.line.nodes[index] : null;
+    const mPerLon = METERS_PER_DEG_LAT * Math.cos(Number(pt.lat) * Math.PI / 180);
+    const off = landed ? Math.hypot((Number(landed.lon) - pt.lon) * mPerLon, (Number(landed.lat) - pt.lat) * METERS_PER_DEG_LAT) : Infinity;
+    if (!moved || !moved.line || !moved.ok || !landed || off > 0.05) {
+        renderTables();
+        refreshPreview();
+        const reason = (moved && moved.reason) || t('ui.geom.newPositionDoesNotFit');
+        setStatusText(t('ui.geom.sideChangeFailed', { reason }), '#c92a2a');
+        return false;
+    }
+    clearMovedConnections(oldNodes, moved.line.nodes);
+    moved.line.nodes[index].connection = nextConnection;
+    pushUndo(before);
+    fieldUndo = null;
+    editor.nodes = moved.line.nodes;
+    editor.segments = moved.line.segments;
+    editor.selectedNode = index;
+    renderTables();
+    refreshPreview();
+    setStatusText(t('ui.geom.sideChanged', { side: connectionSideText(side) }), '#2b8a3e');
+    return true;
+}
+
+// Remove the connection only; the node keeps its coordinates.
+function disconnectNodeConnection(index) {
+    if (!editor || !canEditRole(state.currentUserRole)) return false;
+    const node = editor.nodes[index];
+    if (!node || !node.connection) return false;
+    pushUndo(lineSnapshot());
+    fieldUndo = null;
+    delete node.connection;
+    editor.selectedNode = index;
+    renderTables();
+    refreshPreview();
+    setStatusText(t('ui.geom.nodeDisconnected'), '#2b8a3e');
+    return true;
+}
+
 function scheduleDragPreview(index) {
     if (dragFrame != null) return;
     dragFrame = requestAnimationFrame(() => {
@@ -1716,24 +1780,43 @@ function renderNodeTable() {
         return;
     }
     const loopClosed = isEditorLoopClosed();
+    const canEdit = canEditRole(state.currentUserRole);
     const rows = editor.nodes.map((node, i) => {
         const isEnd = i === 0 || (!loopClosed && i === editor.nodes.length - 1);
+        const connectionHost = node.connection ? findTrackLine(node.connection.lineId) : null;
+        const connectionRule = node.connection
+            ? connectionSideRule(editor.doubleTrack === true, !!(connectionHost && connectionHost.doubleTrack === true))
+            : 'none';
         let note = '';
+        if (connectionHost) note = t('ui.geom.connectedTo', { line: connectionHost.name });
+        let connectionCell = '<span class="hint small">—</span>';
         if (node.connection) {
-            const target = findTrackLine(node.connection.lineId);
-            if (target) note = t('ui.geom.connectedTo', { line: target.name });
+            const bits = [];
+            if (connectionHost && connectionRule === 'side') {
+                const side = node.connection.side === 1 || node.connection.side === -1 ? node.connection.side : 0;
+                bits.push(`<select data-te-conn-side="${i}" aria-label="${esc(t('ui.geom.connectionSide'))}"${canEdit ? '' : ' disabled'}>`
+                    + (side === 0 ? `<option value="0" selected disabled>${esc(t('ui.geom.connectionNoSide'))}</option>` : '')
+                    + `<option value="1"${side === 1 ? ' selected' : ''}>${esc(t('ui.geom.connectionRightTrack'))}</option>`
+                    + `<option value="-1"${side === -1 ? ' selected' : ''}>${esc(t('ui.geom.connectionLeftTrack'))}</option>`
+                    + '</select>');
+            } else if (connectionHost && connectionRule === 'axis') {
+                bits.push(`<span title="${esc(t('ui.geom.joinedAxisToAxisTitle'))}">${esc(t('ui.geom.joinedAxisToAxis'))}</span>`);
+            }
+            bits.push(`<button type="button" class="cancel-btn" data-te-conn-disconnect="${i}" style="padding:2px 7px;"${canEdit ? '' : ' disabled'}>${esc(t('ui.geom.disconnectNode'))}</button>`);
+            connectionCell = `<div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">${bits.join('')}</div>`;
         }
         return `<tr class="${editor.selectedNode === i ? 'selected' : ''}">
             <td style="font-weight:bold; white-space:nowrap;">${i + 1}${isEnd ? ` <span class="hint small">${t('ui.geom.endTag')}</span>` : ''}${note ? `<div class="hint small">${esc(note)}</div>` : ''}</td>
             <td><input type="number" data-te-lat="${i}" step="0.0001" value="${Number(node.lat).toFixed(5)}"></td>
             <td><input type="number" data-te-lon="${i}" step="0.0001" value="${Number(node.lon).toFixed(5)}"></td>
+            <td>${connectionCell}</td>
             <td><button type="button" class="cancel-btn" data-te-remove="${i}" style="padding:2px 7px;">${t('ui.geom.removePoint')}</button></td>
         </tr>`;
     }).join('');
     host.innerHTML = `<div class="te-corner-box">
         <div class="te-section-title">${t('ui.geom.blueprintPoints', { count: editor.nodes.length })}</div>
         <div class="te-corner-scroll"><table class="te-corner-table">
-            <thead><tr><th>#</th><th>${t('ui.geom.latitude')}</th><th>${t('ui.geom.longitude')}</th><th></th></tr></thead>
+            <thead><tr><th>#</th><th>${t('ui.geom.latitude')}</th><th>${t('ui.geom.longitude')}</th><th>${t('ui.geom.connectionHeader')}</th><th></th></tr></thead>
             <tbody>${rows}</tbody></table></div>
     </div>`;
 }
@@ -1834,6 +1917,11 @@ function wireModal() {
             setEditorTool(toolBtn.getAttribute('data-te-tool'));
             return;
         }
+        const disconnectBtn = ev.target.closest && ev.target.closest('[data-te-conn-disconnect]');
+        if (disconnectBtn && modal.contains(disconnectBtn)) {
+            if (!disconnectBtn.disabled) disconnectNodeConnection(Number(disconnectBtn.getAttribute('data-te-conn-disconnect')));
+            return;
+        }
         if (ev.target.id === 'te_remove_corner') {
             if (editor.nodes.length) removeNodeAt(editor.nodes.length - 1);
             return;
@@ -1886,6 +1974,12 @@ function wireModal() {
         if (!editor) return;
         const t = ev.target;
         fieldUndo = null;
+        if (t.hasAttribute && t.hasAttribute('data-te-conn-side')) {
+            if (t.value === '1' || t.value === '-1') {
+                changeNodeConnectionSide(Number(t.getAttribute('data-te-conn-side')), Number(t.value));
+            }
+            return;
+        }
         if (t.id === 'te_mode') {
             if (t.value === editor.mode) return;
             if (!confirmDiscardDraft()) { t.value = editor.mode; return; }

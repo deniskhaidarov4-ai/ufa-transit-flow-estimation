@@ -145,6 +145,26 @@ export function newTrackLineId() {
     return `line_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// 2026-12-23 rule: a track side belongs to a single-track line on a double-track host.
+// Two double-track lines join axis to axis, and a single-track host has no side.
+export function connectionSideRule(selfDoubleTrack, hostDoubleTrack) {
+    if (hostDoubleTrack !== true) return 'none';
+    return selfDoubleTrack === true ? 'axis' : 'side';
+}
+
+// Return a copy of the connection with the side applied only where the rule allows it.
+export function connectionWithSide(connection, side, selfDoubleTrack, hostDoubleTrack) {
+    if (!connection || typeof connection !== 'object') return null;
+    const out = { ...connection };
+    if (connectionSideRule(selfDoubleTrack === true, hostDoubleTrack === true) === 'side'
+        && (side === 1 || side === -1)) {
+        out.side = side;
+    } else {
+        delete out.side;
+    }
+    return out;
+}
+
 function normalizeConnection(raw) {
     if (!raw || typeof raw !== 'object') return null;
     const lineId = typeof raw.lineId === 'string' ? raw.lineId.trim() : '';
