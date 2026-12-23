@@ -1342,6 +1342,30 @@ function autoSelectFromStop() {
 
 }
 
+function syncSheetSelects() {
+
+    const size = S.sheetSize || 'A2';
+
+    const orientation = S.sheetOrientation === 'portrait' ? 'portrait' : 'landscape';
+
+    for (const id of ['schemeSheetSel', 'editorSheetSizeSel']) {
+
+        const el = document.getElementById(id);
+
+        if (el) el.value = size;
+
+    }
+
+    for (const id of ['schemeSheetOrientationSel', 'editorSheetOrientationSel']) {
+
+        const el = document.getElementById(id);
+
+        if (el) el.value = orientation;
+
+    }
+
+}
+
 function syncVisibility() {
 
     const mode = S.mode;
@@ -1393,6 +1417,8 @@ function syncVisibility() {
 
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
 
+    show('schemeEditorSectionSheet', mode === 'geographic' || mode === 'metro', false);
+
     show('schemeLineSpacingRow', mode === 'metro', false);
 
     show('schemeLineStylesRow', mode === 'geographic' || mode === 'metro', true);
@@ -1409,13 +1435,7 @@ function syncVisibility() {
 
     if (osmT) osmT.checked = S.osm;
 
-    const sheetSel = document.getElementById('schemeSheetSel');
-
-    if (sheetSel) sheetSel.value = S.sheetSize;
-
-    const sheetOrientationSel = document.getElementById('schemeSheetOrientationSel');
-
-    if (sheetOrientationSel) sheetOrientationSel.value = S.sheetOrientation === 'portrait' ? 'portrait' : 'landscape';
+    syncSheetSelects();
 
     const collapseT = document.getElementById('schemeCollapse');
 
@@ -2179,6 +2199,12 @@ function wireEvents() {
             }
         }
 
+        else if (t.id === 'editorSheetSizeSel') {
+            S.sheetSize = t.value; S.view = null; syncSheetSelects(); render();
+        }
+        else if (t.id === 'editorSheetOrientationSel') {
+            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; syncSheetSelects(); render();
+        }
         else if (t.id === 'schemeChainStart' || t.id === 'schemeChainEnd') {
             const startSel = document.getElementById('schemeChainStart');
             const endSel = document.getElementById('schemeChainEnd');
@@ -2448,11 +2474,11 @@ function wireEvents() {
 
         } else if (t.id === 'schemeSheetSel') {
 
-            S.sheetSize = t.value; S.view = null; render();
+            S.sheetSize = t.value; S.view = null; syncSheetSelects(); render();
 
         } else if (t.id === 'schemeSheetOrientationSel') {
 
-            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; render();
+            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; syncSheetSelects(); render();
 
         } else if (t.id === 'schemeLineSpacing') {
 
@@ -5239,9 +5265,9 @@ function controlsHtml() {
 
       <div id="schemeSheetRow" class="scheme-field" style="display:none;">
 
-        <span class="scheme-field-label">Sheet size</span>
+        <span class="scheme-field-label" data-i18n="ui.schemes.sheetSize">${esc(t('ui.schemes.sheetSize'))}</span>
 
-        <select id="schemeSheetSel" aria-label="Sheet size">
+        <select id="schemeSheetSel" aria-label="${esc(t('ui.schemes.sheetSize'))}" data-i18n-aria-label="ui.schemes.sheetSize">
 
           <option value="A0">A0</option>
 
@@ -5255,13 +5281,13 @@ function controlsHtml() {
 
         </select>
 
-        <span class="scheme-field-label">Orientation</span>
+        <span class="scheme-field-label" data-i18n="ui.schemes.sheetOrientation">${esc(t('ui.schemes.sheetOrientation'))}</span>
 
-        <select id="schemeSheetOrientationSel" aria-label="Sheet orientation">
+        <select id="schemeSheetOrientationSel" aria-label="Orientation" data-i18n-aria-label="ui.schemes.sheetOrientation">
 
-          <option value="landscape" selected>Landscape</option>
+          <option value="landscape" selected data-i18n="ui.schemes.sheetLandscape">${esc(t('ui.schemes.sheetLandscape'))}</option>
 
-          <option value="portrait">Portrait</option>
+          <option value="portrait" data-i18n="ui.schemes.sheetPortrait">${esc(t('ui.schemes.sheetPortrait'))}</option>
 
         </select></div>
 

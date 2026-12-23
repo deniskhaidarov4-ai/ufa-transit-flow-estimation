@@ -420,7 +420,7 @@ async function run() {
 
         const sectionIds = [
             'schemeEditorSectionChanges', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionLineStyles',
-            'schemeEditorSectionTools', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
+            'schemeEditorSectionSheet', 'schemeEditorSectionTools', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
         ];
         const actualSections = [...sidebar.querySelectorAll('details.scheme-editor-section')]
             .map((d) => d.id)
@@ -430,6 +430,7 @@ async function run() {
             schemeEditorSectionChanges: true,
             schemeEditorSectionSelectedStop: true,
             schemeEditorSectionLineStyles: false,
+            schemeEditorSectionSheet: false,
             schemeEditorSectionTools: true,
             schemeEditorSectionSnapping: false,
             schemeEditorSectionRouteOrder: false,
@@ -450,6 +451,8 @@ async function run() {
         inside('schemeEditorSectionSelectedStop', 'schemeEditSelectionText');
         inside('schemeEditorSectionSelectedStop', 'schemeEditMarkerFields');
         inside('schemeEditorSectionLineStyles', 'schemeEditorLineStylesRow');
+        inside('schemeEditorSectionSheet', 'editorSheetSizeSel');
+        inside('schemeEditorSectionSheet', 'editorSheetOrientationSel');
         for (const id of ['schemeEditorToolRow', 'schemeTransferRow', 'schemeDirectionArrowRow', 'schemeAngleAlignRow', 'schemeEditorEditGroupRow']) {
             inside('schemeEditorSectionTools', id);
         }
@@ -604,6 +607,59 @@ async function run() {
         assert(rowsRow && rowsSel, 'capsule marker row controls must exist in the editor');
         assert(rowsSel.options.length === 4, 'marker row select offers 1 to 4 rows');
         return 'landscape/portrait toggle updates the sheet; 1-4 capsule marker rows available';
+    });
+
+    record('Editor sheet selects sync with Build and keep edits', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const modeSel = document.getElementById('schemeModeSel');
+        const editorSize = document.getElementById('editorSheetSizeSel');
+        const editorOrient = document.getElementById('editorSheetOrientationSel');
+        const buildSize = document.getElementById('schemeSheetSel');
+        const buildOrient = document.getElementById('schemeSheetOrientationSel');
+        const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+        buildPanel.classList.remove('is-active');
+        editorPanel.classList.add('is-active');
+        setSchemesSubview('editor');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        const section = document.getElementById('schemeEditorSectionSheet');
+        assert(section && getComputedStyle(section).display !== 'none', 'Sheet section must show in geographic mode');
+        assert(editorSize && editorOrient, 'Editor sheet selects must exist');
+        assert(editorSize.value === S.sheetSize, 'Editor size must start from the shared state');
+        S.manual = { old: { highlight: true } };
+        debug.render();
+        const edits = () => JSON.stringify({ manual: S.manual, editedMarkers: S.editedMarkers || {} });
+        const before = edits();
+        editorSize.value = 'A4';
+        editorSize.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.sheetSize === 'A4', 'Editor sheet size must update the shared state');
+        assert(buildSize.value === 'A4', 'Build sheet size must show the Editor value');
+        editorOrient.value = 'portrait';
+        editorOrient.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.sheetOrientation === 'portrait', 'Editor orientation must update the shared state');
+        assert(buildOrient.value === 'portrait', 'Build orientation must show the Editor value');
+        buildSize.value = 'A3';
+        buildSize.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(editorSize.value === 'A3', 'Editor sheet size must show the Build value');
+        assert(edits() === before, 'sheet change must keep edits');
+        modeSel.value = 'thermometer';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(getComputedStyle(section).display === 'none', 'thermometer mode must hide the Editor Sheet section');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(getComputedStyle(section).display !== 'none', 'Sheet section must come back after thermometer');
+        editorSize.value = 'A2';
+        editorSize.dispatchEvent(new Event('change', { bubbles: true }));
+        editorOrient.value = 'landscape';
+        editorOrient.dispatchEvent(new Event('change', { bubbles: true }));
+        S.manual = {};
+        editorPanel.classList.remove('is-active');
+        buildPanel.classList.add('is-active');
+        setSchemesSubview('build');
+        debug.render();
+        return 'Editor and Build sheet selects share one state; edits stay; thermometer hides the section';
     });
 
     result.mode = result.fail ? 'failed' : 'done';

@@ -156,6 +156,21 @@ check('UI_PAIRS has unique keys and unique English phrases', () => {
     return `${UI_PAIRS.length} pairs, one owner for each phrase`;
 });
 
+check('sheet size and orientation labels are translated', () => {
+    const expected = {
+        'ui.schemes.sheet': ['Sheet', 'Лист'],
+        'ui.schemes.sheetSize': ['Sheet size', 'Размер листа'],
+        'ui.schemes.sheetOrientation': ['Orientation', 'Ориентация'],
+        'ui.schemes.sheetLandscape': ['Landscape', 'Альбомная'],
+        'ui.schemes.sheetPortrait': ['Portrait', 'Книжная'],
+    };
+    for (const [key, [en, ru]] of Object.entries(expected)) {
+        assert.equal(DICTIONARY.en[key], en, `en ${key} must be "${en}"`);
+        assert.equal(DICTIONARY.ru[key], ru, `ru ${key} must be "${ru}"`);
+    }
+    return `${Object.keys(expected).length} sheet labels`;
+});
+
 check('missingKeys() reports a deleted translation', () => {
     const saved = DICTIONARY.ru['tab.map'];
     try {
