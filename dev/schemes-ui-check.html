@@ -913,6 +913,108 @@ async function run() {
         return 'selection overrides clear; master edits and stored layout stay';
     });
 
+    record('viewer and guest handlers ignore settings and edit events in memory', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevConfirm = window.confirm;
+        const prevPrompt = window.prompt;
+        state.isViewingShared = false; state.isWorkspaceLocked = false;
+        const lib = normalizeSchemeLibrary({
+            version: 1,
+            master: {
+                mode: 'geographic', settings: { sheetSize: 'A2', fontSize: 13 },
+                edits: { markers: { s1: { dx: 0.11, dy: 0.11 } }, manual: { s1: { side: 'left' } } },
+            },
+            items: [{
+                id: 'sch_guard', name: 'Guard check', mode: 'geographic',
+                routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A4', fontSize: 18 } },
+                edits: { markers: { s1: { dx: 0.4, dy: 0.4 } } },
+            }],
+        });
+        state.schemes = lib;
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_guard';
+        state.currentUserRole = 'owner';
+        debug.mountSchemesTab();
+        debug.openSchemeById('sch_guard');
+        debug.render();
+        const snap = () => JSON.stringify({
+            mode: S.mode, selMode: S.selMode, checked: [...S.checked], fontFamily: S.fontFamily, fontCustom: S.fontCustom,
+            fontSize: S.fontSize, bold: S.bold, stripParen: S.stripParen, labelRotation: S.labelRotation,
+            sheetSize: S.sheetSize, sheetOrientation: S.sheetOrientation, lineSpacing: S.lineSpacing,
+            maxAggrDist: S.layoutOptions?.maxAggrDist, geoPen: S.layoutOptions?.geoPen, showGuides: S.showGuides,
+            alignEnabled: S.alignEnabled, alignX: S.alignX, alignY: S.alignY, showAngles: S.showAngles,
+            octilinearMode: S.octilinearMode, editedMarkers: S.editedMarkers, manual: S.manual,
+            nodeOrders: S.nodeOrders, routeStyles: S.routeStyles, outlineWidth: S.outlineWidth,
+            transferStyle: S.transferStyle, directionArrowDir: S.directionArrowDir, schemes: state.schemes,
+        });
+        const fire = (el, type) => { if (el) el.dispatchEvent(new Event(type, { bubbles: true })); };
+        const fireClick = (el) => { if (el) el.dispatchEvent(new MouseEvent('click', { bubbles: true })); };
+        const attempt = () => {
+            const set = (id, prop, value) => { const el = document.getElementById(id); if (!el) return; el[prop] = value; fire(el, prop === 'value' ? 'change' : 'change'); };
+            set('schemeModeSel', 'value', 'thermometer');
+            set('schemeFontSel', 'value', 'Arial');
+            set('schemeBold', 'checked', true);
+            set('schemeSheetSel', 'value', 'A5');
+            set('schemeIncludeOpp', 'checked', true);
+            fire(document.getElementById('schemeMaxAggrDist'), 'change');
+            document.getElementById('schemeMaxAggrDist').value = '500';
+            fire(document.getElementById('schemeMaxAggrDist'), 'change');
+            for (const id of ['schemeFontSize', 'schemeFontCustom', 'schemeLabelRotation', 'schemeLineSpacing', 'schemeOutlineWidth']) {
+                const el = document.getElementById(id);
+                if (!el) continue;
+                el.value = id === 'schemeFontCustom' ? 'Other' : id === 'schemeLabelRotation' ? '120' : id === 'schemeLineSpacing' ? '55' : id === 'schemeOutlineWidth' ? '2.5' : '25';
+                fire(el, 'input');
+            }
+            const routeBox = document.querySelector('#schemeRouteList [data-scheme-route]');
+            if (routeBox) { routeBox.checked = true; fire(routeBox, 'change'); }
+            fireClick(document.getElementById('schemeSelectAll'));
+            fireClick(document.getElementById('schemeClear'));
+            const guides = document.getElementById('schemeShowGuides'); if (guides) { guides.checked = false; fire(guides, 'change'); }
+            const align = document.getElementById('schemeAlignEnabled'); if (align) { align.checked = false; fire(align, 'change'); }
+            const octi = document.getElementById('schemeOctilinearMode'); if (octi) { octi.checked = true; fire(octi, 'change'); }
+            const edSheet = document.getElementById('editorSheetSizeSel'); if (edSheet) { edSheet.value = 'A5'; fire(edSheet, 'change'); }
+            const arrowDir = document.getElementById('schemeDirectionArrowDir'); if (arrowDir) { arrowDir.value = 'reverse'; fire(arrowDir, 'change'); }
+            const transferStyle = document.getElementById('schemeTransferStyle'); if (transferStyle) { transferStyle.value = 'dotted'; fire(transferStyle, 'change'); }
+            const markerShape = document.getElementById('markerShapeSelect'); if (markerShape) { markerShape.value = 'square'; fire(markerShape, 'change'); }
+            const lineStyleOption = document.querySelector('#schemeEditorControls [data-line-style-option]');
+            if (lineStyleOption) { lineStyleOption.value = '3'; fire(lineStyleOption, 'input'); }
+            const styleSel = document.querySelector('#schemeEditorControls [data-scheme-style]');
+            if (styleSel) { styleSel.value = 'dashed'; fire(styleSel, 'change'); }
+            fireClick(document.getElementById('schemeUndoBtn'));
+            fireClick(document.getElementById('schemeRedoBtn'));
+            window.confirm = () => true;
+            fireClick(document.getElementById('schemeResetAllBtn'));
+            window.confirm = prevConfirm;
+            const hideAll = document.getElementById('schemeHideAll'); if (hideAll) { hideAll.checked = true; fire(hideAll, 'change'); }
+            const canvas = document.getElementById('schemeEditCanvas');
+            if (canvas) canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 5, clientY: 5 }));
+            window.prompt = () => 'Hacked';
+            fireClick(document.getElementById('schemeRenameBtn'));
+            fireClick(document.getElementById('schemeDeleteBtn'));
+            fireClick(document.getElementById('schemeCreateBtn'));
+            window.prompt = prevPrompt;
+        };
+        for (const role of ['viewer', 'guest']) {
+            state.currentUserRole = role;
+            debug.openSchemeById('sch_guard');
+            debug.render();
+            const before = snap();
+            attempt();
+            const after = snap();
+            assert(before === after, `${role} changed scheme state in memory`);
+            assert(state.schemes.items[0].name === 'Guard check', `${role} renamed a scheme`);
+            assert(state.schemes.items[0].edits.markers.s1.dx === 0.4, `${role} changed stored selection edits`);
+        }
+        state.currentUserRole = prevRole;
+        window.confirm = prevConfirm; window.prompt = prevPrompt;
+        S.editedMarkers = {}; S.manual = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+        debug.openSchemeById('master');
+        debug.render();
+        return 'viewer and guest events leave settings, edits and library unchanged';
+    });
+
     result.mode = result.fail ? 'failed' : 'done';
     summary.className = 'summary ' + (result.fail ? 'bad' : 'ok');
     summary.textContent = result.fail

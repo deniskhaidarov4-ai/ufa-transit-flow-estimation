@@ -458,6 +458,7 @@ function markActiveChain(root) {
 }
 
 function clearNodeMarkerSlots(nodeIds) {
+    if (!canEditScheme()) return;
     if (!Array.isArray(nodeIds) || !nodeIds.length) return;
     let changed = false;
     for (const rawId of nodeIds) {
@@ -472,6 +473,7 @@ function clearNodeMarkerSlots(nodeIds) {
 }
 
 function resetActiveChainOrder() {
+    if (!canEditScheme()) return;
     const chain = S.activeChain;
     if (!chain || !Array.isArray(chain.nodeIds)) return;
     const hasOverride = chain.nodeIds.some((id) => (Array.isArray(S.nodeOrders[id]) && S.nodeOrders[id].length)
@@ -676,6 +678,7 @@ function populateRouteOrderList() {
             animation: 150,
             ghostClass: 'sortable-ghost',
             onEnd: function () {
+                if (!canEditScheme()) return;
                 const items = container.querySelectorAll('.route-order-item');
                 const order = Array.from(items).map((el) => el.getAttribute('data-route-key'));
                 for (const nid of chain.nodeIds) {
@@ -865,6 +868,7 @@ function metroPrepareWorkspace() {
 
 function applyLineSpacing(raw) {
 
+    if (!canEditScheme()) return;
     const v = Number(raw);
 
     S.lineSpacing = Number.isFinite(v) ? Math.max(0, Math.min(300, v)) : 100;
@@ -932,7 +936,7 @@ function syncLineStyleLabels() {
 }
 
 function setRouteStyle(routeKey, value) {
-    if (!routeKey) return;
+    if (!canEditScheme() || !routeKey) return;
     const style = ROUTE_LINE_STYLES.includes(value) ? value : 'full';
     if (!S.routeStyles) S.routeStyles = {};
     if (style === 'full') delete S.routeStyles[String(routeKey)];
@@ -942,7 +946,7 @@ function setRouteStyle(routeKey, value) {
 }
 
 function setPerSegment(routeKey, enabled) {
-    if (!routeKey) return;
+    if (!canEditScheme() || !routeKey) return;
     if (!S.perSegment) S.perSegment = {};
     if (enabled) S.perSegment[String(routeKey)] = true;
     else delete S.perSegment[String(routeKey)];
@@ -951,7 +955,7 @@ function setPerSegment(routeKey, enabled) {
 }
 
 function setSegmentStyle(routeKey, segId, value) {
-    if (!routeKey || !segId) return;
+    if (!canEditScheme() || !routeKey || !segId) return;
     if (!S.segmentStyles) S.segmentStyles = {};
     const rk = String(routeKey);
     const map = { ...(S.segmentStyles[rk] || {}) };
@@ -965,6 +969,7 @@ function setSegmentStyle(routeKey, segId, value) {
 }
 
 function applyLineStyleOption(key, raw) {
+    if (!canEditScheme()) return;
     const limits = {
         outlineWidth: [0.5, 3, DEFAULT_LINE_STYLE_OPTIONS.outlineWidth],
         haloWidth: [0.5, 3, DEFAULT_LINE_STYLE_OPTIONS.haloWidth],
@@ -986,6 +991,7 @@ let layoutOptionsTimer = null;
 
 function updateLayoutOption(id, rawValue, normalizeInput) {
 
+    if (!canEditScheme()) return;
     const spec = id === 'schemeMaxAggrDist'
 
         ? { key: 'maxAggrDist', min: 0, max: 1000 }
@@ -2189,7 +2195,7 @@ function wireEvents() {
         else if (t.id === 'schemeEditorDownloadSvg') downloadSvg();
         else if (t.id === 'schemeEditorDownloadPng') downloadPng();
         else if (t.id === 'schemeEditorExportWorkBtn') exportEditorWork();
-        else if (t.id === 'schemeEditorImportWorkBtn') document.getElementById('schemeEditorImportWorkInput')?.click();
+        else if (t.id === 'schemeEditorImportWorkBtn') { if (canEditScheme()) document.getElementById('schemeEditorImportWorkInput')?.click(); }
 
     });
 
@@ -2200,6 +2206,7 @@ function wireEvents() {
         if (t.id === 'schemeEditorImportWorkInput') {
             const file = t.files && t.files[0];
             t.value = '';
+            if (!canEditScheme()) return;
             void importEditorWorkFile(file);
         }
 
@@ -2207,6 +2214,7 @@ function wireEvents() {
 
     editorControls?.addEventListener('click', (e) => {
 
+        if (!canEditScheme()) return;
         const t = e.target;
         const revertBtn = t.closest?.('[data-revert-kind]');
         if (revertBtn) {
@@ -2244,6 +2252,7 @@ function wireEvents() {
 
     editorControls?.addEventListener('change', (e) => {
 
+        if (!canEditScheme()) return;
         const t = e.target;
 
         if (t.dataset?.schemeColor) { changeRouteColor(t.dataset.schemeColor, t.value); return; }
@@ -2424,6 +2433,7 @@ function wireEvents() {
     });
 
     editorControls?.addEventListener('input', (e) => {
+        if (!canEditScheme()) return;
         const t = e.target;
         if (t?.dataset?.lineStyleOption) {
             applyLineStyleOption(t.dataset.lineStyleOption, t.value);
@@ -2515,6 +2525,7 @@ function wireEvents() {
 
     controls?.addEventListener('change', (e) => {
 
+        if (!canEditScheme()) return;
         const t = e.target;
 
         if (t.id === 'schemeModeSel') {
@@ -2680,15 +2691,13 @@ function wireEvents() {
 
     });
 
-    controls?.addEventListener('input', (e) => {
+        controls?.addEventListener('input', (e) => {
 
         const t = e.target;
-
-        if (t.id === 'schemeRouteFilter') renderRouteChecklists();
-
-        else if (t.id === 'schemeStopFilter') renderStopOptions();
-
-        else if (t.id === 'schemeFontCustom') { S.fontCustom = t.value; render();         } else if (t.id === 'schemeFontSize') {
+        if (t.id === 'schemeRouteFilter') { renderRouteChecklists(); return; }
+        if (t.id === 'schemeStopFilter') { renderStopOptions(); return; }
+        if (!canEditScheme()) return;
+        if (t.id === 'schemeFontCustom') { S.fontCustom = t.value; render();         } else if (t.id === 'schemeFontSize') {
 
             S.fontSize = Number(t.value) || 13;
 
@@ -2760,6 +2769,8 @@ function wireEvents() {
     controls?.addEventListener('click', (e) => {
 
         const t = e.target;
+        const isDownload = t.id === 'schemeDownloadSvg' || t.id === 'schemeDownloadPng';
+        if (!isDownload && !canEditScheme()) return;
 
         if (t.id === 'schemeSelectAll') {
 
@@ -2830,6 +2841,7 @@ function wireEvents() {
 
     stopList?.addEventListener('change', (e) => {
 
+        if (!canEditScheme()) return;
         const t = e.target;
 
         if (t.id === 'schemeHideAll') {
@@ -2878,6 +2890,7 @@ function wireEvents() {
 
     stopList?.addEventListener('input', (e) => {
 
+        if (!canEditScheme()) return;
         const t = e.target;
 
         if (t.dataset?.manual === 'tag' && t.dataset.nodeKey) {
@@ -2910,6 +2923,7 @@ function wireEvents() {
 
         if (t.dataset?.manual === 'clear' && t.dataset.nodeKey) {
 
+            if (!canEditScheme()) return;
             delete S.manual[t.dataset.nodeKey];
 
             if (S.selectedNodeKey === t.dataset.nodeKey) S.selectedNodeKey = null;
@@ -3053,7 +3067,7 @@ function wireEvents() {
         // Waypoint addition mode: capture a click on a line segment before the
         // pan/stop handlers run, and insert one shared vertex for all routes.
         editorCanvas.addEventListener('pointerdown', (e) => {
-            if (!S.waypointAddMode || e.button !== 0) return;
+            if (!canEditScheme() || !S.waypointAddMode || e.button !== 0) return;
             // Existing stops and waypoints stay selectable and draggable.
             if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
             const p = svgPointFromEvent(editorCanvas, e);
@@ -3085,7 +3099,7 @@ function wireEvents() {
         // Move segment mode: drag any line segment to move all interior
         // waypoints of its edge together, or to bend a straight edge.
         editorCanvas.addEventListener('pointerdown', (e) => {
-            if (!S.segmentMoveMode || e.button !== 0) return;
+            if (!canEditScheme() || !S.segmentMoveMode || e.button !== 0) return;
             if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
@@ -3116,7 +3130,7 @@ function wireEvents() {
         // Direction arrows mode: click a line segment to add or update its
         // grey direction triangles. Clicking with the same direction removes it.
         editorCanvas.addEventListener('pointerdown', (e) => {
-            if (!S.directionArrowMode || e.button !== 0) return;
+            if (!canEditScheme() || !S.directionArrowMode || e.button !== 0) return;
             if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
@@ -3150,7 +3164,7 @@ function wireEvents() {
         // Angle alignment mode: click an example line segment, then drag a
         // stop or waypoint to snap its line to 45-degree steps from it.
         editorCanvas.addEventListener('pointerdown', (e) => {
-            if (!S.angleAlignMode || e.button !== 0) return;
+            if (!canEditScheme() || !S.angleAlignMode || e.button !== 0) return;
             if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
@@ -3180,7 +3194,7 @@ function wireEvents() {
         });
 
         editorCanvas.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0) return;
+            if (!canEditScheme() || e.button !== 0) return;
             const linkEl = e.target.closest?.('.scheme-transfer-link');
             if (linkEl && editorCanvas.contains(linkEl)) {
                 const id = linkEl.getAttribute('data-link-id') || '';
@@ -3419,6 +3433,7 @@ function wireEvents() {
         });
 
         editorCanvas.addEventListener('pointermove', (e) => {
+            if (!canEditScheme()) return;
             if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
                 const p = svgPointFromEvent(editorCanvas, e);
                 if (!p) return;
@@ -3619,6 +3634,7 @@ function wireEvents() {
         });
 
         editorCanvas.addEventListener('pointerup', (e) => {
+            if (!canEditScheme()) return;
             if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
                 const sd = segmentDrag;
                 segmentDrag = null;
@@ -3671,6 +3687,7 @@ function wireEvents() {
             else if (sd.angleSnap) setStatus(t('ui.schemes.status35', { angle: Math.round(sd.angleSnap.deltaDeg) }));
         });
         editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!canEditScheme()) return;
             if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
                 const sd = segmentDrag;
                 segmentDrag = null;
@@ -4886,6 +4903,7 @@ function selectedCapsuleSnap(root, key, edit) {
 }
 
 function snapSelectedCapsuleRotation() {
+    if (!canEditScheme()) return;
     const key = S.selectedStop;
     if (!key) return;
     const root = document.querySelector('#schemeEditCanvas svg');
@@ -4900,6 +4918,7 @@ function snapSelectedCapsuleRotation() {
 }
 
 function resetSelectedMarkerSlots() {
+    if (!canEditScheme()) return;
     const key = S.selectedStop;
     const edit = key ? (S.editedMarkers || {})[key] : null;
     if (!edit || !edit.markerSlots) return;
@@ -5136,6 +5155,7 @@ function deleteWaypointsFromSelection() {
 }
 
 function deleteWaypointsBetweenSelectedStops() {
+    if (!canEditScheme()) return;
     const stops = selectedStopRangeIds();
     if (stops.length !== 2) return;
     const meta = S.editorGeometryMeta;
@@ -5148,13 +5168,14 @@ function deleteWaypointsBetweenSelectedStops() {
 }
 
 function deleteSelectedWaypoint() {
+    if (!canEditScheme()) return;
     const ids = selectedWaypointIds();
     if (!ids.length) return;
     deleteWaypointIds(ids, { betweenStops: false });
 }
 
 function deleteWaypointIds(ids, options = {}) {
-    if (!ids.length) return;
+    if (!canEditScheme() || !ids.length) return;
     const metaAll = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta : null;
     if (!metaAll) { setStatus(t('ui.schemes.status47'), true); return; }
     const prospective = sanitizeGeometryEdits(JSON.parse(JSON.stringify(S.geometryEdits || {})));
@@ -5378,6 +5399,7 @@ function activeEditorTool() {
 }
 
 function selectEditorTool(tool) {
+    if (!canEditScheme()) return;
     const next = EDITOR_TOOL_IDS.includes(tool) ? tool : 'select';
     if (METRO_ONLY_EDITOR_TOOLS.has(next) && S.mode !== 'metro') return;
     S.waypointAddMode = next === 'waypoint';
@@ -6888,6 +6910,7 @@ function ensureEditGroupModalWired(modal) {
 }
 
 function openEditGroupsModal() {
+    if (!canEditScheme()) return;
     const modal = document.getElementById('schemeEditGroupModal');
     if (!modal) return;
     if (modal.parentNode !== document.body) document.body.appendChild(modal);
@@ -7013,6 +7036,7 @@ function renderEditGroupList() {
 
 function createEditGroup() {
 
+    if (!canEditScheme()) return;
     collectGroupDraft();
 
     const d = S.groupDraft;
@@ -7051,6 +7075,7 @@ function createEditGroup() {
 
 function removeEditGroup(id) {
 
+    if (!canEditScheme()) return;
     collectGroupDraft();
 
     const d = S.groupDraft;
@@ -7067,6 +7092,7 @@ function removeEditGroup(id) {
 
 function ungroupAutoGroup(id) {
 
+    if (!canEditScheme()) return;
     collectGroupDraft();
 
     const d = S.groupDraft;
@@ -7085,6 +7111,7 @@ function ungroupAutoGroup(id) {
 
 function saveEditGroups() {
 
+    if (!canEditScheme()) return;
     const modal = document.getElementById('schemeEditGroupModal');
 
     const host = document.getElementById('editGroupList');
