@@ -29,6 +29,10 @@ const {
 const {
     sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle,
 } = await import('../../schemeStyles.js');
+const { hashString } = await import('../../hash.js');
+const {
+    routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary,
+} = await import('../../schemeLibrary.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -2243,6 +2247,267 @@ check('route colour helpers: one colour, colour-free metro key, redraw recolour'
     assert.equal(gj.features[1].properties.lines[0].color, '#0d6efd', 'input geojson is not mutated');
     assert.equal(recolorMetroGeojson(gj, {}), gj, 'no colour change returns the same object');
     return 'normalise, edit map, colour-free key, line recolour without layout change';
+});
+
+check('scheme library: routeUidOf is stable and newRouteUid makes unique ids', () => {
+    const a = routeUidOf('Op', 'Route 1');
+    assert.equal(a, routeUidOf('Op', 'Route 1'), 'same operator and route give the same uid');
+    assert.match(a, /^rt_[0-9a-f]{16}$/);
+    assert.equal(a, `rt_${hashString('Op||Route 1')}`, 'uid uses op||route with the shared hash');
+    assert.notEqual(a, routeUidOf('Op', 'Route 2'), 'a different route gives a different uid');
+    assert.notEqual(a, routeUidOf('Other', 'Route 1'), 'a different operator gives a different uid');
+    const ids = Array.from({ length: 12 }, () => newRouteUid());
+    for (const id of ids) assert.match(id, /^rt_[0-9a-f]{12}$/);
+    assert.equal(new Set(ids).size, ids.length, 'new random uids differ per call');
+    return 'stable routeUidOf and 12 unique random route ids';
+});
+
+check('scheme library: normalizeRouteUids repairs missing, junk and duplicate route uids', () => {
+    const kept = { uid: 'rt_keepme', stopRefs: ['s1'] };
+    const ops = {
+        Op: { routes: {
+            Good: kept,
+            Missing: { stopRefs: ['s2'] },
+            Junk: { uid: 42 },
+            Blank: { uid: 'not-a-route-uid' },
+            DupA: { uid: 'rt_dup' },
+            DupB: { uid: 'rt_dup' },
+            DupC: { uid: 'rt_dup' },
+        } },
+        NullOp: null,
+        NoRoutes: {},
+    };
+    const out = normalizeRouteUids(ops);
+    assert.equal(out, ops, 'returns the same operators object');
+    assert.equal(ops.Op.routes.Good.uid, 'rt_keepme', 'valid uid stays');
+    assert.equal(ops.Op.routes.Good.stopRefs, kept.stopRefs, 'route fields stay');
+    assert.equal(ops.Op.routes.Missing.uid, routeUidOf('Op', 'Missing'), 'missing uid is derived from op and route key');
+    assert.equal(ops.Op.routes.Junk.uid, routeUidOf('Op', 'Junk'), 'number uid is junk and replaced');
+    assert.equal(ops.Op.routes.Blank.uid, routeUidOf('Op', 'Blank'), 'non-route uid is junk and replaced');
+    assert.equal(ops.Op.routes.DupA.uid, 'rt_dup', 'first duplicate keeps its uid');
+    assert.equal(ops.Op.routes.DupB.uid, 'rt_dup_2', 'later duplicate gets _2');
+    assert.equal(ops.Op.routes.DupC.uid, 'rt_dup_3', 'third duplicate gets _3');
+    const snapshot = JSON.stringify(ops);
+    normalizeRouteUids(ops);
+    assert.equal(JSON.stringify(ops), snapshot, 'second pass changes nothing');
+    assert.equal(normalizeRouteUids(null), null, 'null input stays null');
+    return 'keeps valid uids, repairs missing and junk uids, suffixes duplicates, idempotent';
+});
+
+check('scheme library: normalizeSchemeLibrary keeps a good block and is idempotent', () => {
+    const goodBlock = {
+        version: 1,
+        junk: 'drop me',
+        master: {
+            mode: 'metro',
+            settings: { fontSize: 15, showLabels: true, nested: { gap: 4 } },
+            updatedAt: '2026-12-23T10:00:00.000Z',
+            updatedBy: 'owner@example.com',
+            junk: true,
+            edits: {
+                markers: { s1: { dx: 10, dy: -4 } },
+                anchorStopId: 's1',
+            },
+        },
+        items: [{
+            id: 'sch_1',
+            name: 'Centre',
+            mode: 'metro',
+            routeRefs: [{ uid: 'rt_a1b2c3d4', key: 'Op||Route 1', op: 'Op', name: 'Route 1' }],
+            view: {
+                selMode: 'routes', focalStopId: null, includeOpposite: true,
+                firstNEnabled: true, firstN: 8, collapse: false,
+                settings: { sheetSize: 'A4', marks: true },
+            },
+            anchor: {
+                nodes: { s1: [10, 20], s2: [30, 40] },
+                edges: [{ id: 'e1', from: 's1', to: 's2', routes: ['rt_a1b2c3d4'] }],
+            },
+            createdAt: '2026-12-23T10:00:00.000Z',
+            updatedAt: '2026-12-23T10:05:00.000Z',
+            updatedBy: 'owner@example.com',
+            junk: 'drop me',
+            edits: {
+                markers: { s2: { dx: -4, dy: 6 } },
+                transferLinks: [{ from: 's1', to: 's2', style: 'dotted' }],
+            },
+        }],
+    };
+    const clean = normalizeSchemeLibrary(goodBlock);
+    assert.ok(clean, 'good block is kept');
+    assert.equal(clean.version, 1);
+    assert.equal('junk' in clean, false, 'top-level unknown key is dropped');
+    assert.equal(clean.master.mode, 'metro');
+    assert.deepEqual(clean.master.settings, { fontSize: 15, showLabels: true, nested: { gap: 4 } });
+    assert.equal(clean.master.updatedAt, '2026-12-23T10:00:00.000Z');
+    assert.equal(clean.master.updatedBy, 'owner@example.com');
+    assert.equal('junk' in clean.master, false, 'master unknown key is dropped');
+    assert.equal('anchor' in clean.master, false, 'master has no anchor field');
+    assert.equal(clean.master.edits.markers.s1.dx, 10);
+    assert.equal(clean.master.edits.markers.s1.dy, -4);
+    assert.equal(clean.master.edits.anchorStopId, 's1');
+    assert.equal(clean.items.length, 1);
+    const item = clean.items[0];
+    assert.equal(item.id, 'sch_1');
+    assert.equal(item.name, 'Centre');
+    assert.equal(item.mode, 'metro');
+    assert.equal('junk' in item, false, 'item unknown key is dropped');
+    assert.deepEqual(item.routeRefs, goodBlock.items[0].routeRefs);
+    assert.deepEqual(item.view, goodBlock.items[0].view);
+    assert.deepEqual(item.anchor, goodBlock.items[0].anchor);
+    assert.equal(item.createdAt, '2026-12-23T10:00:00.000Z');
+    assert.equal(item.updatedAt, '2026-12-23T10:05:00.000Z');
+    assert.equal(item.updatedBy, 'owner@example.com');
+    assert.equal(item.edits.markers.s2.dx, -4);
+    assert.equal(item.edits.markers.s2.dy, 6);
+    assert.deepEqual(item.edits.transferLinks, [{ id: 's1||s2', from: 's1', to: 's2', style: 'dotted' }]);
+    assert.deepEqual(item.edits.directionArrows, []);
+    assert.equal(item.edits.geometryEdits.edges && Object.keys(item.edits.geometryEdits.edges).length, 0);
+    const twice = normalizeSchemeLibrary(clean);
+    assert.deepEqual(twice, clean, 'second pass gives the same block');
+    assert.equal(JSON.stringify(twice), JSON.stringify(clean), 'stored JSON is stable');
+    return 'keeps master and item fields, drops unknown keys, edits cleaned, idempotent';
+});
+
+check('scheme library: normalizeSchemeLibrary drops junk items and bad blocks', () => {
+    assert.equal(normalizeSchemeLibrary(null), null);
+    assert.equal(normalizeSchemeLibrary('junk'), null);
+    assert.equal(normalizeSchemeLibrary([]), null);
+    assert.equal(normalizeSchemeLibrary({}), null, 'no master gives null');
+    assert.equal(normalizeSchemeLibrary({ master: { mode: 'bogus' }, items: [] }), null, 'bad master mode gives null');
+    assert.equal(normalizeSchemeLibrary({ master: 'junk', items: [] }), null);
+    const clean = normalizeSchemeLibrary({
+        version: 99,
+        master: { mode: 'thermometer' },
+        items: [
+            null,
+            'junk',
+            [],
+            { id: '', name: 'No id', mode: 'metro' },
+            { id: 'sch_no_name', name: '   ', mode: 'metro' },
+            { id: 'sch_bad_mode', name: 'Bad mode', mode: 'other' },
+            { id: 'sch_keep', name: 'First', mode: 'geographic' },
+            { id: 'sch_keep', name: 'Duplicate id', mode: 'geographic' },
+            { id: 'sch_keep2', name: 'Second', mode: 'metrom' },
+        ],
+    });
+    assert.ok(clean);
+    assert.equal(clean.version, 1, 'library version is always 1');
+    assert.equal(clean.master.mode, 'thermometer');
+    assert.deepEqual(clean.master.settings, {});
+    assert.equal(clean.master.edits.anchorStopId, null);
+    assert.equal(clean.items.length, 1, 'only the valid first item stays');
+    assert.equal(clean.items[0].id, 'sch_keep');
+    assert.equal(clean.items[0].name, 'First');
+    const allJunk = normalizeSchemeLibrary({
+        master: { mode: 'metro' },
+        items: [null, 'junk', { id: 'bad', name: 'Bad', mode: 'nope' }],
+    });
+    assert.ok(allJunk, 'valid master with only bad items keeps an empty list');
+    assert.deepEqual(allJunk.items, []);
+    return 'null for bad blocks, junk items dropped, duplicate ids dropped';
+});
+
+check('scheme library: normalizeSchemeLibrary sanitises edits', () => {
+    const badEdits = {
+        markers: {
+            good: { dx: '10', dy: -4, rotation: 370, markerRows: 99, shape: 'nonsense' },
+            bad: 'junk',
+            empty: { shape: 'nonsense' },
+        },
+        anchorStopId: '',
+        geometryEdits: {
+            edges: { e1: { coords: [[0, 0], [5, 5]], ids: ['a', 'b'] }, bad: { coords: [[0, 0]] } },
+            removedWaypoints: ['w1', 'w1', ''],
+        },
+        lineStyles: {
+            routeStyles: { r1: 'dashed', r2: 'nonsense' },
+            perSegment: { r1: true, r2: false },
+            segmentStyles: { r1: { seg1: 'track', seg2: 'nonsense' } },
+            options: { dashLength: 8 },
+        },
+        transferLinks: [
+            { from: 'a', to: 'b', style: 'dotted' },
+            { from: 'a', to: 'c', style: 'nonsense' },
+        ],
+        directionArrows: [
+            { from: 'a', to: 'b', direction: 'reverse' },
+            { from: 'a', to: 'a' },
+        ],
+        unknownKey: true,
+    };
+    const clean = normalizeSchemeLibrary({
+        master: { mode: 'metro', edits: badEdits },
+        items: [{ id: 'sch_e', name: 'Edits', mode: 'metro', edits: badEdits }],
+    });
+    assert.ok(clean);
+    for (const edits of [clean.master.edits, clean.items[0].edits]) {
+        assert.equal('unknownKey' in edits, false, 'unknown edit keys are dropped');
+        assert.equal(edits.markers.good.dx, 10);
+        assert.equal(edits.markers.good.dy, -4);
+        assert.equal(edits.markers.good.rotation, 10, 'rotation is wrapped');
+        assert.equal(edits.markers.good.markerRows, 8, 'marker rows are clamped');
+        assert.equal('shape' in edits.markers.good, false, 'bad marker shape is dropped');
+        assert.equal(edits.markers.bad, undefined);
+        assert.equal(edits.markers.empty, undefined);
+        assert.equal(edits.anchorStopId, null);
+        assert.deepEqual(edits.geometryEdits.edges.e1.coords, [[0, 0], [5, 5]]);
+        assert.equal(edits.geometryEdits.edges.bad, undefined);
+        assert.deepEqual(edits.geometryEdits.removedWaypoints, ['w1']);
+        assert.deepEqual(edits.lineStyles.routeStyles, { r1: 'dashed' });
+        assert.deepEqual(edits.lineStyles.perSegment, { r1: true });
+        assert.deepEqual(edits.lineStyles.segmentStyles, { r1: { seg1: 'track' } });
+        assert.equal(edits.lineStyles.options.dashLength, 8);
+        assert.deepEqual(edits.transferLinks, [{ id: 'a||b', from: 'a', to: 'b', style: 'dotted' }]);
+        assert.equal(edits.directionArrows.length, 1);
+        assert.equal(edits.directionArrows[0].direction, 'reverse');
+    }
+    return 'marker, geometry, line style, link and arrow edits go through the editor sanitiser';
+});
+
+check('scheme library: normalizeSchemeLibrary cleans the anchor', () => {
+    const clean = normalizeSchemeLibrary({
+        master: { mode: 'metro', anchor: { nodes: { junk: [1, 2] } } },
+        items: [
+            {
+                id: 'sch_a', name: 'Anchor', mode: 'metro',
+                routeRefs: [
+                    { uid: 'rt_ok', key: 'Op||R', op: 'Op', name: 'R' },
+                    { uid: 'junk', key: 'Op||X', op: 'Op', name: 'X' },
+                    { foo: 1 },
+                    { uid: 'rt_ok', key: 'Op||R', op: 'Op', name: 'R' },
+                ],
+                anchor: {
+                    nodes: {
+                        s1: [10, 20],
+                        badStr: ['10', 20],
+                        badLen: [1, 2, 3],
+                        badNaN: [NaN, 0],
+                        badObj: { x: 1, y: 2 },
+                    },
+                    edges: [
+                        { id: 'e1', from: 's1', to: 's2', routes: ['rt_1', 5, '', 'rt_1'] },
+                        { id: '', from: 's1', to: 's2' },
+                        { id: 'e2', from: 's1' },
+                        null,
+                    ],
+                },
+            },
+            {
+                id: 'sch_n', name: 'Junk anchor', mode: 'metro',
+                anchor: { nodes: { bad: ['x', 2] }, edges: [{ id: '', from: 'a', to: 'b' }] },
+            },
+        ],
+    });
+    assert.ok(clean);
+    assert.equal('anchor' in clean.master, false, 'master anchor is not kept');
+    assert.deepEqual(clean.items[0].routeRefs, [{ uid: 'rt_ok', key: 'Op||R', op: 'Op', name: 'R' }], 'only valid unique route refs stay');
+    assert.deepEqual(clean.items[0].anchor, {
+        nodes: { s1: [10, 20] },
+        edges: [{ id: 'e1', from: 's1', to: 's2', routes: ['rt_1'] }],
+    });
+    assert.equal(clean.items[1].anchor, null, 'all-junk anchor becomes null');
+    return 'keeps only string ids and finite coordinate pairs, drops junk nodes, edges and refs';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

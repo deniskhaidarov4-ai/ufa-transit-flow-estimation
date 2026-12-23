@@ -104,7 +104,7 @@ export function transferLinkLayers(style) {
     ];
 }
 
-function sanitizeEditorWorkEdits(raw) {
+export function sanitizeEditorWorkEdits(raw) {
     const edit = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     return {
         markers: sanitizeMarkerEdits(edit.markers),

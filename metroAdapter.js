@@ -14,6 +14,9 @@ const SAME_PLACE_RADIUS_M = 250;
 
 import { normalizeService, serviceStats } from './serviceSchedule.js';
 import { routeTitle } from './routeIdentity.js';
+import { fnv1a, hashString } from './hash.js';
+
+export { fnv1a, hashString };
 
 // Headway/frequency for LOOM layout weighting (Task 5). Reuses the one service
 // expansion: headway modes use their (band-aware) mean headway, timetables and
@@ -75,27 +78,12 @@ export function haversineMeters(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
 }
 
-export function fnv1a(str, seed = 0x811c9dc5) {
-  let h = seed >>> 0;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-
 export function stableCanonicalId(stopIds) {
   const sorted = [...new Set(stopIds.map(String))].sort();
   const joined = sorted.join('|');
   const a = fnv1a(joined).toString(16).padStart(8, '0');
   const b = fnv1a(joined, 0x9e3779b9).toString(16).padStart(8, '0');
   return `cs_${a}${b}`;
-}
-
-export function hashString(str) {
-  const a = fnv1a(str).toString(16).padStart(8, '0');
-  const b = fnv1a(str, 0x9e3779b9).toString(16).padStart(8, '0');
-  return `${a}${b}`;
 }
 
 export function stableStringify(value) {
