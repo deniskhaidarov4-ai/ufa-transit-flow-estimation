@@ -12,7 +12,8 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
+const { capsuleMarkerGrid } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
@@ -623,12 +624,25 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
         c: null,
         d: { rotation: 0 },
         e: { markerSlots: { R1: 2.4, R2: 'bad', '': 3 }, markerRotations: { R1: 405, R2: 'bad', R3: 0, R4: -90, '': 30 }, markerShapes: { R1: 'triangle', R2: 'nonsense', R3: 'dot', '': 'square' } },
+        f: { markerRows: 2.6 },
+        g: { markerRows: 1 },
+        h: { markerRows: 99 },
     });
     assert.deepEqual(clean.a, { dx: 8, dy: -4, shape: 'square', rotation: 45 });
     assert.equal(clean.b, undefined, 'invalid-only entries are dropped');
     assert.equal(clean.c, undefined);
     assert.deepEqual(clean.d, { rotation: 0 }, 'an explicit zero rotation override is kept');
     assert.deepEqual(clean.e, { markerSlots: { R1: 2 }, markerRotations: { R1: 45, R4: 270 }, markerShapes: { R1: 'triangle', R3: 'dot' } }, 'marker slots keep finite integer routes only, route rotations normalise and route shapes keep valid shapes');
+    assert.deepEqual(clean.f, { markerRows: 3 }, 'capsule marker rows round and keep values above one');
+    assert.equal(clean.g, undefined, 'one row is the default and is not stored');
+    assert.deepEqual(clean.h, { markerRows: 8 }, 'capsule marker rows clamp to 8');
+    const grid = capsuleMarkerGrid(7, 3);
+    assert.equal(grid.rows, 3, 'seven markers in three rows');
+    assert.deepEqual(grid.rowCounts, [3, 2, 2], 'rows differ by at most one and stay balanced');
+    assert.equal(grid.positions.length, 7, 'one cell per marker with no empty cells');
+    assert.deepEqual(grid.positions.map(p => [p.x, p.y]), [[-1, -1], [0, -1], [1, -1], [-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]], 'each row is centred and packed row-major');
+    assert.deepEqual(capsuleMarkerGrid(4, 4).rowCounts, [1, 1, 1, 1], 'four markers in four rows make one centred column');
+    assert.equal(capsuleMarkerGrid(1, 3).rows, 1, 'a single marker stays one row');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
 });
@@ -1544,6 +1558,19 @@ check('geographic: route styles draw dashed and outline lines and per-segment ov
     assert.equal((mixed.match(/<path /g) || []).length, 5, 'per-segment halo override splits one halo segment and one track segment into five paths');
     assert.ok(mixed.includes('stroke-opacity="0.72"'), 'the overridden segment is halo');
     assert.ok(mixed.includes('stroke-dasharray="6 3"'), 'the rest of the route keeps its track center dashes');
+
+    const titled = { ...entry, title: '7 — Новый маршрут' };
+    const titleSvg = buildGeographic([titled], ctx, {}).svg;
+    const titleLegend = (titleSvg.match(/<g id="legend">([\s\S]*?)<\/g>/) || [])[1] || '';
+    const legendText = [...titleLegend.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)].map((m) => m[1]).join(' | ');
+    assert.ok(legendText.includes('7 — Новый маршрут'), `legend must show the route title, got ${legendText}`);
+    assert.ok(!legendText.includes('Alpha') && !legendText.includes('Beta') && !legendText.includes('Gamma') && !legendText.includes('→'),
+        'legend must not add stop or destination text');
+    const landscape = buildGeographic([titled], ctx, { sheetSize: 'A2', sheetOrientation: 'landscape' });
+    const portrait = buildGeographic([titled], ctx, { sheetSize: 'A2', sheetOrientation: 'portrait' });
+    assert.ok(landscape.bounds.width > landscape.bounds.height, 'default sheet is landscape');
+    assert.ok(portrait.bounds.width < portrait.bounds.height, 'portrait sheet is taller than wide');
+    assert.ok(Math.abs(portrait.bounds.width - 877) <= 1, `portrait A2 width must be about 877, got ${portrait.bounds.width}`);
 });
 
 check('scheme editor: outline line moves its colored and white layers together with the stop', () => {
@@ -1607,6 +1634,10 @@ check('scheme editor: transfer links sanitize, survive editor work, and draw bla
     assert.equal(transferLinkKey('A', 'A'), '', 'a stop group cannot link to itself');
     assert.equal(clean.length, 2, 'valid unique pairs survive sanitizing');
     assert.deepEqual(clean.find((l) => l.id === 'A||B'), { id: 'A||B', from: 'B', to: 'A', style: 'dotted' }, 'the last style for one pair wins');
+
+    assert.deepEqual(transferLinkClickAction({ id: 'A||B', style: 'connector' }, 'dotted', 'A'), { action: 'restyle', id: 'A||B', fromStyle: 'connector', style: 'dotted' }, 'a different active style restyles the whole link');
+    assert.deepEqual(transferLinkClickAction({ id: 'A||B', style: 'dotted' }, 'dotted', 'B'), { action: 'remove', id: 'A||B', style: 'dotted', stop: 'B' }, 'the same style removes the link at the clicked stop');
+    assert.equal(transferLinkClickAction(null, 'dotted'), null);
 
     const connector = transferLinkLayers('connector');
     assert.equal(connector.length, 2, 'capsule connector draws black outer and white inner lines');

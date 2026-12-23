@@ -141,6 +141,8 @@ map.on('click', async (e) => {
         }
         window.saveState?.();
         drawAllRoutes(); window.updateRoutePaths?.();
+        // A direct stop or waypoint add on a route must also repaint the sidebar stop list.
+        window.recalculateModel?.({ deferAllocation: true });
     } else { window.saveState?.(); drawAllRoutes(); }
     if (window.updateRetryButton) window.updateRetryButton();
     if (!makeWaypoint && window.scheduleVoronoiRecompute) window.scheduleVoronoiRecompute();

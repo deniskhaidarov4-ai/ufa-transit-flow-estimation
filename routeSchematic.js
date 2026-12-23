@@ -8,6 +8,7 @@
 
 import { getDistance, getMercatorY } from './geo.js';
 import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, segmentKey } from './schemeStyles.js';
+import { routeTitle } from './routeIdentity.js';
 
 export const MERGE_MAX_KM = 1.0;
 export const BUNDLE_OFFSET_PX = 7;
@@ -240,6 +241,7 @@ function baseOptions(options = {}) {
         collapse: !!options.collapse,
         hubStopId: options.hubStopId || null,
         sheetSize: options.sheetSize || 'A2',
+        sheetOrientation: options.sheetOrientation === 'portrait' ? 'portrait' : 'landscape',
         routeStyles: options.routeStyles && typeof options.routeStyles === 'object' ? options.routeStyles : {},
         perSegment: options.perSegment && typeof options.perSegment === 'object' ? options.perSegment : {},
         segmentStyles: options.segmentStyles && typeof options.segmentStyles === 'object' ? options.segmentStyles : {},
@@ -470,16 +472,11 @@ function autoTitle(entries, ctx, suffix) {
     return names.length ? names.join(' · ') + (suffix ? ` — ${suffix}` : '') : 'Схема маршрута';
 }
 function legendItems(entries, ctx, stripParen = false) {
-    const nm = (id) => { const v = displayName(ctx, id); return stripParen ? stripParenText(v) : v; };
     return (entries || []).map((e) => {
-        let dest = '';
-        if (Array.isArray(e.slices) && e.slices.length) {
-            const names = [...new Set(e.slices.map((s) => s.destinationName ? (stripParen ? stripParenText(s.destinationName) : s.destinationName) : nm(s.destinationStopId)))];
-            dest = names.length ? ` → ${names.join(', ')}` : '';
-        } else if (Array.isArray(e.refs) && e.refs.length > 1) {
-            dest = ` → ${nm(e.refs[e.refs.length - 1].id)}`;
-        }
-        return { routeKey: e.key, label: `${e.name || e.key}${dest}`, color: e.color ? String(e.color) : '#0d6efd', destination: dest.replace(/^ → /, '') };
+        // The legend shows the route title only: number plus the route's new name,
+        // with no destination or end-stop text.
+        const title = e.title || (e.route ? routeTitle(e.route, e.name || e.key) : (e.name || e.key));
+        return { routeKey: e.key, label: String(title || e.key || ''), color: e.color ? String(e.color) : '#0d6efd' };
     });
 }
 function legendSvg(items, o, topY, width) {
@@ -884,11 +881,13 @@ export function buildGeographic(entries, ctx, options = {}) {
     for (const it of legend) it.style = routeStyleFor(geoStyleState, it.routeKey);
     const SHEET_SCALE = { A0: 4, A1: 2, A2: 1, A3: 0.707, A4: 0.5 };
     const sheetScale = SHEET_SCALE[o.sheetSize] || 1;
-    const W = Math.round(1240 * sheetScale);
+    const portrait = o.sheetOrientation === 'portrait';
+    const baseW = portrait ? 1240 / Math.SQRT2 : 1240;
+    const W = Math.round(baseW * sheetScale);
     const padL = Math.round(36 * sheetScale);
     const padT = Math.round(64 * sheetScale);
     const plotW = W - padL * 2;
-    const plotH = Math.round(plotW / Math.SQRT2);
+    const plotH = Math.round(plotW * (portrait ? Math.SQRT2 : 1 / Math.SQRT2));
     const legProbe = legendSvg(legend, o, 0, W);
     const H = Math.round(padT + plotH + 56 + legProbe.height + 16);
     const plot = { x: padL, y: padT, width: plotW, height: plotH };

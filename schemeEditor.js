@@ -62,6 +62,19 @@ export function transferLinkKey(a, b) {
     return x < y ? `${x}||${y}` : `${y}||${x}`;
 }
 
+// What a click on an existing transfer link does while the transfer tool is
+// active. A different active style restyles the whole link; the same style
+// removes the link at the stop that was clicked.
+export function transferLinkClickAction(link, activeStyle, clickedStop = '') {
+    if (!link || !link.id) return null;
+    const style = activeStyle === 'dotted' ? 'dotted' : 'connector';
+    const linkStyle = link.style === 'dotted' ? 'dotted' : 'connector';
+    if (linkStyle === style) {
+        return { action: 'remove', id: String(link.id), style, stop: clickedStop == null ? '' : String(clickedStop) };
+    }
+    return { action: 'restyle', id: String(link.id), fromStyle: linkStyle, style };
+}
+
 export function sanitizeTransferLinks(raw) {
     const list = Array.isArray(raw) ? raw : [];
     const byKey = new Map();
@@ -362,6 +375,10 @@ export function sanitizeMarkerEdits(raw) {
         if (SHAPES.has(value.shape)) m.shape = value.shape;
         if (Number.isFinite(Number(value.rotation))) {
             m.rotation = ((num(value.rotation) % 360) + 360) % 360;
+        }
+        if (Number.isFinite(Number(value.markerRows))) {
+            const rows = Math.max(1, Math.min(8, Math.round(num(value.markerRows))));
+            if (rows > 1) m.markerRows = rows;
         }
         if (Number.isFinite(Number(value.labelDx)) && Number(value.labelDx) !== 0) {
             m.labelDx = Math.max(-400, Math.min(400, num(value.labelDx)));
@@ -714,17 +731,32 @@ function applyRouteMarkerShapes(el, shapes) {
 // switches together with its markers.
 export function syncCapsuleShapes(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    for (const pill of root.querySelectorAll('rect.metro-stop-pill')) {
+    // A capsule is either one body rect (one row) or a group of row rects (multi-row).
+    const pills = [
+        ...root.querySelectorAll('rect.metro-stop-pill'),
+        ...root.querySelectorAll('.metro-stop-pill-group'),
+    ];
+    for (const pill of pills) {
         const group = pill.parentNode;
         if (!group || typeof group.querySelectorAll !== 'function') continue;
         const hasSquare = [...group.querySelectorAll('[data-route-id]')]
             .some((sh) => sh.classList && sh.classList.contains('metro-stop-square'));
+        const cls = group.classList;
+        if (cls) {
+            if (hasSquare) cls.add?.('stop-end');
+            else cls.remove?.('stop-end');
+        }
+        if (pill.classList && pill.classList.contains('metro-stop-pill-group')) {
+            if (typeof pill.querySelectorAll === 'function') {
+                for (const row of pill.querySelectorAll('.metro-stop-pill-row')) {
+                    const height = num(row.getAttribute('height'));
+                    row.setAttribute('rx', (hasSquare ? 2.2 : height / 2).toFixed(2));
+                }
+            }
+            continue;
+        }
         const height = num(pill.getAttribute('height'));
         pill.setAttribute('rx', (hasSquare ? 2.2 : height / 2).toFixed(2));
-        const cls = group.classList;
-        if (!cls) continue;
-        if (hasSquare) cls.add?.('stop-end');
-        else cls.remove?.('stop-end');
     }
 }
 
@@ -754,7 +786,11 @@ function scaleMetroShape(shape, ratio, bothAxes) {
         const w = num(shape.getAttribute('width'));
         const cx = (num(shape.getAttribute('x')) + w / 2) * ratio;
         shape.setAttribute('x', fmt(cx - w / 2));
-        if (bothAxes) shape.setAttribute('y', fmt(num(shape.getAttribute('y')) * ratio));
+        if (bothAxes) {
+            const h = num(shape.getAttribute('height'));
+            const cy = (num(shape.getAttribute('y')) + h / 2) * ratio;
+            shape.setAttribute('y', fmt(cy - h / 2));
+        }
         return;
     }
     const tr = parseTranslate(shape.getAttribute('transform') || '');
@@ -787,7 +823,21 @@ function applyMetroSpacingEdit(el, editRot) {
     if (Math.abs(ratio - 1) < 1e-9) return;
     const small = !!(el.classList && el.classList.contains('metro-stop-small'));
     const shapes = typeof el.querySelectorAll === 'function' ? [...el.querySelectorAll('[data-route-id]')] : [];
-    for (const shape of shapes) scaleMetroShape(shape, ratio, small);
+    const pillGroup = typeof el.querySelector === 'function' ? el.querySelector('.metro-stop-pill-group') : null;
+    const bothAxes = small || !!pillGroup;
+    for (const shape of shapes) scaleMetroShape(shape, ratio, bothAxes);
+    if (pillGroup && shapes.length) {
+        for (const row of pillGroup.querySelectorAll('.metro-stop-pill-row')) {
+            const w = num(row.getAttribute('width'));
+            const h = num(row.getAttribute('height'));
+            const cx = (num(row.getAttribute('x')) + w / 2) * ratio;
+            const cy = (num(row.getAttribute('y')) + h / 2) * ratio;
+            row.setAttribute('x', fmt(cx - (w * ratio) / 2));
+            row.setAttribute('width', fmt(w * ratio));
+            row.setAttribute('y', fmt(cy - h / 2));
+        }
+        return;
+    }
     const pill = typeof el.querySelector === 'function' ? el.querySelector('rect.metro-stop-pill') : null;
     if (pill && shapes.length) {
         const xs = shapes.map((shape) => metroShapeLocalCenter(shape).x);
@@ -1351,27 +1401,37 @@ export function metroMarkerLayout(group) {
     if (!Number.isFinite(angle)) {
         const m = transform.match(/rotate\(\s*(-?[\d.]+)/);
         angle = m ? Number(m[1]) : 0;
+    } else {
+        // Sum every rotate() in the transform: base axis plus any edit rotation.
+        const angles = [...transform.matchAll(/rotate\(\s*(-?[\d.]+)/g)].map((m) => Number(m[1])).filter(Number.isFinite);
+        if (angles.length) angle = angles.reduce((a, b) => a + b, 0);
     }
     const rad = angle * Math.PI / 180;
     const spacingRaw = Number(group.getAttribute('data-slot-spacing'));
     const spacing = Number.isFinite(spacingRaw) && spacingRaw > 0 ? spacingRaw : 8;
     const slots = {};
+    const cells = {};
     for (const shape of group.querySelectorAll('[data-route-id]')) {
         const rid = String(shape.getAttribute('data-route-id') || '');
         const idx = Number(shape.getAttribute('data-slot-index'));
         if (!rid || !Number.isFinite(idx)) continue;
         slots[rid] = Math.round(idx);
+        cells[rid] = metroShapeLocalCenter(shape);
     }
     const routeIds = Object.keys(slots);
     if (!routeIds.length) return null;
     const countRaw = Number(group.getAttribute('data-slot-count'));
     const count = Number.isFinite(countRaw) && countRaw > 0 ? Math.round(countRaw) : routeIds.length;
+    const rowsRaw = Number(group.getAttribute('data-marker-rows'));
+    const rows = Number.isFinite(rowsRaw) && rowsRaw > 1 ? Math.round(rowsRaw) : 1;
     return {
         origin: { x: origin.x, y: origin.y },
         axis: { x: Math.cos(rad), y: Math.sin(rad) },
         spacing,
         count,
+        rows,
         slots,
+        cells,
     };
 }
 

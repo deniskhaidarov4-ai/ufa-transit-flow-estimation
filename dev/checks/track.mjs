@@ -1569,6 +1569,69 @@ check('double track: stops attach to the closest track, route follows that track
     return 'stops snap to nearest track, legs follow the stop side, side change turns through the end loop';
 });
 
+check('double track: first leg and missing preferred loop still build the return trip through an end loop', () => {
+    const id = 'side_loop_fallback';
+    const nodes = [node(0, 0, 'a'), node(1000, 0, 'b')];
+    const half = DOUBLE_TRACK_SPACING_M / 2;
+    const at = (x, y) => ({ lat: node(x, y, 'p').lat, lon: node(x, y, 'p').lon });
+    const stops = {
+        outA: { id: 'outA', name: 'outA', ...at(100, half + 1.5) },
+        inB: { id: 'inB', name: 'inB', ...at(300, -half - 1.5) },
+        inA: { id: 'inA', name: 'inA', ...at(50, -half - 1.5) },
+        outB: { id: 'outB', name: 'outB', ...at(500, half + 1.5) }
+    };
+    const saved = { stopDatabase: state.stopDatabase, trackLines: state.trackLines, curveRules: state.curveRules };
+    try {
+        state.stopDatabase = stops;
+        state.curveRules = defaultCurveRules();
+        const endOnly = {
+            id, name: 'End loop only', mode: 'tram', nodes, segments: [straight('a', 'b', 's')], doubleTrack: true,
+            endLoops: { end: { depthM: 20, flareM: 4, offsetM: 0 } }
+        };
+        state.trackLines = [endOnly];
+        // The first leg changes sides. The next stop runs backward on the return track, so the
+        // turn belongs at the end loop even though the first stop is nearer the start.
+        const firstLeg = customRoutePathResolver({
+            mode: 'tram', lines: [{ lineId: id }],
+            stopRefs: [{ id: 'outA' }, { id: 'inB' }, { id: 'inA' }],
+            stopPositions: {
+                outA: { lineId: id, chainageM: 100 }, inB: { lineId: id, chainageM: 300 }, inA: { lineId: id, chainageM: 50 }
+            }
+        }, stops, [endOnly], state.curveRules, 20);
+        const firstTurn = firstLeg.pathBetween('outA', 'inB');
+        assert.ok(firstTurn && firstTurn.length >= 2, 'the first side-change leg resolves');
+        const firstReach = (Math.max(...firstTurn.map(p => p[1])) - node(1000, 0).lon) * M_PER_LON;
+        assert.ok(Math.abs(firstReach - 20) < 1.5, `first side-change must use the end loop, got ${firstReach} m`);
+        assert.ok(Math.abs((firstTurn[0][0] - node(100, half, 'p').lat) * M_PER_LAT) < 0.05, 'the turn starts on the outbound track');
+        assert.ok(Math.abs((firstTurn[firstTurn.length - 1][0] - node(300, -half, 'p').lat) * M_PER_LAT) < 0.05, 'the turn ends on the return track');
+
+        // The route arrived forward, so the end loop is preferred, but only the start loop exists.
+        // Fall back to the available end loop instead of dropping the return leg.
+        const startOnly = {
+            id, name: 'Start loop only', mode: 'tram', nodes, segments: [straight('a', 'b', 's')], doubleTrack: true,
+            endLoops: { start: { depthM: 15, flareM: 0 } }
+        };
+        state.trackLines = [startOnly];
+        const fallback = customRoutePathResolver({
+            mode: 'tram', lines: [{ lineId: id }],
+            stopRefs: [{ id: 'outA' }, { id: 'outB' }, { id: 'inB' }, { id: 'inA' }],
+            stopPositions: {
+                outA: { lineId: id, chainageM: 100 }, outB: { lineId: id, chainageM: 500 },
+                inB: { lineId: id, chainageM: 500 }, inA: { lineId: id, chainageM: 100 }
+            }
+        }, stops, [startOnly], state.curveRules, 20);
+        const fallbackTurn = fallback.pathBetween('outB', 'inB');
+        assert.ok(fallbackTurn && fallbackTurn.length >= 2, 'the turn resolves through the available loop');
+        const fallbackReach = (node(0, 0).lon - Math.min(...fallbackTurn.map(p => p[1]))) * M_PER_LON;
+        assert.ok(Math.abs(fallbackReach - 15) < 1.5, `missing end loop must fall back to the start loop, got ${fallbackReach} m`);
+    } finally {
+        state.stopDatabase = saved.stopDatabase;
+        state.trackLines = saved.trackLines;
+        state.curveRules = saved.curveRules;
+    }
+    return 'first side-change follows the next stop, and a missing preferred loop falls back to the other end loop';
+});
+
 check('a saved custom line and its route positions survive a workspace save and load', () => {
     const id = 'saved_ring', stopA = 'stop_a', stopB = 'stop_b';
     const line = {

@@ -22,7 +22,8 @@ import { DEFAULT_VEHICLE_CAP } from '../../animationLayer.js';
 import {
     mountAnimationPanel,
     normalizeWindow, defaultWindow, windowLabel, clampMinute, advanceMinute,
-    defaultRoutes, normalizeEntries, selectEntries, runBoundaries, markFraction, drawRunMarks,
+    defaultRoutes, normalizeEntries, selectEntries, normalizeFilterSelection, routePresetKeys, routeFilterPresets,
+    runBoundaries, markFraction, drawRunMarks,
     describePanel, PANEL_ATTRIBUTION, PANEL_STYLE_ID, DEFAULT_SPEED_MIN_PER_SEC
 } from '../../animationPanel.js';
 
@@ -47,13 +48,15 @@ const STOPS = {
     f4: { id: 'f4', name: 'Terminus', lat: 54.7300, lon: 55.9300 }
 };
 const ROUTE = {
-    name: 'Route 1',
+    number: 'Route 1',
+    name: '',
     stopRefs: [{ id: 'f1' }, { id: 'f2' }, { id: 'f3' }, { id: 'f4' }],
     speedKmH: 18,
     service: { base: { mode: 'timetable', departures: [420, 450, 480] } }
 };
 const BUSY_ROUTE = {
-    name: 'Route 2',
+    number: 'Route 2',
+    name: '',
     stopRefs: [{ id: 'f1' }, { id: 'f2' }, { id: 'f3' }, { id: 'f4' }],
     speedKmH: 18,
     service: { base: { mode: 'headway', span: [420, 540], headwayMin: 6 } }
@@ -430,17 +433,34 @@ check('entries resolve their service once, keep a stable key, and are not silent
 
 check('the route/corridor filter selects entries, and corridor groups them', () => {
     const entries = normalizeEntries([
-        { opKey: 'Op', routeKey: 'R1', route: { name: 'R1', corridor: 'Centre' } },
-        { opKey: 'Op', routeKey: 'R2', route: { name: 'R2', corridor: 'Centre' } },
-        { opKey: 'Op', routeKey: 'R3', route: { name: 'R3' } }
+        { opKey: 'Op', routeKey: 'R1', route: { number: 'R1', name: '', corridor: 'Centre', mode: 'bus' } },
+        { opKey: 'Op', routeKey: 'R2', route: { number: 'R2', name: '', corridor: 'Centre', mode: 'tram' } },
+        { opKey: 'Other', routeKey: 'R3', route: { number: 'R3', name: '', mode: 'tram' } }
     ], 'dtA');
     assert.equal(selectEntries(entries, 'all').length, 3);
     assert.equal(selectEntries(entries, null).length, 3, 'no selection means everything');
     assert.deepEqual(selectEntries(entries, entries[0].key).map(e => e.routeKey), ['R1']);
-    assert.deepEqual(selectEntries(entries, 'Op · R3').map(e => e.routeKey), ['R3'], 'a label selects too');
+    assert.deepEqual(selectEntries(entries, 'Other · R3').map(e => e.routeKey), ['R3'], 'a label selects too');
     assert.deepEqual(selectEntries(entries, 'corridor:Centre').map(e => e.routeKey), ['R1', 'R2']);
     assert.deepEqual(selectEntries(entries, 'nope'), [], 'an unknown selection animates nothing rather than everything');
-    return 'route by key and label, corridor by name, unknown -> empty';
+    assert.deepEqual(selectEntries(entries, [entries[0].key, entries[2].key]).map(e => e.routeKey), ['R1', 'R3'],
+        'an arbitrary array selects several routes');
+    assert.deepEqual(selectEntries(entries, new Set([entries[1].key])).map(e => e.routeKey), ['R2'],
+        'a Set selects too');
+    assert.deepEqual(selectEntries(entries, []), [], 'an empty array selects no route');
+    assert.equal(normalizeFilterSelection(entries, [entries[0].key, entries[1].key, entries[2].key]), 'all',
+        'selecting every route collapses to all');
+    assert.deepEqual(normalizeFilterSelection(entries, [entries[2].key]), [entries[2].key]);
+    assert.deepEqual(normalizeFilterSelection(entries, []), [], 'an explicit empty selection stays empty');
+    assert.equal(entries[0].mode, 'bus');
+    assert.deepEqual(routePresetKeys(entries, 'operator', 'Op').length, 2, 'an operator preset takes all its routes');
+    assert.deepEqual(routePresetKeys(entries, 'mode', 'tram').map(k => entries.find(e => e.key === k).routeKey), ['R2', 'R3'],
+        'a mode preset takes every route of that mode');
+    assert.deepEqual(routePresetKeys(entries, 'corridor', 'Centre').length, 2, 'a corridor preset takes its routes');
+    const presets = routeFilterPresets(entries);
+    assert.deepEqual(presets.operators.map(p => p.value).sort(), ['Op', 'Other']);
+    assert.deepEqual(presets.modes.map(p => p.value), ['bus', 'tram']);
+    return 'route by key and label, corridor by name, arbitrary array/Set selection, operator/mode/corridor presets';
 });
 
 // ── 4. Run boundaries on the scrubber ───────────────────────────
@@ -539,9 +559,8 @@ check('the readout keeps four different empty pictures apart, and reports thinni
     assert.equal(noVehicles.kind, 'no-vehicles');
     assert.match(noVehicles.message, /No vehicle is on the road at 07:30/);
     assert.equal(noVehicles.drawable, true, 'runs exist, so play stays available');
-    assert.match(noVehicles.runNote, /RUN boundary/, 'the note must say what the marks are');
-    assert.match(noVehicles.runNote, /not a bus/);
-    assert.match(noVehicles.runNote, /2\.5\.0/, 'and when a real vehicle identity arrives');
+    assert.match(noVehicles.runNote, /run boundaries/i, 'the note must say what the marks are');
+    assert.match(noVehicles.runNote, /07:00–09:00/, 'and name the window');
 
     const showing = describePanel({
         ...base,
@@ -551,9 +570,9 @@ check('the readout keeps four different empty pictures apart, and reports thinni
         stats: { drawn: 9, candidates: 12, thinned: 3, capped: 0, unprojectable: 0, cap: DEFAULT_VEHICLE_CAP, stopsDrawn: 0 }
     });
     assert.equal(showing.kind, 'showing');
-    assert.match(showing.message, /<b>9<\/b> of <b>12<\/b> vehicle positions drawn/);
-    assert.match(showing.message, /3 thinned/);
-    assert.match(showing.statsNote, /never by this overlay/, 'stops are the map\u2019s, not the animation\u2019s');
+    assert.match(showing.message, /<b>12<\/b> scheduled vehicle positions/);
+    assert.match(showing.message, /<b>07:30<\/b>/);
+    assert.match(showing.statsNote, /coloured circles are on the map/, 'the map owns the circles, not the animation panel');
 
     const clipped = describePanel({ ...base, entries: [{}], tracks: [], window: { startMin: 1140, lengthMin: 900 } });
     assert.match(clipped.message + clipped.runNote, /clipped at 24:00|No service/, 'a clipped window must be described, whatever else is said');
@@ -562,7 +581,7 @@ check('the readout keeps four different empty pictures apart, and reports thinni
 
 // ── 6. The mounted panel ────────────────────────────────────────
 
-check('the panel mounts on the host, draws on ONE canvas over the map, and says what it is drawing', () => {
+check('the panel mounts on the host, paints no dot of its own, and says what it is drawing', () => {
     const { doc, host, map, handle } = mountFor(ROUTE);
     assert.equal(handle.element, host.children[0], 'the panel element lives in the host it was given');
     assert.equal(handle.element.className, 'ufa-anim-panel');
@@ -570,17 +589,8 @@ check('the panel mounts on the host, draws on ONE canvas over the map, and says 
     assert.equal(head.children[1].textContent, PANEL_ATTRIBUTION, 'the "schedule + kinematics" label must be on screen');
     assert.match(head.children[1].title, /No loads, no boardings/, 'and it must say what a dot is not');
 
-    assert.equal(map.container.children.length, 1, 'exactly one overlay canvas is added to the map container');
-    const canvas = map.container.children[0];
-    assert.equal(canvas.tagName, 'CANVAS');
-    assert.equal(canvas.className, 'ufa-anim-canvas');
-    assert.equal(canvas.style.pointerEvents, 'none', 'the overlay must not swallow map clicks');
-    assert.equal(canvas.getAttribute('aria-hidden'), 'true');
-    assert.equal(handle.canvas, canvas, 'the handle exposes the overlay it owns');
-
-    const ctx = canvas.getContext('2d');
-    assert.ok(ctx.count('arc') > 0, 'the canvas must receive draw calls at mount');
-    assert.equal(ctx.count('clearRect') > 0, true, 'each frame clears before drawing');
+    assert.equal(map.container.children.length, 0, 'the panel adds no overlay canvas to the map container');
+    assert.equal(handle.canvas, null, 'the handle exposes no overlay it owns');
 
     const scrub = handle.element.children[2].children[2];
     assert.equal(scrub.type, 'range', 'the scrubber is a real range input (keyboard and screen readers)');
@@ -589,33 +599,30 @@ check('the panel mounts on the host, draws on ONE canvas over the map, and says 
     assert.equal(scrub.value, '420', 'the animation starts at the window start');
 
     const stats = handle.stats;
-    assert.equal(stats.stopsDrawn, 0, 'stops are never drawn by this overlay');
+    assert.ok(stats && stats.candidates > 0, 'the panel reports scheduled positions');
+    assert.equal(stats.drawn, 0, 'the panel draws no vehicle of its own');
     assert.equal(stats.cap, DEFAULT_VEHICLE_CAP, 'the engine cap is used, not a number of the panel\u2019s own');
     assert.equal(doc.querySelectorAll('.ufa-anim-panel').length, 1);
     assert.ok(doc.getElementById(PANEL_STYLE_ID), 'the panel carries its own style, so styles.css is untouched');
-    return 'one canvas, pointer-events none, cap from the engine, stops drawn 0';
+    return 'no overlay canvas, cap from the engine, 0 dots drawn';
 });
 
-check('scrubbing changes the minute, the clock, and the positions actually painted', () => {
-    const { handle, map, clock } = mountFor(ROUTE);
-    const ctx = map.container.children[0].getContext('2d');
+check('scrubbing changes the minute, the clock, and the reported positions', () => {
+    const { handle, clock } = mountFor(ROUTE);
     const scrub = handle.element.children[2].children[2];
     const clockText = handle.element.children[1].children[1];
 
     assert.equal(handle.minute, 420);
     assert.equal(clockText.textContent, '07:00');
-    const atStart = arcs(ctx);
-    assert.equal(atStart.length, 1, 'at 07:00 only the first run is out, at its origin');
-    ctx.calls.length = 0;        // count the NEXT frame's dots, not the ones already drawn
+    assert.equal(handle.stats.candidates, 1, 'at 07:00 only the first run is out');
 
     scrub.value = '430';
     scrub.dispatchEvent({ type: 'input' });
     settle(clock);
     assert.equal(handle.minute, 430, 'the scrubber drives the one clock');
     assert.equal(clockText.textContent, '07:10');
-    const moving = arcs(ctx);
-    assert.equal(moving.length, 1, 'the same single run is out ten minutes later');
-    assert.notDeepEqual(moving, atStart, 'it has moved: the canvas is redrawn with the new position');
+    assert.equal(handle.stats.candidates, 1, 'the same single run is out ten minutes later');
+    assert.equal(handle.stats.drawn, 0, 'still no vehicle painted by the panel');
 
     scrub.value = '450';
     scrub.dispatchEvent({ type: 'input' });
@@ -656,7 +663,7 @@ check('play advances by real elapsed time, stops at the window end, and pause ca
     assert.equal(handle.minute, 540, 'playback stops at the window end instead of wrapping the day');
     assert.equal(handle.isPlaying(), false);
     assert.equal(clock.pending(), 0, 'no frame is left queued after the end');
-    assert.ok(map.container.children[0].getContext('2d').count('clearRect') > 0);
+    assert.equal(map.container.children.length, 0, 'no overlay canvas is created');
 
     handle.play();                          // from the end, play restarts at the beginning
     assert.equal(handle.isPlaying(), true);
@@ -679,7 +686,7 @@ check('the route filter narrows the animation without rebuilding the panel', () 
     doc.body.appendChild(host);
     const map = makeMap(doc);
     const clock = makeClock();
-    const other = { ...ROUTE, name: 'Route 2', service: { base: { mode: 'timetable', departures: [430] } } };
+    const other = { ...ROUTE, number: 'Route 2', service: { base: { mode: 'timetable', departures: [430] } } };
     const handle = mountAnimationPanel(host, {
         map,
         dayTypeId: 'dtA',
@@ -693,22 +700,39 @@ check('the route filter narrows the animation without rebuilding the panel', () 
     });
     assert.deepEqual(handle.routes, ['Op · Route 1', 'Op · Route 2']);
 
-    const filter = handle.element.children[1].children[3].children[0];
-    assert.equal(filter.children.length, 3, 'all routes plus one option per route');
-    filter.value = 'Op::Route 2';
-    filter.dispatchEvent({ type: 'change' });
-    assert.deepEqual(handle.routes, ['Op · Route 2'], 'the filter selects the corridor/route the planner asked for');
+    const controls = handle.element.children[1];
+    const filterButton = controls.children[3].children[0];
+    const picker = controls.children[4];
+    assert.equal(picker.hidden, true, 'the multi-route picker starts closed');
+    filterButton.dispatchEvent({ type: 'click' });
+    assert.equal(picker.hidden, false, 'the route picker opens under the controls');
+    const list = picker.children[2];
+    const rows = list.children.filter(row => row.className === 'ufa-anim-route-opt');
+    assert.equal(rows.length, 2, 'one checkbox row per route');
+    const routeInput = key => rows.map(row => row.children[0]).find(input => input.value === key);
+    routeInput('Op::Route 1').checked = false;
+    list.dispatchEvent({ type: 'change', target: routeInput('Op::Route 1') });
+    assert.deepEqual(handle.routes, ['Op · Route 2'], 'the picker selects the route the planner asked for');
     assert.equal(handle.minute, 420);
 
     handle.setMinute(432);
     const expected = trackPositions(buildTrack(other, { mode: 'timetable', departures: [430] }, { startMin: 420, toMin: 540 }), 432);
     assert.equal(handle.stats.candidates, expected.length, 'only the selected route is asked for positions');
 
-    filter.value = 'all';
-    filter.dispatchEvent({ type: 'change' });
+    // Arbitrary multi-route selection: add the first route back, keep both.
+    routeInput('Op::Route 1').checked = true;
+    list.dispatchEvent({ type: 'change', target: routeInput('Op::Route 1') });
+    assert.deepEqual(handle.routes, ['Op · Route 1', 'Op · Route 2'], 'two routes can be selected together');
+
+    // Preset chips (All routes is the first chip in the first group).
+    const presets = picker.children[1];
+    const allChip = presets.children[0].children[1];
+    allChip.dispatchEvent({ type: 'click' });
+    assert.equal(handle.filter, 'all');
+    allChip.dispatchEvent({ type: 'click' });
     assert.equal(handle.routes.length, 2);
     handle.destroy();
-    return 'all -> 2 routes, one route selected -> 1, back to all';
+    return 'all -> 2 routes, arbitrary one/two selected, preset chip back to all';
 });
 
 check('the engine\'s cap and thinning are the panel\'s instruments, and a capped frame says so', () => {
@@ -731,19 +755,19 @@ check('the engine\'s cap and thinning are the panel\'s instruments, and a capped
     settle(clock);
     const stats = handle.stats;
     assert.ok(stats.candidates > 2, `the busy fixture must put more than two vehicles out, got ${stats.candidates}`);
-    assert.equal(stats.drawn, 2, 'the cap bounds what reaches the screen');
-    assert.equal(stats.capped, stats.candidates - 2, 'and the number held back is reported, not lost');
+    assert.equal(stats.cap, 2, 'the panel reports the cap it was given');
+    assert.equal(stats.drawn, 0, 'the panel itself paints no vehicle');
     assert.equal(stats.stopsDrawn, 0);
 
-    // Cap 0 is the measurement setting: everything is candidated and nothing is capped in quietly.
+    // Cap 0 is the measurement setting: positions are still candidated, none painted by the panel.
     handle.destroy();
     const zero = mountFor(BUSY_ROUTE, { cap: 0 });
     zero.handle.setMinute(444);
     settle(zero.clock);
     assert.equal(zero.handle.stats.drawn, 0);
-    assert.equal(zero.handle.stats.capped, zero.handle.stats.candidates);
+    assert.equal(zero.handle.stats.cap, 0);
     zero.handle.destroy();
-    return `${stats.candidates} candidates -> 2 drawn, ${stats.capped} capped; cap 0 draws nothing`;
+    return `${stats.candidates} candidates reported, 0 painted, cap 2 reported; cap 0 paints nothing`;
 });
 
 check('destroy removes the canvas, the listeners, the style and the animation frame — and a second destroy is a no-op', () => {
@@ -826,7 +850,7 @@ check('a route with no service shows "no departures" rather than an empty animat
     assert.match(empty.textContent, /No service is set/);
     assert.equal(play.disabled, true, 'there is nothing to play, so the control is disabled');
     assert.equal(scrub.disabled, true);
-    assert.equal(map.container.children[0].getContext('2d').count('arc'), 0, 'no invented bus may be drawn');
+    assert.equal((handle.stats && handle.stats.drawn) || 0, 0, 'no invented bus may be drawn');
 
     handle.destroy();
     return 'visible "no service" note, controls disabled, zero dots drawn';

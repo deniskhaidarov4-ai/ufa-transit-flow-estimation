@@ -6,6 +6,7 @@
 
 import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
 import { capsuleSpacingFactor } from './schemeGeometry.js';
+import { capsuleMarkerGrid } from './routeOrder.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Capsule and waypoint groups use the same 15° turn steps as the editor's
@@ -83,10 +84,13 @@ export function renderMetro(container, geojson, options = {}) {
   const SHEET_SCALE = { A0: 4, A1: 2, A2: 1, A3: 0.707, A4: 0.5 };
   const sheetSize = options.sheetSize || 'A2';
   const sheetScale = SHEET_SCALE[sheetSize] || 1;
+  const portrait = options.sheetOrientation === 'portrait';
 
-  // compute base size from container, then scale
-  const baseWidth = Math.max(320, container.clientWidth || options.width || 960);
-  const baseHeight = Math.max(240, container.clientHeight || options.height || 640);
+  // compute base size from container, swap for portrait, then scale
+  const rawWidth = Math.max(320, container.clientWidth || options.width || 960);
+  const rawHeight = Math.max(240, container.clientHeight || options.height || 640);
+  const baseWidth = portrait ? rawHeight : rawWidth;
+  const baseHeight = portrait ? rawWidth : rawHeight;
   const width = Math.max(320, Math.round(baseWidth * sheetScale));
   const height = Math.max(240, Math.round(baseHeight * sheetScale));
   const padding = Math.round(56 * sheetScale);
@@ -105,6 +109,7 @@ export function renderMetro(container, geojson, options = {}) {
   // Marker slots keep an even, readable spacing even when shared lines are off.
   const slotSpacingPx = lineSpacingPx > 0 ? lineSpacingPx : 8;
   const markerSlots = options.markerSlots && typeof options.markerSlots === 'object' ? options.markerSlots : {};
+  const markerRows = options.markerRows && typeof options.markerRows === 'object' ? options.markerRows : {};
   const styleState = {
     routeStyles: options.routeStyles && typeof options.routeStyles === 'object' ? options.routeStyles : {},
     perSegment: options.perSegment && typeof options.perSegment === 'object' ? options.perSegment : {},
@@ -255,6 +260,7 @@ export function renderMetro(container, geojson, options = {}) {
   }
   const nodeLanes = new Map();
   const nodeSlotIndices = new Map();
+  const nodeGridCells = new Map();
   for (const [nodeId, set] of nodeRouteSets) {
     const sorted = [...set].sort(compareRouteIds);
     const count = sorted.length;
@@ -275,9 +281,26 @@ export function renderMetro(container, geojson, options = {}) {
       if (override && Number.isFinite(Number(override[rid]))) slot = Math.round(Number(override[rid]));
       slotMap.set(rid, slot);
     });
-    // Evenly spaced, centred ports. Extra slot indices let a dragged marker
-    // leave a gap or extend the capsule; restore clears the override.
-    order.forEach((rid) => laneMap.set(rid, (slotMap.get(rid) - (count - 1) / 2) * slotSpacingPx));
+    const rowsRaw = Number(markerRows[nodeId]);
+    const wantedRows = Number.isFinite(rowsRaw) ? Math.max(1, Math.min(8, Math.round(rowsRaw))) : 1;
+    if (count > 1 && wantedRows > 1) {
+      // Pack markers into a centred multi-row grid in slot order.
+      const ranked = order.map((rid, i) => ({ rid, slot: slotMap.get(rid), i }))
+        .sort((a, b) => a.slot - b.slot || a.i - b.i);
+      ranked.forEach((item, rank) => slotMap.set(item.rid, rank));
+      const grid = capsuleMarkerGrid(count, wantedRows);
+      const cells = new Map();
+      order.forEach((rid) => {
+        const rank = Math.max(0, Math.min(grid.positions.length - 1, slotMap.get(rid)));
+        cells.set(rid, grid.positions[rank] || { x: 0, y: 0, row: 0, col: 0, rowLength: count });
+      });
+      nodeGridCells.set(nodeId, { cells, grid, rows: grid.rows });
+      order.forEach((rid) => laneMap.set(rid, cells.get(rid).x * slotSpacingPx));
+    } else {
+      // Evenly spaced, centred ports. Extra slot indices let a dragged marker
+      // leave a gap or extend the capsule; restore clears the override.
+      order.forEach((rid) => laneMap.set(rid, (slotMap.get(rid) - (count - 1) / 2) * slotSpacingPx));
+    }
     nodeSlotIndices.set(nodeId, slotMap);
     nodeLanes.set(nodeId, laneMap);
   }
@@ -326,9 +349,22 @@ export function renderMetro(container, geojson, options = {}) {
     const axis = nodeNormals.get(nodeId) || { nx: 0, ny: 1 };
     const spacingFactor = capsuleSpacingFactor(Math.atan2(axis.ny, axis.nx) * 180 / Math.PI);
     const ports = new Map();
+    const gridInfo = nodeGridCells.get(nodeId);
     for (const [rid, lane] of laneMap) {
-      const scaledLane = lane * spacingFactor;
-      ports.set(rid, { x: axis.nx * scaledLane, y: axis.ny * scaledLane, lane: scaledLane });
+      if (gridInfo) {
+        const cell = gridInfo.cells.get(rid) || { x: 0, y: 0 };
+        const lx = cell.x * slotSpacingPx * spacingFactor;
+        const ly = cell.y * slotSpacingPx * spacingFactor;
+        ports.set(rid, {
+          x: axis.nx * lx - axis.ny * ly,
+          y: axis.ny * lx + axis.nx * ly,
+          lane: lx,
+          localY: ly,
+        });
+      } else {
+        const scaledLane = lane * spacingFactor;
+        ports.set(rid, { x: axis.nx * scaledLane, y: axis.ny * scaledLane, lane: scaledLane });
+      }
     }
     nodePorts.set(nodeId, ports);
   }
@@ -692,18 +728,51 @@ export function renderMetro(container, geojson, options = {}) {
     // A capsule is square-ended when at least one route marker inside it is
     // an end-stop square. With no end marker it stays a regular capsule.
     const endShape = routeEnd;
+    const gridInfo = nodeGridCells.get(id);
+    const gridCells = gridInfo ? gridInfo.cells : null;
     const xs = items.map((it) => {
+      if (gridCells) {
+        const cell = gridCells.get(it.rid);
+        return cell ? cell.x * spacing : 0;
+      }
       const o = offMap ? offMap.get(it.rid) : null;
       return o ? (o.x * ax + o.y * ay) : 0;
+    });
+    const ys = items.map((it) => {
+      if (!gridCells) return 0;
+      const cell = gridCells.get(it.rid);
+      return cell ? cell.y * spacing : 0;
     });
     const minX = xs.length ? Math.min(...xs) : 0;
     const maxX = xs.length ? Math.max(...xs) : 0;
     const len = Math.max(th, (maxX - minX) + 2 * (dotR + pad));
     const centerX = (minX + maxX) / 2;
     const hw = Math.max(Math.abs(minX), Math.abs(maxX)) + dotR + pad;
+    const maxAbsY = ys.length ? Math.max(...ys.map(Math.abs)) : 0;
     const rx = endShape ? 2.2 : hh;
+    let rowDefs = null;
+    if (gridInfo && gridInfo.rows > 1 && gridCells) {
+      const byRow = new Map();
+      items.forEach((it, i) => {
+        const cell = gridCells.get(it.rid);
+        if (!cell) return;
+        if (!byRow.has(cell.row)) byRow.set(cell.row, []);
+        byRow.get(cell.row).push(xs[i]);
+      });
+      const defs = [...byRow.entries()].sort((a, b) => a[0] - b[0]).map(([row, vals]) => {
+        const rmin = Math.min(...vals), rmax = Math.max(...vals);
+        const gridRow = gridInfo.grid.rowDefs.find((d) => d.row === row);
+        const cy = (gridRow ? gridRow.centerY : 0) * spacing;
+        return {
+          x: rmin - (dotR + pad), y: cy - hh,
+          width: Math.max(th, rmax - rmin + 2 * (dotR + pad)), height: th, cy,
+        };
+      });
+      if (defs.length > 1) rowDefs = defs;
+    }
     capsuleLayouts.set(pt, {
-      coord, items, dotR, th, hh, endShape, rot, rx, xs, slots, len, centerX, hw, spacing,
+      coord, items, dotR, th, hh, endShape, rot, rx, xs, ys, slots, len, centerX, hw, spacing,
+      rows: rowDefs ? rowDefs.length : 1, rowDefs, maxAbsY,
       cos: ax, sin: ay, minLocalX: centerX - len / 2, maxLocalX: centerX + len / 2,
     });
   }
@@ -787,34 +856,65 @@ export function renderMetro(container, geojson, options = {}) {
         slotAxis = capsule.rot;
         slotSpacing = capsule.spacing;
         slotCount = capsule.items.length;
-        const { dotR, th, hh, endShape, rot, xs, slots, len, centerX, hw } = capsule;
+        const { dotR, th, hh, endShape, rot, xs, ys, slots, len, centerX, hw, rowDefs } = capsule;
         glyph = document.createElementNS(SVG_NS, 'g');
         glyph.setAttribute('transform', `translate(${coord.x.toFixed(2)} ${coord.y.toFixed(2)}) rotate(${(rot * 180 / Math.PI).toFixed(2)})`);
         glyph.classList.add('metro-stop');
         if (endShape) glyph.classList.add('stop-end');
         if (p.bidirectional) glyph.classList.add('is-bidirectional');
-        const body = document.createElementNS(SVG_NS, 'rect');
-        body.setAttribute('x', (centerX - len / 2).toFixed(2));
-        body.setAttribute('y', (-hh).toFixed(2));
-        body.setAttribute('width', len.toFixed(2));
-        body.setAttribute('height', th.toFixed(2));
-        body.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
-        body.setAttribute('fill', '#ffffff');
-        body.setAttribute('stroke', '#212529');
-        body.setAttribute('stroke-width', '1.4');
-        body.setAttribute('stroke-linejoin', 'round');
-        body.classList.add('metro-stop-pill');
-        glyph.appendChild(body);
+        glyph.setAttribute('data-marker-rows', String(rowDefs ? rowDefs.length : 1));
+        if (rowDefs) {
+          // Multi-row capsule: draw one body rect per packed row. The stroke
+          // pass runs first and a white fill pass hides inner seams, so the
+          // outline follows the union shape of the rows (T, L or block).
+          const pillGroup = document.createElementNS(SVG_NS, 'g');
+          pillGroup.classList.add('metro-stop-pill-group');
+          const makeRow = (rd, fillPass) => {
+            const row = document.createElementNS(SVG_NS, 'rect');
+            row.setAttribute('x', rd.x.toFixed(2));
+            row.setAttribute('y', rd.y.toFixed(2));
+            row.setAttribute('width', rd.width.toFixed(2));
+            row.setAttribute('height', rd.height.toFixed(2));
+            row.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
+            row.setAttribute('fill', '#ffffff');
+            if (!fillPass) {
+              row.setAttribute('stroke', '#212529');
+              row.setAttribute('stroke-width', '1.4');
+              row.setAttribute('stroke-linejoin', 'round');
+            } else {
+              row.setAttribute('data-pill-fill', '1');
+            }
+            row.classList.add('metro-stop-pill-row');
+            return row;
+          };
+          for (const rd of rowDefs) pillGroup.appendChild(makeRow(rd, false));
+          for (const rd of rowDefs) pillGroup.appendChild(makeRow(rd, true));
+          glyph.appendChild(pillGroup);
+        } else {
+          const body = document.createElementNS(SVG_NS, 'rect');
+          body.setAttribute('x', (centerX - len / 2).toFixed(2));
+          body.setAttribute('y', (-hh).toFixed(2));
+          body.setAttribute('width', len.toFixed(2));
+          body.setAttribute('height', th.toFixed(2));
+          body.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
+          body.setAttribute('fill', '#ffffff');
+          body.setAttribute('stroke', '#212529');
+          body.setAttribute('stroke-width', '1.4');
+          body.setAttribute('stroke-linejoin', 'round');
+          body.classList.add('metro-stop-pill');
+          glyph.appendChild(body);
+        }
         for (let i = 0; i < capsule.items.length; i++) {
           const item = capsule.items[i];
           const dx = xs[i] || 0;
+          const dy = ys && ys[i] ? ys[i] : 0;
           const slotIndex = slots && slots[i] != null ? slots[i] : i;
           if (isEndForRoute(p, item.rid)) {
             // End stop for this route: square route-colored marker.
             const side = dotR * 1.85;
             const sq = document.createElementNS(SVG_NS, 'rect');
             sq.setAttribute('x', (dx - side / 2).toFixed(2));
-            sq.setAttribute('y', (-side / 2).toFixed(2));
+            sq.setAttribute('y', (dy - side / 2).toFixed(2));
             sq.setAttribute('width', side.toFixed(2));
             sq.setAttribute('height', side.toFixed(2));
             sq.setAttribute('rx', '0.5');
@@ -837,7 +937,7 @@ export function renderMetro(container, geojson, options = {}) {
             const angle = oneWayAngleForRoute(item.rid, id, p, coord);
             const local = angle - rot;
             tri.setAttribute('d', trianglePath(dotR * 1.75));
-            tri.setAttribute('transform', `translate(${dx.toFixed(2)} 0) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
+            tri.setAttribute('transform', `translate(${dx.toFixed(2)} ${dy.toFixed(2)}) rotate(${(local * 180 / Math.PI).toFixed(2)})`);
             if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               tri.setAttribute('fill', '#ffffff');
               tri.setAttribute('stroke', item.color);
@@ -855,7 +955,7 @@ export function renderMetro(container, geojson, options = {}) {
           } else {
             const dot = document.createElementNS(SVG_NS, 'circle');
             dot.setAttribute('cx', dx.toFixed(2));
-            dot.setAttribute('cy', '0');
+            dot.setAttribute('cy', dy.toFixed(2));
             dot.setAttribute('r', dotR.toFixed(2));
             if (usesOutlineMarkerStyle(routeStyleFor(styleState, item.rid))) {
               dot.setAttribute('fill', '#ffffff');
@@ -872,7 +972,7 @@ export function renderMetro(container, geojson, options = {}) {
             glyph.appendChild(dot);
           }
         }
-        markerExtent = { hw, hh, rot };
+        markerExtent = { hw, hh: capsule.maxAbsY ? capsule.maxAbsY + hh : hh, rot };
       } else {
         // Plain stop: one small white dot or triangle per route, on its own
         // route line, as wide as that line. One-way is per route. Plain

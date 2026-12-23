@@ -1550,21 +1550,70 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
         }
         return null;
     };
-    // A stop pair on different tracks turns round at the line end the route arrives at, so the
-    // path can cross through the end loop. With no previous stop, use the nearer line end.
+    // The loop end that continues the route direction for a stop pair on different tracks.
+    // Prefer the direction the route arrived from (previous stop), then the direction it
+    // continues after the turn (next stop). Closed routes whose last ref repeats the first
+    // also read the stop on the other side of the seam. With no direction context, use the
+    // nearer line end.
     const sideChangeLoopEnd = (fromStopId, toStopId, from, to) => {
         if (from.index !== to.index) return null;
         const entry = entries[from.index];
         if (!entry || !entry.ok || entry.line.doubleTrack !== true) return null;
-        for (let i = 1; i + 1 < stopOrder.length; i++) {
+        const closed = stopOrder.length > 2 && stopOrder[0] === stopOrder[stopOrder.length - 1];
+        const sameEntryAt = (index) => {
+            if (index < 0 || index >= stopOrder.length) return null;
+            const info = stopInfo(stopOrder[index]);
+            return info && info.index === from.index ? info : null;
+        };
+        for (let i = 0; i + 1 < stopOrder.length; i++) {
             if (stopOrder[i] !== fromStopId || stopOrder[i + 1] !== toStopId) continue;
-            const prev = stopInfo(stopOrder[i - 1]);
-            if (!prev || prev.index !== from.index) continue;
-            const arrived = from.chainageM - prev.chainageM;
-            if (arrived > 1e-6) return 'end';
-            if (arrived < -1e-6) return 'start';
+            let prev = null;
+            for (let j = i - 1; j >= 0; j--) {
+                const info = sameEntryAt(j);
+                if (info && stopOrder[j] !== fromStopId) { prev = info; break; }
+            }
+            if (!prev && closed && i === 0) {
+                for (let j = stopOrder.length - 2; j >= 0; j--) {
+                    const info = sameEntryAt(j);
+                    if (info && stopOrder[j] !== fromStopId) { prev = info; break; }
+                }
+            }
+            if (prev) {
+                const arrived = from.chainageM - prev.chainageM;
+                if (arrived > 1e-6) return 'end';
+                if (arrived < -1e-6) return 'start';
+            }
+            let next = null;
+            for (let j = i + 2; j < stopOrder.length; j++) {
+                const info = sameEntryAt(j);
+                if (info && stopOrder[j] !== toStopId) { next = info; break; }
+            }
+            if (!next && closed && i + 2 >= stopOrder.length) {
+                for (let j = 1; j < stopOrder.length; j++) {
+                    const info = sameEntryAt(j);
+                    if (info && stopOrder[j] !== toStopId && stopOrder[j] !== fromStopId) { next = info; break; }
+                }
+            }
+            if (next) {
+                const after = next.chainageM - to.chainageM;
+                // After the turn the route runs backward from the end loop, or forward from the
+                // start loop.
+                if (after < -1e-6) return 'end';
+                if (after > 1e-6) return 'start';
+            }
+            break;
         }
         return from.chainageM <= entry.sampler.lengthM / 2 ? 'start' : 'end';
+    };
+    const tryLoopPath = (entry, fromC, toC, startSide, preferred) => {
+        const ends = preferred
+            ? [preferred, preferred === 'end' ? 'start' : 'end']
+            : (fromC <= entry.sampler.lengthM / 2 ? ['start', 'end'] : ['end', 'start']);
+        for (const loopEnd of ends) {
+            const via = entry.sampler.pathThroughLoop(fromC, toC, loopEnd, startSide);
+            if (via.ok && via.points.length >= 2) return via.points;
+        }
+        return null;
     };
     const firstOk = entries.find(entry => entry.ok) || null;
     return {
@@ -1597,18 +1646,16 @@ export function customRoutePathResolver(route, stopDb, trackLines, curveRules, r
                         // The two stops sit on different tracks: go out to the line end and come
                         // back through the end loop onto the track of the arrival stop.
                         const loopEnd = sideChangeLoopEnd(fromStopId, toStopId, from, to);
-                        if (loopEnd) {
-                            const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd, fromSide);
-                            if (via.ok && via.points.length >= 2) return via.points;
-                        }
+                        const via = loopEnd ? tryLoopPath(entry, from.chainageM, to.chainageM, fromSide, loopEnd) : null;
+                        if (via) return via;
                     } else if (!bothSides) {
                         // Legacy centreline stops: a reversal at a stop goes on to the nearest
                         // line end and turns round there through the end loop.
                         const loopEnd = reversalLoopEnd(fromStopId, toStopId, from, to);
                         if (loopEnd) {
                             const startSide = fromSide || (loopEnd === 'end' ? 1 : -1);
-                            const via = entry.sampler.pathThroughLoop(from.chainageM, to.chainageM, loopEnd, startSide);
-                            if (via.ok && via.points.length >= 2) return via.points;
+                            const via = tryLoopPath(entry, from.chainageM, to.chainageM, startSide, loopEnd);
+                            if (via) return via;
                         }
                     }
                 }

@@ -61,7 +61,7 @@ import {
     buildEditorWork, parseEditorWork,
     renderAlignmentGuides, clearAlignmentGuides, updateDragGuideAngles,
     renderAngleAlignGuide, clearAngleAlignGuide,
-    sanitizeTransferLinks, transferLinkKey, renderTransferLinks,
+    sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
 } from './schemeEditor.js';
 import {
@@ -119,6 +119,8 @@ const S = {
     collapse: true,
 
     sheetSize: 'A2',
+
+    sheetOrientation: 'landscape',
 
     showBadges: { se: true, relief: true },
 
@@ -400,7 +402,7 @@ function buildEntry(row, ctx) {
 
     return {
 
-        key: row.key, name: row.name, color: row.color, refs, links,
+        key: row.key, name: row.name, title: routeTitle(route, row.name), color: row.color, refs, links,
 
         startIds: new Set((route.startBoundaries || []).map(String)),
 
@@ -1114,6 +1116,7 @@ function render() {
                 fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
                 labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
+                sheetOrientation: S.sheetOrientation,
 
                 showMarks: S.showMarks, lineSpacing: S.lineSpacing,
                 ...lineStyleRenderOptions(),
@@ -1403,6 +1406,10 @@ function syncVisibility() {
 
     if (sheetSel) sheetSel.value = S.sheetSize;
 
+    const sheetOrientationSel = document.getElementById('schemeSheetOrientationSel');
+
+    if (sheetOrientationSel) sheetOrientationSel.value = S.sheetOrientation === 'portrait' ? 'portrait' : 'landscape';
+
     const collapseT = document.getElementById('schemeCollapse');
 
     if (collapseT) collapseT.checked = S.collapse;
@@ -1660,6 +1667,15 @@ function markerSlotsByStop(edits = S.editedMarkers) {
     return out;
 }
 
+function markerRowsByStop(edits = S.editedMarkers) {
+    const out = {};
+    for (const [stopKey, edit] of Object.entries(edits || {})) {
+        const rows = Number(edit && edit.markerRows);
+        if (Number.isFinite(rows) && rows > 1) out[String(stopKey)] = Math.min(8, Math.round(rows));
+    }
+    return out;
+}
+
 const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
 const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
 
@@ -1701,7 +1717,9 @@ function metroSvgExport() {
         fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
         labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
+        sheetOrientation: S.sheetOrientation,
         markerSlots: markerSlotsByStop(S.editedMarkers),
+        markerRows: markerRowsByStop(S.editedMarkers),
 
         showMarks: S.showMarks, lineSpacing: S.lineSpacing,
         ...lineStyleRenderOptions(),
@@ -2037,6 +2055,10 @@ function wireEvents() {
         else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
         else if (t.dataset?.schemeSegmentStyle) setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
         else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
+        else if (t.id === 'markerRowsSelect') {
+            const rows = Number(t.value);
+            updateSelectedEdit({ markerRows: Number.isFinite(rows) && rows > 1 ? Math.min(4, Math.round(rows)) : null });
+        }
 
         else if (t.id === 'routeMarkerSelect') { S.selectedRouteMarker = t.value || null; syncEditUi(); }
         else if (t.id === 'routeMarkerShapeSelect') {
@@ -2390,6 +2412,10 @@ function wireEvents() {
         } else if (t.id === 'schemeSheetSel') {
 
             S.sheetSize = t.value; S.view = null; render();
+
+        } else if (t.id === 'schemeSheetOrientationSel') {
+
+            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; render();
 
         } else if (t.id === 'schemeLineSpacing') {
 
@@ -2901,13 +2927,40 @@ function wireEvents() {
                 if (!id) return;
                 e.preventDefault();
                 e.stopPropagation();
+                const existingLink = (S.transferLinks || []).find((item) => item.id === id);
+                if (S.transferMode) {
+                    // Transfer tool click: a different style restyles the whole link;
+                    // the same style removes the link at the stop that was clicked.
+                    const action = transferLinkClickAction(existingLink, S.transferStyle, S.transferFrom);
+                    if (!action) return;
+                    const rootNow = editorSvg();
+                    const label = action.style === 'dotted' ? 'Dotted walking link' : 'Capsule connector';
+                    pushEditHistory();
+                    if (action.action === 'restyle') {
+                        S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).map((item) => (
+                            item.id === action.id ? { ...item, style: action.style } : item
+                        )));
+                        S.selectedTransferLink = action.id;
+                        saveCurrentEdits();
+                        renderEditorCanvas();
+                        setStatus(`Transfer link style changed to ${label}.`);
+                    } else {
+                        S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).filter((item) => item.id !== action.id));
+                        if (S.selectedTransferLink && String(S.selectedTransferLink) === String(action.id)) S.selectedTransferLink = null;
+                        S.transferFrom = null;
+                        saveCurrentEdits();
+                        renderEditorCanvas();
+                        setStatus('Transfer link removed. Use Undo to restore it.');
+                    }
+                    return;
+                }
                 if (S.selectedTransferLink && String(S.selectedTransferLink) === String(id)) {
                     deleteSelectedTransferLink();
                     return;
                 }
                 const rootNow = editorSvg();
                 selectTransferLink(id, rootNow);
-                const link = (S.transferLinks || []).find((item) => item.id === id);
+                const link = existingLink;
                 if (link) {
                     const fromName = markerDisplayName(rootNow, link.from) || link.from;
                     const toName = markerDisplayName(rootNow, link.to) || link.to;
@@ -3153,11 +3206,25 @@ function wireEvents() {
                 const p = svgPointFromEvent(editorCanvas, e);
                 if (!p) return;
                 const { layout, originalSlot, startCoord } = markerDrag;
-                const center = (layout.count - 1) / 2;
-                const startPos = startCoord / layout.spacing + center;
-                const curCoord = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
-                const curPos = curCoord / layout.spacing + center;
-                const target = originalSlot + Math.round(curPos - startPos);
+                let target = markerDrag.targetSlot;
+                if (layout.rows > 1 && layout.cells && Object.keys(layout.cells).length) {
+                    // Multi-row packed grid: pick the nearest cell in local x/y.
+                    const lx = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
+                    const ly = -(p.x - layout.origin.x) * layout.axis.y + (p.y - layout.origin.y) * layout.axis.x;
+                    let bestDist = Infinity;
+                    for (const [rid, cell] of Object.entries(layout.cells)) {
+                        const slot = Number(layout.slots[rid]);
+                        if (!Number.isFinite(slot) || !cell) continue;
+                        const d = Math.hypot(lx - cell.x, ly - cell.y);
+                        if (d < bestDist) { bestDist = d; target = Math.round(slot); }
+                    }
+                } else {
+                    const center = (layout.count - 1) / 2;
+                    const startPos = startCoord / layout.spacing + center;
+                    const curCoord = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
+                    const curPos = curCoord / layout.spacing + center;
+                    target = originalSlot + Math.round(curPos - startPos);
+                }
                 if (target === markerDrag.targetSlot) return;
                 markerDrag.targetSlot = target;
                 if (!markerDrag.historyPushed) {
@@ -3917,7 +3984,8 @@ function resetSelectedEdit() {
 function selectedCapsuleSnap(root, key, edit) {
     const el = root ? [...root.querySelectorAll('.scheme-stop, .metro-stop')]
         .find((node) => (node.getAttribute('data-node-key') || node.getAttribute('data-stop-id') || '') === String(key)) : null;
-    const pill = el && typeof el.querySelector === 'function' ? el.querySelector('rect.metro-stop-pill') : null;
+    const pill = el && typeof el.querySelector === 'function'
+        ? el.querySelector('rect.metro-stop-pill, .metro-stop-pill-group') : null;
     const baseDeg = el ? Number(el.getAttribute('data-slot-axis')) : NaN;
     if (!pill || !Number.isFinite(baseDeg)) return null;
     return capsuleRotationSnap(baseDeg, edit && edit.rotation);
@@ -3996,6 +4064,7 @@ function collectEditorChanges() {
         const parts = [];
         if (edit.dx || edit.dy) parts.push(`moved ${Math.round(Number(edit.dx) || 0)}, ${Math.round(Number(edit.dy) || 0)} px`);
         if (edit.shape) parts.push(`shape ${edit.shape}`);
+        if (edit.markerRows > 1) parts.push(`${edit.markerRows} marker rows`);
         if (edit.rotation != null) parts.push(`rotation ${edit.rotation}°`);
         if (edit.labelDx || edit.labelDy) parts.push(`label nudge ${Math.round(Number(edit.labelDx) || 0)}, ${Math.round(Number(edit.labelDy) || 0)} px`);
         if (edit.markerSlots && Object.keys(edit.markerSlots).length) parts.push('marker order');
@@ -4311,7 +4380,7 @@ function renderEditorCanvas() {
                 edgeMeta: built.edgeMeta,
                 baseGeojson: orderedGeojson,
             };
-            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), showWaypoints: true, editorGeometry: true }));
+            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), markerRows: markerRowsByStop(S.editedMarkers), showWaypoints: true, editorGeometry: true }));
             if (rr) {
                 S.editorProject = typeof rr.project === 'function' ? rr.project : null;
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
@@ -4444,7 +4513,7 @@ function syncEditUi() {
     if (transferNoteEl) {
         transferNoteEl.textContent = S.transferFrom
             ? 'First stop group selected. Click a second stop group to link. Click the same group to clear.'
-            : 'Pick a link style, then click two stop groups. Click a link to select it, then press Delete or click it again to remove it. Revert in Changes also removes one.';
+            : 'Pick a link style, then click two stop groups. Click an existing link with a different style to replace its style, or with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it.';
     }
     const directionRowEl = document.getElementById('schemeDirectionArrowRow');
     if (directionRowEl) directionRowEl.style.display = S.directionArrowMode ? 'flex' : 'none';
@@ -4526,6 +4595,18 @@ function syncEditUi() {
     const shapeRow = document.getElementById('schemeEditShapeRow');
     if (shapeRow) shapeRow.style.display = '';
     if (shapeSelect) shapeSelect.value = edit && edit.shape ? edit.shape : 'default';
+    const markerRowsRow = document.getElementById('schemeEditMarkerRowsRow');
+    const markerRowsSelect = document.getElementById('markerRowsSelect');
+    let selectedGroupEl = null;
+    if (root && typeof root.querySelectorAll === 'function') {
+        selectedGroupEl = [...root.querySelectorAll('.scheme-stop, .metro-stop')]
+            .find((node) => String(node.getAttribute('data-node-key') || node.getAttribute('data-stop-id') || '') === String(key)) || null;
+    }
+    const isCapsuleStop = !markerIsWaypoint(root, key) && !!selectedGroupEl
+        && typeof selectedGroupEl.querySelector === 'function'
+        && !!selectedGroupEl.querySelector('rect.metro-stop-pill, .metro-stop-pill-group');
+    if (markerRowsRow) markerRowsRow.style.display = isCapsuleStop ? '' : 'none';
+    if (markerRowsSelect) markerRowsSelect.value = edit && edit.markerRows > 1 ? String(Math.min(4, Math.round(edit.markerRows))) : '1';
     const rotSlider = document.getElementById('markerRotationSlider');
     const rotVal = document.getElementById('markerRotationVal');
     const rotNote = document.getElementById('markerRotationNote');
@@ -4699,6 +4780,7 @@ function builderOptions(extra = {}) {
         showMarks: { ...S.showMarks },
 
         sheetSize: S.sheetSize,
+        sheetOrientation: S.sheetOrientation,
 
         lineSpacing: S.lineSpacing,
         ...lineStyleRenderOptions(),
@@ -5088,6 +5170,16 @@ function controlsHtml() {
           <option value="A3">A3</option>
 
           <option value="A4">A4</option>
+
+        </select>
+
+        <span class="scheme-field-label">Orientation</span>
+
+        <select id="schemeSheetOrientationSel" aria-label="Sheet orientation">
+
+          <option value="landscape" selected>Landscape</option>
+
+          <option value="portrait">Portrait</option>
 
         </select></div>
 

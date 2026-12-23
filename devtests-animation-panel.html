@@ -412,6 +412,52 @@ async function run() {
         return 'remounted and destroyed cleanly';
     });
 
+    await record('the route selector supports arbitrary multi-route selection and operator/mode presets', async () => {
+        if (handle) handle.destroy();
+        const service = { base: { mode: 'timetable', departures: [420, 450, 480] } };
+        const routes = [
+            { opKey: 'OpA', routeKey: '1', route: { number: '1', name: 'One', mode: 'bus', corridor: 'Centre', stopRefs: ROUTE.stopRefs, speedKmH: 18, service } },
+            { opKey: 'OpA', routeKey: '2', route: { number: '2', name: 'Two', mode: 'tram', corridor: 'North', stopRefs: ROUTE.stopRefs, speedKmH: 18, service } },
+            { opKey: 'OpB', routeKey: '3', route: { number: '3', name: 'Three', mode: 'tram', stopRefs: ROUTE.stopRefs, speedKmH: 18, service } }
+        ];
+        handle = mountAnimationPanel(host, {
+            map, dayTypeId: 'dtA', getRoutes: () => routes, getWindow: () => ({ ...WINDOW }),
+            ...(pump ? { raf: pump.raf, caf: pump.caf } : {})
+        });
+        grabElements();
+        await frame();
+        assert(handle.routes.length === 3, `all three routes start selected, got ${handle.routes.length}`);
+        const filterButton = host.querySelector('.ufa-anim-filter-btn');
+        assert(filterButton, 'the compact route filter button must exist');
+        filterButton.click();
+        const picker = host.querySelector('.ufa-anim-picker');
+        assert(picker && !picker.hidden, 'the route picker must open under the button');
+        const checks = [...picker.querySelectorAll('.ufa-anim-route-check')];
+        assert(checks.length === 3, `one checkbox per route, got ${checks.length}`);
+        checks[0].click();
+        checks[0].dispatchEvent(new Event('change', { bubbles: true }));
+        await frame();
+        assert(handle.routes.length === 2, `unchecking one route keeps two selected, got ${handle.routes.length}`);
+        const chip = (prefix) => [...picker.querySelectorAll('.ufa-anim-chip')].find((el) => el.textContent.startsWith(prefix));
+        const opB = chip('OpB');
+        assert(opB, 'an operator preset chip must exist');
+        opB.click();
+        await frame();
+        assert(handle.routes.length === 1 && handle.routes[0].includes('Three'), `operator preset selects its routes, got ${handle.routes.join(', ')}`);
+        const tram = chip('Tram');
+        assert(tram, 'a mode preset chip must exist');
+        tram.click();
+        await frame();
+        assert(handle.routes.length === 2, `mode preset selects both tram routes, got ${handle.routes.length}`);
+        const all = chip('All routes');
+        assert(all, 'an all-routes preset chip must exist');
+        all.click();
+        await frame();
+        assert(handle.routes.length === 3 && handle.filter === 'all', 'all-routes preset restores every route');
+        handle.destroy();
+        return 'checkbox multi-select, operator and mode presets, and all-routes restore';
+    });
+
     const failed = results.filter(result => !result.ok);
     const text = `${results.length - failed.length}/${results.length} checks passed`
         + (failed.length ? ' — ' + failed.map(result => result.name).join('; ') : ' — the panel is ready for its one-line mount.');

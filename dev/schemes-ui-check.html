@@ -578,6 +578,34 @@ async function run() {
         return '7 exclusive tools; only active tool options show';
     });
 
+    record('sheet orientation and capsule marker row controls are wired', () => {
+        const S = window.__schemesDebug.state;
+        const modeSel = document.getElementById('schemeModeSel');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        const orientRow = document.getElementById('schemeSheetRow');
+        const orientSel = document.getElementById('schemeSheetOrientationSel');
+        assert(orientRow && getComputedStyle(orientRow).display !== 'none', 'sheet row must show in geographic mode');
+        assert(orientSel, 'sheet orientation select must exist');
+        orientSel.value = 'portrait';
+        orientSel.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.sheetOrientation === 'portrait', 'orientation change must update the sheet state');
+        const portraitSvg = document.querySelector('#schemePreview svg, .scheme-preview svg');
+        if (portraitSvg) {
+            const w = Number(portraitSvg.getAttribute('width'));
+            const h = Number(portraitSvg.getAttribute('height'));
+            assert(h > w, `portrait preview must be taller than wide, got ${w}×${h}`);
+        }
+        orientSel.value = 'landscape';
+        orientSel.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(S.sheetOrientation === 'landscape', 'orientation returns to landscape');
+        const rowsRow = document.getElementById('schemeEditMarkerRowsRow');
+        const rowsSel = document.getElementById('markerRowsSelect');
+        assert(rowsRow && rowsSel, 'capsule marker row controls must exist in the editor');
+        assert(rowsSel.options.length === 4, 'marker row select offers 1 to 4 rows');
+        return 'landscape/portrait toggle updates the sheet; 1-4 capsule marker rows available';
+    });
+
     result.mode = result.fail ? 'failed' : 'done';
     summary.className = 'summary ' + (result.fail ? 'bad' : 'ok');
     summary.textContent = result.fail

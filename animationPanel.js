@@ -69,6 +69,7 @@ import { state } from './state.js';
 import { simulationMinute, setSimulationMinute, onSimulationMinute } from './simulationClock.js';
 import { escapeHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
+import { normalizeMode, modeLabel } from './transitModes.js';
 import { MINUTES_PER_DAY, minutesToTime } from './demandProfiles.js';
 import { DEFAULT_PERIODS, periodLength } from './periods.js';
 import { resolveService } from './operatingModel.js';
@@ -247,12 +248,15 @@ export function normalizeEntries(list, dayTypeId = state.activeDayTypeId) {
         while (labels.has(label)) label = `${base} (${suffix++})`;
         labels.add(label);
         const service = serviceOf(item, dayTypeId);
+        const mode = normalizeMode(route.mode);
         out.push({
             key,
             label,
             opKey,
             routeKey,
             route,
+            mode,
+            modeLabel: modeLabel(mode),
             serviceSpec: service.spec,
             serviceSource: service.source,
             corridor: item.corridor != null ? String(item.corridor) : (route.corridor != null ? String(route.corridor) : null)
@@ -265,19 +269,95 @@ export function normalizeEntries(list, dayTypeId = state.activeDayTypeId) {
 //
 //   'all' (or absent)     every entry
 //   'corridor:<name>'     every route whose corridor is <name>
-//   anything else         the entry whose key, label or routeKey matches
+//   string                the entry whose key, label or routeKey matches
+//   array/Set of values   every entry matching any key, label or routeKey
 //
 // Filtering at the ENTRY level is what keeps a filtered-out route cheap: no track is built and no
 // position is asked for, so a 171-route network costs the same as the route being inspected.
 export function selectEntries(entries, selection) {
     const list = Array.isArray(entries) ? entries : [];
-    const wanted = selection == null ? '' : String(selection);
-    if (!wanted || wanted === 'all') return list.slice();
-    if (wanted.startsWith('corridor:')) {
-        const name = wanted.slice('corridor:'.length);
-        return list.filter(entry => entry && entry.corridor === name);
+    if (selection == null) return list.slice();
+    if (typeof selection === 'string') {
+        const wanted = selection;
+        if (!wanted || wanted === 'all') return list.slice();
+        if (wanted.startsWith('corridor:')) {
+            const name = wanted.slice('corridor:'.length);
+            return list.filter(entry => entry && entry.corridor === name);
+        }
+        return list.filter(entry => entry && (entry.key === wanted || entry.label === wanted || entry.routeKey === wanted));
     }
-    return list.filter(entry => entry && (entry.key === wanted || entry.label === wanted || entry.routeKey === wanted));
+    const raw = selection instanceof Set ? [...selection] : (Array.isArray(selection) ? selection : []);
+    const wanted = new Set(raw.map(value => String(value)));
+    if (!wanted.size) return [];
+    return list.filter(entry => entry && (wanted.has(String(entry.key)) || wanted.has(String(entry.label)) || wanted.has(String(entry.routeKey))));
+}
+
+// One selection value the panel can carry across refreshes. An array or Set is kept as explicit
+// route keys; a legacy string value converts to its matching keys; 'all' stays 'all'.
+export function normalizeFilterSelection(entries, selection) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (selection == null || selection === 'all' || selection === '') return 'all';
+    if (typeof selection === 'string') {
+        const picked = selectEntries(list, selection).map(entry => entry.key);
+        if (!picked.length) return 'all';
+        return picked.length === list.length ? 'all' : [...new Set(picked)];
+    }
+    const raw = selection instanceof Set ? [...selection] : (Array.isArray(selection) ? selection : []);
+    const wanted = new Set(raw.map(value => String(value)));
+    const keys = [];
+    for (const entry of list) {
+        if (!entry) continue;
+        if (wanted.has(String(entry.key)) || wanted.has(String(entry.label)) || wanted.has(String(entry.routeKey))) {
+            if (!keys.includes(entry.key)) keys.push(entry.key);
+        }
+    }
+    return keys.length === list.length ? 'all' : keys;
+}
+
+// Route keys for a named preset: all routes, one operator, one mode or one corridor.
+export function routePresetKeys(entries, kind, value = '') {
+    const list = Array.isArray(entries) ? entries : [];
+    if (kind === 'all') return list.filter(Boolean).map(entry => entry.key);
+    if (kind === 'none') return [];
+    if (kind === 'operator') {
+        const wanted = value == null ? '' : String(value);
+        return list.filter(entry => entry && String(entry.opKey || '') === wanted).map(entry => entry.key);
+    }
+    if (kind === 'mode') {
+        const wanted = normalizeMode(value);
+        return list.filter(entry => entry && normalizeMode(entry.route && entry.route.mode) === wanted).map(entry => entry.key);
+    }
+    if (kind === 'corridor') {
+        const wanted = value == null ? '' : String(value);
+        return list.filter(entry => entry && entry.corridor != null && String(entry.corridor) === wanted).map(entry => entry.key);
+    }
+    return [];
+}
+
+// Group presets available for the current entries, in first-seen order.
+export function routeFilterPresets(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const operators = new Map();
+    const modes = new Map();
+    const corridors = new Map();
+    const bump = (map, key) => { if (key != null && key !== '') map.set(String(key), (map.get(String(key)) || 0) + 1); };
+    for (const entry of list) {
+        if (!entry) continue;
+        bump(operators, entry.opKey || '');
+        bump(modes, normalizeMode(entry.route && entry.route.mode));
+        bump(corridors, entry.corridor);
+    }
+    return {
+        operators: [...operators.entries()].map(([value, count]) => ({ value, count, keys: routePresetKeys(list, 'operator', value) })),
+        modes: [...modes.entries()].map(([value, count]) => ({ value, count, label: modeLabel(value), keys: routePresetKeys(list, 'mode', value) })),
+        corridors: [...corridors.entries()].map(([value, count]) => ({ value, count, keys: routePresetKeys(list, 'corridor', value) }))
+    };
+}
+
+function isNoneSelection(selection) {
+    if (Array.isArray(selection)) return selection.length === 0;
+    if (selection instanceof Set) return selection.size === 0;
+    return false;
 }
 
 // Every minute at which a run starts or ends inside the window. These are the scrubber's marks.
@@ -380,10 +460,11 @@ export function describePanel(view) {
     const clipNote = win.clipped ? t('anim.clipNote') : '';
 
     if (!entries.length) {
+        const noneSelected = isNoneSelection(view && view.filter);
         return {
-            kind: 'no-routes',
+            kind: noneSelected ? 'no-selection' : 'no-routes',
             drawable: false,
-            message: t('anim.noRoutesMessage'),
+            message: t(noneSelected ? 'anim.noSelectedMessage' : 'anim.noRoutesMessage'),
             runNote: '',
             statsNote: ''
         };
@@ -478,6 +559,24 @@ const PANEL_CSS = `
 .ufa-anim-filter{display:flex;flex:1 1 90px;min-width:80px;}
 .ufa-anim-filter .ufa-anim-select{width:100%;min-width:0;}
 .ufa-anim-select{flex:1 1 80px;min-width:70px;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:6px;padding:3px 6px;font:12px/1.3 inherit;}
+.ufa-anim-filter-btn{text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;}
+.ufa-anim-filter-btn:hover{background:#2b3546;}
+.ufa-anim-picker{display:flex;flex:1 1 100%;flex-direction:column;gap:5px;border:1px solid #35404f;border-radius:6px;background:#171c25;padding:5px;max-height:190px;overflow:auto;box-sizing:border-box;}
+.ufa-anim-picker[hidden]{display:none;}
+.ufa-anim-picker-top{display:flex;gap:5px;align-items:center;}
+.ufa-anim-picker-search{flex:1 1 auto;min-width:0;background:#212936;color:#e6ecf5;border:1px solid #35404f;border-radius:5px;padding:3px 5px;font:12px/1.3 inherit;}
+.ufa-anim-picker-done{flex:0 0 auto;appearance:none;border:1px solid #35404f;background:#212936;color:#e6ecf5;border-radius:5px;padding:3px 7px;font:11px/1.3 inherit;cursor:pointer;}
+.ufa-anim-picker-group{display:flex;flex-wrap:wrap;align-items:center;gap:4px;}
+.ufa-anim-picker-group-title{font-size:10px;color:#8b95a5;width:100%;}
+.ufa-anim-chip{appearance:none;border:1px solid #35404f;background:#212936;color:#dbe3ef;border-radius:10px;padding:1px 7px;font:11px/1.4 inherit;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ufa-anim-chip:hover{background:#2b3546;}
+.ufa-anim-chip.is-active{border-color:#5aa7ff;background:#1f3550;color:#fff;}
+.ufa-anim-picker-list{display:flex;flex-direction:column;gap:1px;}
+.ufa-anim-route-opt{display:flex;align-items:center;gap:5px;font-size:11px;color:#dbe3ef;padding:1px 2px;cursor:pointer;}
+.ufa-anim-route-opt[hidden]{display:none;}
+.ufa-anim-route-opt input{margin:0;flex:0 0 auto;}
+.ufa-anim-route-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ufa-anim-route-meta{flex:0 0 auto;font-size:10px;color:#8b95a5;}
 /* The sidebar's bus controls, adopted into this card by 2.4.7. They get their own line under the
    playback row so the time field, +5, the Vehicles toggle and the summary keep their own space. */
 .ufa-anim-panel .sim-clock{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;flex:1 1 100%;margin-top:0;padding-top:0;border-top:0;min-width:0;}
@@ -588,13 +687,30 @@ export function mountAnimationPanel(host, options = {}) {
     clock.textContent = '--:--';
     clock.setAttribute('aria-live', 'off');
     const windowText = tag(doc, 'span', 'ufa-anim-window');
-    const filter = tag(doc, 'select', 'ufa-anim-select');
-    const filterLabel = tag(doc, 'label', 'ufa-anim-window ufa-anim-filter');
-    filterLabel.appendChild(filter);
+    const filterButton = tag(doc, 'button', 'ufa-anim-select ufa-anim-filter-btn');
+    filterButton.type = 'button';
+    filterButton.setAttribute('aria-haspopup', 'true');
+    filterButton.setAttribute('aria-expanded', 'false');
+    const filterLabel = tag(doc, 'span', 'ufa-anim-window ufa-anim-filter');
+    filterLabel.appendChild(filterButton);
     controls.appendChild(playButton);
     controls.appendChild(clock);
     controls.appendChild(windowText);
     controls.appendChild(filterLabel);
+    const picker = tag(doc, 'div', 'ufa-anim-picker');
+    picker.hidden = true;
+    const pickerTop = tag(doc, 'div', 'ufa-anim-picker-top');
+    const pickerSearch = tag(doc, 'input', 'ufa-anim-picker-search');
+    pickerSearch.type = 'search';
+    const pickerDone = tag(doc, 'button', 'ufa-anim-picker-done');
+    pickerDone.type = 'button';
+    pickerTop.appendChild(pickerSearch);
+    pickerTop.appendChild(pickerDone);
+    const pickerPresets = tag(doc, 'div', 'ufa-anim-picker-presets');
+    const pickerList = tag(doc, 'div', 'ufa-anim-picker-list');
+    picker.appendChild(pickerTop);
+    picker.appendChild(pickerPresets);
+    picker.appendChild(pickerList);
     // 2.4.7 — the old sidebar block is ADOPTED, not copied: the element keeps its id, its listeners
     // and its place in simulationPanel.js's world, and there is only one of it on the page.
     if (options.busControls && options.busControls !== root
@@ -602,6 +718,7 @@ export function mountAnimationPanel(host, options = {}) {
         && typeof controls.appendChild === 'function') {
         controls.appendChild(options.busControls);
     }
+    controls.appendChild(picker);
 
     const track = tag(doc, 'div', 'ufa-anim-track');
     const runsCanvas = tag(doc, 'canvas', 'ufa-anim-runs');
@@ -638,6 +755,9 @@ export function mountAnimationPanel(host, options = {}) {
     let entries = [];
     let selected = [];
     let selection = 'all';
+    let pickerOpen = false;
+    let routeCheckboxes = [];
+    let presetButtons = [];
     let currentWindow = normalizeWindow(null);
     let trackCache = new Map();          // `${entry.key}|${windowKey}` -> { entry, track, summary, error }
     let currentMap = null;
@@ -669,8 +789,12 @@ export function mountAnimationPanel(host, options = {}) {
         attribution.textContent = t('anim.attribution');
         attribution.title = t('anim.attributionTitle');
         playButton.title = t('anim.playTitle', { speed });
-        filter.setAttribute('aria-label', t('anim.filterAria'));
+        filterButton.setAttribute('aria-label', t('anim.filterAria'));
         filterLabel.title = t('anim.filterTitle');
+        picker.setAttribute('aria-label', t('anim.filterPickerAria'));
+        pickerSearch.setAttribute('aria-label', t('anim.filterSearchAria'));
+        pickerSearch.placeholder = t('anim.filterSearchPlaceholder');
+        pickerDone.textContent = t('anim.filterDone');
         scrub.setAttribute('aria-label', t('anim.scrubAria'));
         paintPlayButton();
         if (windowText) {
@@ -855,33 +979,132 @@ export function mountAnimationPanel(host, options = {}) {
         requestDraw();
     }
 
+    function setButtonClass(el, name, on) {
+        if (!el) return;
+        if (el.classList && typeof el.classList.toggle === 'function') {
+            el.classList.toggle(name, !!on);
+            return;
+        }
+        const tokens = String(el.className || '').split(/\s+/).filter(token => token && token !== name);
+        if (on) tokens.push(name);
+        el.className = tokens.join(' ');
+    }
+
+    function updateFilterLabel() {
+        if (!filterButton) return;
+        if (selection === 'all' || (entries.length && selected.length === entries.length)) {
+            filterButton.textContent = t('anim.filterAll', { n: entries.length });
+        } else if (!selected.length) {
+            filterButton.textContent = t('anim.filterNone');
+        } else if (selected.length === 1) {
+            filterButton.textContent = selected[0].label;
+        } else {
+            filterButton.textContent = tp('anim.filterCount', selected.length);
+        }
+        filterButton.title = t('anim.filterTitle');
+    }
+
+    function applyPickerSearch() {
+        const query = String(pickerSearch.value || '').trim().toLowerCase();
+        for (const row of routeCheckboxes) {
+            const hay = String(row.entry.label || '').toLowerCase();
+            const op = String(row.entry.opKey || '').toLowerCase();
+            const mode = String(row.entry.modeLabel || '').toLowerCase();
+            const corridor = String(row.entry.corridor || '').toLowerCase();
+            row.el.hidden = !!query && !(hay.includes(query) || op.includes(query) || mode.includes(query) || corridor.includes(query));
+        }
+    }
+
+    function syncPickerState() {
+        const keys = new Set(selected.map(entry => entry.key));
+        for (const row of routeCheckboxes) row.input.checked = keys.has(row.entry.key);
+        for (const preset of presetButtons) {
+            const picked = selectEntries(entries, preset.keys);
+            const active = picked.length === selected.length
+                && picked.every(entry => keys.has(entry.key));
+            setButtonClass(preset.button, 'is-active', active);
+        }
+    }
+
     function rebuildFilter() {
-        if (!filter) return;
-        filter.innerHTML = '';
-        const all = tag(doc, 'option', null);
-        all.value = 'all';
-        all.textContent = t('anim.filterAll', { n: entries.length });
-        filter.appendChild(all);
-        const corridors = new Map();
+        if (!filterButton) return;
+        selection = normalizeFilterSelection(entries, selection);
+        selected = selectEntries(entries, selection);
+        pickerPresets.innerHTML = '';
+        pickerList.innerHTML = '';
+        routeCheckboxes = [];
+        presetButtons = [];
+        const presets = routeFilterPresets(entries);
+        const addChip = (text, keys, title) => {
+            const button = tag(doc, 'button', 'ufa-anim-chip');
+            button.type = 'button';
+            button.textContent = text;
+            if (title) button.title = title;
+            button.addEventListener('click', () => applySelection(keys));
+            presetButtons.push({ button, keys });
+            return button;
+        };
+        const addGroup = (title, chips) => {
+            if (!chips.length) return;
+            const group = tag(doc, 'div', 'ufa-anim-picker-group');
+            const label = tag(doc, 'span', 'ufa-anim-picker-group-title');
+            label.textContent = title;
+            group.appendChild(label);
+            for (const chip of chips) group.appendChild(chip);
+            pickerPresets.appendChild(group);
+        };
+        const baseChips = [
+            addChip(t('anim.filterAll', { n: entries.length }), routePresetKeys(entries, 'all')),
+            addChip(t('anim.filterNone'), routePresetKeys(entries, 'none'))
+        ];
+        addGroup(t('anim.filterPresets'), baseChips);
+        addGroup(t('anim.filterOperators'), presets.operators.map(item =>
+            addChip(`${item.value || t('anim.filterNoOperator')} (${item.count})`, item.keys)));
+        addGroup(t('anim.filterModes'), presets.modes.map(item =>
+            addChip(`${item.label} (${item.count})`, item.keys)));
+        addGroup(t('anim.filterCorridors'), presets.corridors.map(item =>
+            addChip(`${item.value} (${item.count})`, item.keys)));
         for (const entry of entries) {
-            if (!entry.corridor) continue;
-            corridors.set(entry.corridor, (corridors.get(entry.corridor) || 0) + 1);
+            const row = tag(doc, 'label', 'ufa-anim-route-opt');
+            const input = tag(doc, 'input', 'ufa-anim-route-check');
+            input.type = 'checkbox';
+            input.value = entry.key;
+            const name = tag(doc, 'span', 'ufa-anim-route-name');
+            name.textContent = entry.label;
+            const meta = tag(doc, 'span', 'ufa-anim-route-meta');
+            meta.textContent = entry.modeLabel || '';
+            row.appendChild(input);
+            row.appendChild(name);
+            if (meta.textContent) row.appendChild(meta);
+            pickerList.appendChild(row);
+            routeCheckboxes.push({ entry, input, el: row });
         }
-        for (const [name, count] of corridors) {
-            const option = tag(doc, 'option', null);
-            option.value = `corridor:${name}`;
-            option.textContent = t('anim.filterCorridor', { name, count });
-            filter.appendChild(option);
+        if (!entries.length) {
+            const empty = tag(doc, 'div', 'ufa-anim-note');
+            empty.textContent = t('anim.filterEmpty');
+            pickerList.appendChild(empty);
         }
-        for (const entry of entries) {
-            const option = tag(doc, 'option', null);
-            option.value = entry.key;
-            option.textContent = entry.label;
-            filter.appendChild(option);
+        updateFilterLabel();
+        syncPickerState();
+        applyPickerSearch();
+    }
+
+    function setPickerOpen(open) {
+        pickerOpen = !!open;
+        picker.hidden = !pickerOpen;
+        filterButton.setAttribute('aria-expanded', pickerOpen ? 'true' : 'false');
+        if (pickerOpen && typeof pickerSearch.focus === 'function') {
+            try { pickerSearch.focus(); } catch (e) { /* focus is optional */ }
         }
-        const values = [...filter.children].map(child => child.value);
-        if (!values.includes(selection)) selection = 'all';
-        filter.value = selection;
+    }
+
+    function applySelection(next) {
+        selection = normalizeFilterSelection(entries, next);
+        selected = selectEntries(entries, selection);
+        runsDirty = true;
+        updateFilterLabel();
+        syncPickerState();
+        requestDraw();
     }
 
     function activeTracks() {
@@ -1141,16 +1364,47 @@ export function mountAnimationPanel(host, options = {}) {
         pause();
         setMinute(value);
     };
-    const onFilterChange = () => {
-        selection = filter.value || 'all';
-        selected = selectEntries(entries, selection);
-        runsDirty = true;
-        requestDraw();
+    const onFilterButtonClick = () => {
+        setPickerOpen(!pickerOpen);
+    };
+    const onPickerDone = () => {
+        setPickerOpen(false);
+        if (typeof filterButton.focus === 'function') {
+            try { filterButton.focus(); } catch (e) { /* focus is optional */ }
+        }
+    };
+    const onPickerSearch = () => applyPickerSearch();
+    const onPickerRouteChange = (event) => {
+        const target = event && event.target ? event.target : null;
+        const key = target && target.value != null ? String(target.value) : '';
+        if (!key) return;
+        const next = new Set(selected.map(entry => entry.key));
+        if (target.checked) next.add(key); else next.delete(key);
+        applySelection([...next]);
+    };
+    const onRootKeyDown = (event) => {
+        if (event && event.key === 'Escape' && pickerOpen) {
+            setPickerOpen(false);
+            if (typeof filterButton.focus === 'function') {
+                try { filterButton.focus(); } catch (e) { /* focus is optional */ }
+            }
+        }
+    };
+    const onDocPointerDown = (event) => {
+        if (!pickerOpen) return;
+        const target = event && event.target ? event.target : null;
+        if (target && typeof root.contains === 'function' && root.contains(target)) return;
+        setPickerOpen(false);
     };
 
     playButton.addEventListener('click', onPlayClick);
     scrub.addEventListener('input', onScrubInput);
-    filter.addEventListener('change', onFilterChange);
+    filterButton.addEventListener('click', onFilterButtonClick);
+    pickerDone.addEventListener('click', onPickerDone);
+    pickerSearch.addEventListener('input', onPickerSearch);
+    pickerList.addEventListener('change', onPickerRouteChange);
+    root.addEventListener('keydown', onRootKeyDown);
+    if (typeof doc.addEventListener === 'function') doc.addEventListener('pointerdown', onDocPointerDown);
 
     const onWindowResize = () => {
         syncMapSize();
@@ -1207,7 +1461,12 @@ export function mountAnimationPanel(host, options = {}) {
 
         playButton.removeEventListener('click', onPlayClick);
         scrub.removeEventListener('input', onScrubInput);
-        filter.removeEventListener('change', onFilterChange);
+        filterButton.removeEventListener('click', onFilterButtonClick);
+        pickerDone.removeEventListener('click', onPickerDone);
+        pickerSearch.removeEventListener('input', onPickerSearch);
+        pickerList.removeEventListener('change', onPickerRouteChange);
+        root.removeEventListener('keydown', onRootKeyDown);
+        if (typeof doc.removeEventListener === 'function') doc.removeEventListener('pointerdown', onDocPointerDown);
         detachMapHandlers();
 
         removeNode(root);
@@ -1227,6 +1486,7 @@ export function mountAnimationPanel(host, options = {}) {
         get minute() { return simulationMinute(); },
         get window() { return { ...currentWindow }; },
         get playing() { return playing; },
+        get filter() { return selection; },
         get routes() { return selected.map(entry => entry.label); },
         get stats() { return lastStats; },
         setMinute,
@@ -1240,7 +1500,6 @@ export function mountAnimationPanel(host, options = {}) {
     // First paint: routes, window, minute, marks, canvas.
     entries = normalizeEntries(readRoutes(), dayTypeId());
     rebuildFilter();
-    selected = selectEntries(entries, selection);
     applyWindow(readWindow());
     // Seed the app's clock from the minute the shell handed over (the current one), or from the
     // window start when the panel mounts with no opinion — the contract's "start at the window start".

@@ -352,3 +352,38 @@ export function applyNodeOrdersToGeojson(geojson, baseOrder = [], nodeOrders = {
     if (!changed) return geojson;
     return { ...geojson, features };
 }
+
+// Pack route markers into a compact centred grid of rows. Each cell holds one
+// marker: row lengths differ by at most one and every row is centred, so the
+// union of row capsules follows the marker shape (line, block, T, L) with no
+// empty cells. Returns positions in marker-pitch units, row-major.
+export function capsuleMarkerGrid(count, rowsWanted = 1) {
+    const n = Math.max(0, Math.floor(Number(count) || 0));
+    const wanted = Math.max(1, Math.floor(Number(rowsWanted) || 1));
+    if (!n) return { rows: 0, rowCounts: [], positions: [], rowDefs: [] };
+    const rowCount = Math.min(n, wanted);
+    if (rowCount <= 1) {
+        const positions = Array.from({ length: n }, (_, i) => ({
+            x: i - (n - 1) / 2, y: 0, row: 0, col: i, rowLength: n,
+        }));
+        return {
+            rows: 1, rowCounts: [n], positions,
+            rowDefs: [{ row: 0, len: n, left: -(n - 1) / 2, right: (n - 1) / 2, centerY: 0 }],
+        };
+    }
+    const base = Math.floor(n / rowCount);
+    const extra = n % rowCount;
+    const rowCounts = Array.from({ length: rowCount }, (_, ri) => base + (ri < extra ? 1 : 0));
+    const positions = [];
+    const rowDefs = [];
+    rowCounts.forEach((len, ri) => {
+        const centerY = ri - (rowCount - 1) / 2;
+        rowDefs.push({
+            row: ri, len, left: -(len - 1) / 2, right: (len - 1) / 2, centerY,
+        });
+        for (let col = 0; col < len; col++) {
+            positions.push({ x: col - (len - 1) / 2, y: centerY, row: ri, col, rowLength: len });
+        }
+    });
+    return { rows: rowCount, rowCounts, positions, rowDefs };
+}
