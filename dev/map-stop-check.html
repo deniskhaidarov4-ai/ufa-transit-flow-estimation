@@ -1387,6 +1387,184 @@ async function run() {
     state.curveRules.tram = b1OldRule;
     state.currentUserRole = b1Role;
 
+    // B2: crossover and end-loop handles in the Connectors tool. A drag writes the same
+    // numeric fields as the inputs, pushes one Undo step and survives save and reopen.
+    map.setView([54.708, 55.92], 13, { animate: false });
+    const b2OldRule = state.curveRules.tram;
+    const b2Rule = { ...b2OldRule, transitionSeconds: 0 };
+    state.curveRules.tram = b2Rule;
+    const b2Line = {
+        id: 'b2_line', name: 'B2 Connector handles', mode: 'tram', doubleTrack: true, blueprint: true,
+        nodes: [{ id: 'b2n1', lat: 54.708, lon: 55.905 }, { id: 'b2n2', lat: 54.708, lon: 55.935 }],
+        segments: [{ id: 'b2s1', kind: 'straight', from: 'b2n1', to: 'b2n2' }],
+        endLoops: {
+            start: { depthM: 12, flareM: 0, offsetM: 0 },
+            end: { depthM: 20, flareM: 6, offsetM: 4 }
+        },
+        crossovers: [{ chainageM: 900, lengthM: 30 }]
+    };
+    state.trackLines.push(b2Line);
+    const b2Role = state.currentUserRole;
+    state.currentUserRole = 'owner';
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    const b2Select = document.getElementById('te_line');
+    const b2Load = async () => {
+        b2Select.value = 'b2_line';
+        b2Select.dispatchEvent(new Event('change', { bubbles: true }));
+        await wait(80);
+        const btn = document.getElementById('te_tool_connectors');
+        if (btn) btn.click();
+        await wait(80);
+    };
+    const b2FindHandle = (cls) => {
+        let found = null;
+        map.eachLayer(layer => {
+            if (found || !layer || typeof layer.setLatLng !== 'function' || typeof layer.fire !== 'function') return;
+            if (!layer.options || !layer.options.icon) return;
+            const name = String(layer.options.icon.options && layer.options.icon.options.className || '');
+            if (name.includes(cls)) found = layer;
+        });
+        return found;
+    };
+    const b2Drag = (marker, dx, dy) => {
+        if (!marker) return;
+        const p = map.latLngToContainerPoint(marker.getLatLng());
+        const target = map.containerPointToLatLng([p.x + dx, p.y + dy]);
+        marker.setLatLng(target);
+        marker.fire('dragstart', { target: marker });
+        marker.fire('drag', { target: marker });
+        marker.fire('dragend', { target: marker });
+    };
+    await b2Load();
+    const b2StartDepth = document.getElementById('te_loop_start_depth');
+    const b2StartOffset = document.getElementById('te_loop_start_offset');
+    const b2StartFlare = document.getElementById('te_loop_start_flare');
+    const b2EndDepth = document.getElementById('te_loop_end_depth');
+    const b2EndOffset = document.getElementById('te_loop_end_offset');
+    const b2EndFlare = document.getElementById('te_loop_end_flare');
+    const b2CrossInput = () => document.querySelector('[data-cross-field="chainageM"]');
+    const b2CrossLenInput = () => document.querySelector('[data-cross-field="lengthM"]');
+    record('B2: the Connectors tool draws a handle at each loop and crossover', () => {
+        assert(b2FindHandle('te-loop-start-handle'), 'expected a start loop handle');
+        assert(b2FindHandle('te-loop-end-handle'), 'expected an end loop handle');
+        assert(b2FindHandle('te-crossover-handle'), 'expected a crossover handle');
+        return 'two end-loop handles and one crossover handle drawn';
+    });
+    const b2StartBefore = {
+        depth: Number(b2StartDepth.value), offset: Number(b2StartOffset.value), flare: Number(b2StartFlare.value)
+    };
+    b2Drag(b2FindHandle('te-loop-start-handle'), -3, 2);
+    await wait(100);
+    const b2StartAfter = {
+        depth: Number(b2StartDepth.value), offset: Number(b2StartOffset.value), flare: Number(b2StartFlare.value)
+    };
+    record('B2: dragging the start loop handle writes its depth and offset', () => {
+        assert(b2StartDepth && b2StartOffset && b2StartFlare, 'start loop inputs must exist');
+        assert(b2StartAfter.depth !== b2StartBefore.depth || b2StartAfter.offset !== b2StartBefore.offset,
+            `drag must change the start loop, still ${JSON.stringify(b2StartAfter)}`);
+        assert(b2StartAfter.depth >= 1, `depth must keep the 1 m minimum, got ${b2StartAfter.depth}`);
+        assert(b2StartAfter.flare === b2StartBefore.flare, 'flare must stay as typed');
+        assert(/Start loop/.test(statusTextNow()), `status must name the moved start loop: ${statusTextNow()}`);
+        return `start loop depth ${b2StartBefore.depth} -> ${b2StartAfter.depth}, offset ${b2StartBefore.offset} -> ${b2StartAfter.offset}`;
+    });
+    document.getElementById('te_undo').click();
+    await wait(80);
+    record('B2: one Undo entry restores a connector handle drag', () => {
+        assert(Number(b2StartDepth.value) === b2StartBefore.depth && Number(b2StartOffset.value) === b2StartBefore.offset,
+            `Undo must restore depth ${b2StartBefore.depth} and offset ${b2StartBefore.offset}, got ${b2StartDepth.value}/${b2StartOffset.value}`);
+        return 'depth and offset restored by one Undo';
+    });
+    b2Drag(b2FindHandle('te-loop-start-handle'), -3, 2);
+    await wait(100);
+    const b2EndBefore = {
+        depth: Number(b2EndDepth.value), offset: Number(b2EndOffset.value), flare: Number(b2EndFlare.value)
+    };
+    b2Drag(b2FindHandle('te-loop-end-handle'), 3, 2);
+    await wait(100);
+    record('B2: dragging the end loop handle writes its depth and offset', () => {
+        const after = { depth: Number(b2EndDepth.value), offset: Number(b2EndOffset.value), flare: Number(b2EndFlare.value) };
+        assert(after.depth !== b2EndBefore.depth || after.offset !== b2EndBefore.offset,
+            `drag must change the end loop, still ${JSON.stringify(after)}`);
+        assert(after.flare === b2EndBefore.flare, 'flare must stay as typed');
+        return `end loop depth ${b2EndBefore.depth} -> ${after.depth}, offset ${b2EndBefore.offset} -> ${after.offset}`;
+    });
+    const b2CrossBefore = {
+        chainage: Number(b2CrossInput().value), length: Number(b2CrossLenInput().value)
+    };
+    b2Drag(b2FindHandle('te-crossover-handle'), 3, 0);
+    await wait(100);
+    record('B2: dragging the crossover handle writes chainage and keeps length', () => {
+        const chInput = b2CrossInput();
+        const lenInput = b2CrossLenInput();
+        assert(chInput && lenInput, 'crossover inputs must exist');
+        assert(Number(chInput.value) !== b2CrossBefore.chainage,
+            `drag must change chainage, still ${chInput.value}`);
+        assert(Number(lenInput.value) === b2CrossBefore.length,
+            `length must stay ${b2CrossBefore.length}, got ${lenInput.value}`);
+        assert(/Crossover moved/.test(statusTextNow()), `status must name the moved crossover: ${statusTextNow()}`);
+        return `crossover chainage ${b2CrossBefore.chainage} -> ${chInput.value}, length ${lenInput.value}`;
+    });
+    const b2Final = {
+        startDepth: Number(b2StartDepth.value), startOffset: Number(b2StartOffset.value), startFlare: Number(b2StartFlare.value),
+        endDepth: Number(b2EndDepth.value), endOffset: Number(b2EndOffset.value), endFlare: Number(b2EndFlare.value),
+        crossChainage: Number(b2CrossInput().value), crossLength: Number(b2CrossLenInput().value)
+    };
+    document.getElementById('te_save_blueprint').click();
+    await wait(180);
+    const b2Saved = state.trackLines.find(l => l && l.id === 'b2_line');
+    record('B2: saved track keeps the values written by the handle drags', () => {
+        assert(b2Saved && b2Saved.endLoops && b2Saved.endLoops.start && b2Saved.endLoops.end
+            && b2Saved.crossovers && b2Saved.crossovers.length === 1,
+            'saved line must keep both end loops and the crossover');
+        assert(b2Saved.endLoops.start.depthM === b2Final.startDepth
+            && b2Saved.endLoops.start.offsetM === b2Final.startOffset
+            && b2Saved.endLoops.start.flareM === b2Final.startFlare, 'saved start loop must match the inputs');
+        assert(b2Saved.endLoops.end.depthM === b2Final.endDepth
+            && b2Saved.endLoops.end.offsetM === b2Final.endOffset
+            && b2Saved.endLoops.end.flareM === b2Final.endFlare, 'saved end loop must match the inputs');
+        assert(b2Saved.crossovers[0].chainageM === b2Final.crossChainage
+            && b2Saved.crossovers[0].lengthM === b2Final.crossLength, 'saved crossover must match the inputs');
+        return 'saved loops and crossover match all dragged inputs';
+    });
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    openGeometryEditor({ mode: 'tram' });
+    await wait(60);
+    await b2Load();
+    record('B2: reopening the saved line keeps the dragged values and handles', () => {
+        assert(Number(document.getElementById('te_loop_start_depth').value) === b2Final.startDepth
+            && Number(document.getElementById('te_loop_start_offset').value) === b2Final.startOffset,
+            'reopened start loop must keep the dragged depth and offset');
+        assert(Number(document.getElementById('te_loop_end_depth').value) === b2Final.endDepth
+            && Number(document.getElementById('te_loop_end_offset').value) === b2Final.endOffset,
+            'reopened end loop must keep the dragged depth and offset');
+        assert(Number(b2CrossInput().value) === b2Final.crossChainage
+            && Number(b2CrossLenInput().value) === b2Final.crossLength,
+            'reopened crossover must keep the dragged chainage and length');
+        assert(b2FindHandle('te-loop-start-handle') && b2FindHandle('te-loop-end-handle') && b2FindHandle('te-crossover-handle'),
+            'handles must rebuild after reopening');
+        return 'inputs and all three handles restored from the saved line';
+    });
+    state.currentUserRole = 'viewer';
+    b2Select.value = '__new__';
+    b2Select.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(50);
+    await b2Load();
+    record('B2: a viewer sees connector handles but cannot drag them', () => {
+        const handles = [
+            b2FindHandle('te-loop-start-handle'), b2FindHandle('te-loop-end-handle'), b2FindHandle('te-crossover-handle')
+        ];
+        assert(handles.every(Boolean), 'viewer must see all three handles');
+        assert(handles.every(h => h.options.draggable === false), 'viewer handles must not be draggable');
+        return '3 handles shown; none draggable for viewer';
+    });
+    state.currentUserRole = b2Role;
+    document.getElementById('te_cancel')?.click();
+    await wait(40);
+    state.trackLines = state.trackLines.filter(l => l && l.id !== 'b2_line');
+    state.curveRules.tram = b2OldRule;
+
     delete state.stopDatabase.reg_stop_a;
     delete state.stopDatabase.reg_stop_b;
     delete state.operators.TestOp.routes.R1;

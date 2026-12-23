@@ -19,6 +19,7 @@ import {
     defaultSpiralM, convertCornerLineToSegments, curveProfileRadiusM, MAX_CURVE_RADIUS_M,
     lineClosureProblems, lineIsClosedLoop, customRoutePathResolver,
     lineTrackPolylines, lineEndConnectorPolylines, lineCrossoverPolylines, offsetPolylineM, DOUBLE_TRACK_SPACING_M,
+    lineEndLoopHandle, lineCrossoverHandle, dragEndLoopHandle, dragCrossoverHandle,
     DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
     routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems, syncStopWithLine, syncRouteStopsWithLines
 } from '../../trackCurves.js';
@@ -1821,6 +1822,91 @@ check('connection side rule: side only on a double-track host, axis join for two
     connectionWithSide(original, -1, false, true);
     assert.equal(original.side, 1, 'helper does not change the input connection');
     return 'side for single to double host; axis drops side for two double lines; no side on single host';
+});
+
+check('connector handles: end-loop nose, crossover centre and single-track has no loop handle', () => {
+    const rule = { ...defaultCurveRules().tram, transitionSeconds: 0 };
+    const nodes = [node(0, 0, 'a'), node(1000, 0, 'b')];
+    const line = {
+        id: 'handles', name: 'Handle line', mode: 'tram', nodes, segments: [straight('a', 'b', 's')], doubleTrack: true,
+        endLoops: {
+            start: { depthM: 15, flareM: 0, offsetM: 0 },
+            end: { depthM: 25, flareM: 10, offsetM: 8 }
+        },
+        crossovers: [{ chainageM: 600, lengthM: 30 }]
+    };
+    const geometry = buildTrackGeometry(line, rule, 20);
+    assert.ok(geometry.ok, JSON.stringify(geometry.errors));
+    const dist = (a, b) => Math.hypot((a.lon - b.lon) * M_PER_LON, (a.lat - b.lat) * M_PER_LAT);
+    const start = lineEndLoopHandle(line, 'start', rule, 20, geometry);
+    assert.ok(start, 'start loop handle must exist');
+    assert.ok(dist(start, node(-15, 0)) < 0.1, 'start loop handle sits at its nose');
+    assert.equal(start.depthM, 15);
+    assert.equal(start.offsetM, 0);
+    const end = lineEndLoopHandle(line, 'end', rule, 20, geometry);
+    assert.ok(end, 'end loop handle must exist');
+    assert.ok(dist(end, node(1025, -8)) < 0.1, 'end loop handle sits at depth 25 and offset 8 to the right of outward');
+    const cross = lineCrossoverHandle(line, { chainageM: 600, lengthM: 30 }, rule, 20, geometry);
+    assert.ok(cross, 'crossover handle must exist');
+    assert.ok(dist(cross, node(600, 0)) < 0.3, 'crossover handle sits on the centreline at its chainage');
+    assert.equal(cross.chainageM, 600);
+    assert.equal(cross.lengthM, 30);
+    const single = { ...line, id: 'single', doubleTrack: false };
+    assert.equal(lineEndLoopHandle(single, 'start', rule, 20, geometry), null, 'a single-track line has no end-loop handle');
+    assert.equal(lineCrossoverHandle(single, { chainageM: 600, lengthM: 30 }, rule, 20, geometry), null, 'a single-track line has no crossover handle');
+    const ringNodes = [node(0, 0, 'r1'), node(400, 0, 'r2'), node(400, 300, 'r3')];
+    const ring = {
+        id: 'ring', name: 'Ring', mode: 'tram', doubleTrack: true, nodes: ringNodes,
+        segments: [straight('r1', 'r2', 'rs1'), straight('r2', 'r3', 'rs2'), straight('r3', 'r1', 'rs3')],
+        endLoops: { start: { depthM: 12, flareM: 0, offsetM: 0 } }
+    };
+    assert.equal(lineEndLoopHandle(ring, 'start', rule, 20), null, 'a closed line has no free end loop, so no handle');
+    assert.equal(lineCrossoverHandle(line, { chainageM: 600, lengthM: 5000 }, rule, 20, geometry), null,
+        'a crossover longer than the line draws no handle');
+    return 'loop handles at the nose with offset; crossover at centreline; none on single-track, closed or too-long cases';
+});
+
+check('dragging connector handles writes depth/offset or chainage and keeps the limits', () => {
+    const rule = { ...defaultCurveRules().tram, transitionSeconds: 0 };
+    const nodes = [node(0, 0, 'a'), node(1000, 0, 'b')];
+    const line = {
+        id: 'drag_handles', name: 'Drag handles', mode: 'tram', nodes, segments: [straight('a', 'b', 's')], doubleTrack: true,
+        endLoops: {
+            start: { depthM: 15, flareM: 7, offsetM: 0 },
+            end: { depthM: 25, flareM: 10, offsetM: 8 }
+        },
+        crossovers: [{ chainageM: 600, lengthM: 30 }]
+    };
+    const geometry = buildTrackGeometry(line, rule, 20);
+    assert.ok(geometry.ok, JSON.stringify(geometry.errors));
+    const dist = (a, b) => Math.hypot((a.lon - b.lon) * M_PER_LON, (a.lat - b.lat) * M_PER_LAT);
+    const loopTarget = node(-40, 6);
+    const loopDrag = dragEndLoopHandle(line, 'start', loopTarget.lat, loopTarget.lon, rule, 20, geometry);
+    assert.equal(loopDrag.ok, true);
+    assert.equal(loopDrag.depthM, 40, 'loop drag writes depthM');
+    assert.equal(loopDrag.offsetM, 6, 'loop drag writes offsetM');
+    assert.equal(loopDrag.flareM, 7, 'flareM stays as typed');
+    assert.ok(dist(loopDrag, loopTarget) < 0.1, 'the loop handle sits at the dragged nose');
+    const inner = dragEndLoopHandle(line, 'start', node(10, 5).lat, node(10, 5).lon, rule, 20, geometry);
+    assert.equal(inner.ok, true);
+    assert.equal(inner.depthM, 1, 'loop depth clamps to the 1 m input minimum');
+    assert.equal(inner.offsetM, 5);
+    assert.ok(dist(inner, node(-1, 5)) < 0.1, 'the clamped loop handle stays 1 m from the end');
+    const single = { ...line, doubleTrack: false, endLoops: { start: { depthM: 15, flareM: 7, offsetM: 0 } } };
+    assert.equal(dragEndLoopHandle(single, 'start', loopTarget.lat, loopTarget.lon, rule, 20).ok, false,
+        'a single-track line refuses a loop handle drag');
+    const crossDrag = dragCrossoverHandle(line, { chainageM: 600, lengthM: 30 }, node(700, 50).lat, node(700, 50).lon, rule, 20, geometry);
+    assert.equal(crossDrag.ok, true);
+    assert.equal(crossDrag.chainageM, 700, 'crossover drag writes chainageM');
+    assert.equal(crossDrag.lengthM, 30, 'crossover lengthM stays as typed');
+    assert.ok(dist(crossDrag, node(700, 0)) < 0.3, 'the crossover handle stays on the centreline');
+    const nearStart = dragCrossoverHandle(line, { chainageM: 600, lengthM: 30 }, node(0, 0).lat, node(0, 0).lon, rule, 20, geometry);
+    assert.equal(nearStart.chainageM, 15, 'crossover chainage clamps to half its length from the line start');
+    const nearEnd = dragCrossoverHandle(line, { chainageM: 600, lengthM: 30 }, node(1000, 0).lat, node(1000, 0).lon, rule, 20, geometry);
+    assert.equal(nearEnd.chainageM, 985, 'crossover chainage clamps to half its length from the line end');
+    const tooLong = dragCrossoverHandle(line, { chainageM: 600, lengthM: 1200 }, node(700, 0).lat, node(700, 0).lon, rule, 20, geometry);
+    assert.equal(tooLong.ok, false, 'a crossover longer than the line refuses the drag');
+    return 'loop drag writes depth/offset with 1 m minimum; crossover drag writes clamped chainage; flare and length stay';
 });
 
 function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }

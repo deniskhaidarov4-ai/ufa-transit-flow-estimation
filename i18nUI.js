@@ -2156,4 +2156,11 @@ export const UI_PAIRS = [
     ["ui.geom.sideChanged","Connection side set to {side}.","Сторона соединения изменена: {side}.","code"],
     ["ui.geom.sideChangeFailed","Could not change the connection side: {reason}.","Не удалось изменить сторону соединения: {reason}.","code"],
     ["ui.geom.nodeDisconnected","Node disconnected. It stays in its place.","Точка отсоединена. Она остаётся на месте.","code"],
+    ["ui.geom.crossoverHandleTitle","Drag to move this crossover along the line","Перетащите, чтобы сдвинуть съезд вдоль линии","code"],
+    ["ui.geom.loopStartHandleTitle","Drag to change the start loop depth and offset","Перетащите, чтобы изменить глубину и смещение петли в начале","code"],
+    ["ui.geom.loopEndHandleTitle","Drag to change the end loop depth and offset","Перетащите, чтобы изменить глубину и смещение петли в конце","code"],
+    ["ui.geom.crossoverMoved","Crossover moved to {chainage} m.","Съезд сдвинут на {chainage} м.","code"],
+    ["ui.geom.loopStartMoved","Start loop: depth {depth} m, offset {offset} m.","Петля в начале: глубина {depth} м, смещение {offset} м.","code"],
+    ["ui.geom.loopEndMoved","End loop: depth {depth} m, offset {offset} m.","Петля в конце: глубина {depth} м, смещение {offset} м.","code"],
+    ["ui.geom.handleDragFailed","Could not move the handle. Check the line shape and the input limits.","Не удалось переместить маркер. Проверьте форму линии и ограничения полей.","code"],
 ];

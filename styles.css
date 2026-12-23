@@ -380,6 +380,13 @@ select { flex-grow: 1; padding: 8px; border-radius: 6px; border: 1px solid #ced4
 .leaflet-dragging .te-corner-icon { cursor: grabbing; }
 .te-corner-icon span { display: block; width: 20px; height: 20px; border-radius: 50%; border: 2px solid #fff; color: #fff; font: 700 11px/16px sans-serif; text-align: center; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0,0,0,.4); }
 .te-corner-icon.te-close-ready span { background: #ffc107 !important; border-color: #0d6efd !important; color: #212529 !important; transform: scale(1.35); box-shadow: 0 0 0 4px rgba(13,110,253,.35), 0 1px 3px rgba(0,0,0,.4); }
+.te-handle-icon { cursor: default; }
+.te-handle-icon.leaflet-marker-draggable { cursor: grab; }
+.leaflet-dragging .te-handle-icon.leaflet-marker-draggable { cursor: grabbing; }
+.te-handle-glyph { display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; box-sizing: border-box; border: 2px solid #fff; color: #fff; font: 700 14px/1 sans-serif; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.45); user-select: none; }
+.te-crossover-handle .te-handle-glyph { background: #f08c00; border-radius: 4px; transform: rotate(45deg); }
+.te-crossover-handle .te-handle-glyph b { display: block; transform: rotate(-45deg); font-weight: 700; }
+.te-loop-handle .te-handle-glyph { background: #0c8599; border-radius: 50%; font-size: 13px; letter-spacing: -1px; }
 .leaflet-container.te-close-ready-cursor { cursor: pointer; }
 .modal-content { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 320px; display: flex; flex-direction: column; gap: 15px; }
 .modal-content h3 { margin: 0; font-size: 18px; }

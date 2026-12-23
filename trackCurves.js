@@ -703,11 +703,9 @@ function cubicBezierPoint(p0, p1, p2, p3, t) {
     };
 }
 
-// Curve of one end loop in lat/lon. The loop starts at the right-hand track end, leaves along
-// the outward direction, turns round and returns to the left-hand track end. It is widest at
-// the middle of its depth (where the flare is applied), then rounds back to the turning point.
-// Its shape matches the offset track ends so there is no step at the joint.
-function endLoopPolyline(polyline, end, spacingM, cfg) {
+// Orthogonal frame at one end of a line centreline: endpoint, outward direction and the
+// lateral direction to the right of outward. End loops and their handles share this frame.
+function endFrame(polyline, end) {
     const proj = makeProjection(polyline.map(([lat, lon]) => ({ lat, lon })));
     const ptsM = polyline.map(([lat, lon]) => proj.toM(lat, lon));
     if (ptsM.length < 2) return null;
@@ -720,8 +718,18 @@ function endLoopPolyline(polyline, end, spacingM, cfg) {
         const forward = unit(sub(ptsM[1], endpoint));
         outward = { x: -forward.x, y: -forward.y };
     }
-    // v is to the right of the outward direction. The loop starts on that side and ends on the other.
     const v = { x: outward.y, y: -outward.x };
+    return { proj, endpoint, outward, v };
+}
+
+// Curve of one end loop in lat/lon. The loop starts at the right-hand track end, leaves along
+// the outward direction, turns round and returns to the left-hand track end. It is widest at
+// the middle of its depth (where the flare is applied), then rounds back to the turning point.
+// Its shape matches the offset track ends so there is no step at the joint.
+function endLoopPolyline(polyline, end, spacingM, cfg) {
+    const frame = endFrame(polyline, end);
+    if (!frame) return null;
+    const { proj, endpoint, outward, v } = frame;
     const half = spacingM / 2;
     const depth = Math.max(Number(cfg.depthM) || 0, 0.5);
     const flare = Math.max(Number(cfg.flareM) || 0, 0);
@@ -773,6 +781,50 @@ export function lineEndConnectorPolylines(line, geometry, spacingM = DOUBLE_TRAC
     return out;
 }
 
+// Map handle of one end loop. It sits at the loop nose (turning point): depthM past the line
+// end along the outward direction, offsetM to the right of that direction. Only a double-track
+// line has end loops, so a single-track or closed line returns null.
+export function lineEndLoopHandle(line, end, curveRule, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    if (!line || line.doubleTrack !== true) return null;
+    if (end !== 'start' && end !== 'end') return null;
+    const loop = lineEndLoopsOf(line)[end];
+    if (!loop) return null;
+    const geometry = prebuiltGeometry && prebuiltGeometry.ok
+        ? prebuiltGeometry
+        : buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) return null;
+    const frame = endFrame(geometry.polyline, end);
+    if (!frame) return null;
+    const nose = add(frame.endpoint, add(mul(frame.outward, loop.depthM), mul(frame.v, loop.offsetM)));
+    const [lat, lon] = frame.proj.toLatLon(nose);
+    return { end, lat, lon, depthM: loop.depthM, flareM: loop.flareM, offsetM: loop.offsetM };
+}
+
+// Drag one end-loop handle. The drag writes depthM (at least 1 m) and offsetM, rounded to
+// metres; flareM stays as typed. Returns the new config and the clamped handle point.
+export function dragEndLoopHandle(line, end, lat, lon, curveRule, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    if (!line || line.doubleTrack !== true) return { ok: false, reason: 'not-double-track' };
+    if (end !== 'start' && end !== 'end') return { ok: false, reason: 'bad-end' };
+    const loop = lineEndLoopsOf(line)[end];
+    if (!loop) return { ok: false, reason: 'no-loop' };
+    const geometry = prebuiltGeometry && prebuiltGeometry.ok
+        ? prebuiltGeometry
+        : buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) {
+        return { ok: false, reason: geometry.errors ? geometry.errors.map(e => e.message).join(' ') : 'no-shape' };
+    }
+    const frame = endFrame(geometry.polyline, end);
+    if (!frame) return { ok: false, reason: 'no-shape' };
+    const targetM = frame.proj.toM(Number(lat), Number(lon));
+    const rel = sub(targetM, frame.endpoint);
+    const depthM = Math.max(1, Math.round(dot(rel, frame.outward)));
+    const offsetM = Math.round(dot(rel, frame.v));
+    const cfg = cleanEndLoopConfig({ depthM, flareM: loop.flareM, offsetM });
+    const nose = add(frame.endpoint, add(mul(frame.outward, cfg.depthM), mul(frame.v, cfg.offsetM)));
+    const [handleLat, handleLon] = frame.proj.toLatLon(nose);
+    return { ok: true, end, depthM: cfg.depthM, offsetM: cfg.offsetM, flareM: cfg.flareM, lat: handleLat, lon: handleLon };
+}
+
 function crossoverPolyline(ms, cumulative, proj, cfg, spacingM) {
     const total = cumulative[cumulative.length - 1];
     const half = cfg.lengthM / 2;
@@ -821,6 +873,74 @@ export function lineCrossoverPolylines(line, geometry, spacingM = DOUBLE_TRACK_S
         if (points && points.length >= 2) out.push({ chainageM: cfg.chainageM, lengthM: cfg.lengthM, points });
     }
     return out;
+}
+
+// Point on the centreline polyline at a chainage in metres.
+function pointOnPolylineAtChainage(polyline, chainageM) {
+    if (!Array.isArray(polyline) || polyline.length < 2) return null;
+    const proj = makeProjection(polyline.map(([lat, lon]) => ({ lat, lon })));
+    const ms = polyline.map(([lat, lon]) => proj.toM(lat, lon));
+    const want = Math.max(0, Number(chainageM) || 0);
+    let chain = 0;
+    for (let i = 1; i < ms.length; i++) {
+        const a = ms[i - 1], b = ms[i];
+        const segLen = len(sub(b, a));
+        if (chain + segLen >= want || i === ms.length - 1) {
+            const t = segLen > 0 ? clamp((want - chain) / segLen, 0, 1) : 0;
+            return proj.toLatLon(add(a, mul(sub(b, a), t)));
+        }
+        chain += segLen;
+    }
+    return null;
+}
+
+// Map handle of one crossover: the point on the centreline at chainageM. Only a crossover that
+// fits on the double-track line draws a handle.
+export function lineCrossoverHandle(line, config, curveRule, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    if (!line || line.doubleTrack !== true) return null;
+    const cfg = cleanCrossoverConfig(config);
+    if (!cfg) return null;
+    const geometry = prebuiltGeometry && prebuiltGeometry.ok
+        ? prebuiltGeometry
+        : buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) return null;
+    const drawn = lineCrossoverPolylines({ ...line, crossovers: [cfg] }, geometry);
+    if (!drawn.length) return null;
+    const point = pointOnPolylineAtChainage(geometry.polyline, cfg.chainageM);
+    if (!point) return null;
+    return { chainageM: cfg.chainageM, lengthM: cfg.lengthM, lat: point[0], lon: point[1] };
+}
+
+// Drag one crossover handle. The drag writes chainageM along the centreline, rounded to metres
+// and clamped so the whole crossover stays between the line ends. lengthM stays as typed.
+export function dragCrossoverHandle(line, config, lat, lon, curveRule, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    if (!line || line.doubleTrack !== true) return { ok: false, reason: 'not-double-track' };
+    const cfg = cleanCrossoverConfig(config);
+    if (!cfg) return { ok: false, reason: 'no-crossover' };
+    const geometry = prebuiltGeometry && prebuiltGeometry.ok
+        ? prebuiltGeometry
+        : buildTrackGeometry(line, curveRule, routeSpeedKmH);
+    if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) {
+        return { ok: false, reason: geometry.errors ? geometry.errors.map(e => e.message).join(' ') : 'no-shape' };
+    }
+    const total = geometry.lengthM;
+    const half = cfg.lengthM / 2;
+    if (half * 2 > total + 1e-6) return { ok: false, reason: 'crossover-too-long' };
+    const snap = projectPointOnAxis({ ...line, crossovers: [] }, curveRule, Number(lat), Number(lon), routeSpeedKmH, geometry);
+    if (!snap.ok) return { ok: false, reason: snap.reason || 'no-shape' };
+    const lo = half;
+    const hi = total - half;
+    const minInt = Math.ceil(lo - 1e-9);
+    const maxInt = Math.floor(hi + 1e-9);
+    const chainageM = minInt <= maxInt
+        ? clamp(Math.round(snap.chainageM), minInt, maxInt)
+        : clamp(snap.chainageM, lo, hi);
+    const next = { chainageM, lengthM: cfg.lengthM };
+    const drawn = lineCrossoverPolylines({ ...line, crossovers: [next] }, geometry);
+    if (!drawn.length) return { ok: false, reason: 'crossover-does-not-fit' };
+    const point = pointOnPolylineAtChainage(geometry.polyline, chainageM);
+    if (!point) return { ok: false, reason: 'no-shape' };
+    return { ok: true, chainageM, lengthM: cfg.lengthM, lat: point[0], lon: point[1] };
 }
 
 // Pure transformation: move one node and keep the tangent chain smooth.

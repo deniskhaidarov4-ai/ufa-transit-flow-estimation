@@ -32,6 +32,7 @@ import {
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, projectPointOnAxis, validateDependentLines, lineClosureProblems,
     lineTrackPolylines, isLoopGeometry, lineIsClosedLoop, lineEndLoopsOf, lineEndConnectorPolylines, lineCrossoverPolylines,
+    lineEndLoopHandle, lineCrossoverHandle, dragEndLoopHandle, dragCrossoverHandle,
     DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_LOOP_OFFSET_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
     cleanEndLoopConfig, cleanCrossoverList,
     moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint, curveEndpointFromStart,
@@ -49,6 +50,9 @@ let editor = null;
 let previewLayer = null;
 let vertexLayer = null;
 let nodeMarkers = [];
+let connectorMarkers = [];
+let connectorDragState = null;
+let connectorDragFrame = null;
 let dragState = null;
 let dragFrame = null;
 let suppressVertexClickUntil = 0;
@@ -1453,6 +1457,112 @@ function applyDragPointFinal(index, latlng, stateAtStart) {
     setStatusText(t('ui.geom.pointMoved', { point: index + 1 }), '#2b8a3e');
 }
 
+// Connector handle drags: the handle follows the pointer, the preview redraws the changed
+// loop or crossover, and the drag ends with one Undo entry for the numeric field values.
+function beginConnectorDrag(kind, key, marker) {
+    if (!editor || !canEditRole(state.currentUserRole) || editor.doubleTrack !== true) return false;
+    setPoint1Hover(false);
+    if (kind === 'loop') {
+        const end = key === 'end' ? 'end' : 'start';
+        if (!editor.endLoops || !editor.endLoops[end]) return false;
+        connectorDragState = { kind: 'loop', end, marker, before: lineSnapshot(), moved: false, last: null };
+        return true;
+    }
+    const index = Number(key);
+    if (!Array.isArray(editor.crossovers) || !editor.crossovers[index]) return false;
+    connectorDragState = { kind: 'crossover', index, marker, before: lineSnapshot(), moved: false, last: null };
+    return true;
+}
+
+function applyConnectorDragState(drag, latlng) {
+    if (!editor || !drag || !latlng) return null;
+    const lat = Number(latlng.lat);
+    const lon = Number(latlng.lng != null ? latlng.lng : latlng.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const rule = currentRule();
+    const geometry = geometryNow();
+    const line = editorConnectorLine();
+    let result;
+    if (drag.kind === 'loop') {
+        const beforeCfg = drag.before.endLoops && drag.before.endLoops[drag.end];
+        if (!beforeCfg || !editor.endLoops || !editor.endLoops[drag.end]) return null;
+        result = dragEndLoopHandle(line, drag.end, lat, lon, rule, editor.speedKmH, geometry);
+        if (!result || !result.ok) return null;
+        drag.moved = result.depthM !== beforeCfg.depthM || result.offsetM !== beforeCfg.offsetM;
+        editor.endLoops[drag.end].depthM = result.depthM;
+        editor.endLoops[drag.end].offsetM = result.offsetM;
+    } else {
+        const beforeCfg = drag.before.crossovers && drag.before.crossovers[drag.index];
+        if (!beforeCfg || !Array.isArray(editor.crossovers) || !editor.crossovers[drag.index]) return null;
+        result = dragCrossoverHandle(line, beforeCfg, lat, lon, rule, editor.speedKmH, geometry);
+        if (!result || !result.ok) return null;
+        drag.moved = result.chainageM !== beforeCfg.chainageM;
+        editor.crossovers[drag.index].chainageM = result.chainageM;
+        if (Number.isFinite(result.lengthM)) editor.crossovers[drag.index].lengthM = result.lengthM;
+    }
+    drag.last = result;
+    return result;
+}
+
+function scheduleConnectorDragPreview() {
+    if (connectorDragFrame != null) return;
+    connectorDragFrame = requestAnimationFrame(() => {
+        connectorDragFrame = null;
+        if (!editor || !connectorDragState) return;
+        renderMapPreview(geometryNow(), { keepMarkers: true });
+        if (connectorDragState.kind === 'loop') syncLoopControls();
+        else syncCrossoverControls();
+    });
+}
+
+function moveConnectorDrag(kind, key, latlng) {
+    if (!editor || !connectorDragState) return;
+    if (connectorDragState.kind !== kind) return;
+    if (kind === 'loop' && connectorDragState.end !== key) return;
+    if (kind === 'crossover' && connectorDragState.index !== Number(key)) return;
+    if (!applyConnectorDragState(connectorDragState, latlng)) return;
+    scheduleConnectorDragPreview();
+}
+
+function endConnectorDrag(kind, key, latlng) {
+    if (!editor || !connectorDragState) return;
+    if (connectorDragState.kind !== kind) return;
+    if (kind === 'loop' && connectorDragState.end !== key) return;
+    if (kind === 'crossover' && connectorDragState.index !== Number(key)) return;
+    const drag = connectorDragState;
+    if (latlng && !applyConnectorDragState(drag, latlng) && !drag.last) {
+        connectorDragState = null;
+        if (connectorDragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(connectorDragFrame);
+        connectorDragFrame = null;
+        restoreSnapshot(drag.before);
+        syncDoubleTrackControls();
+        refreshPreview();
+        setStatusText(t('ui.geom.handleDragFailed'), '#c92a2a');
+        return;
+    }
+    connectorDragState = null;
+    if (connectorDragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(connectorDragFrame);
+    connectorDragFrame = null;
+    if (!drag.moved || !drag.last) {
+        restoreSnapshot(drag.before);
+        syncDoubleTrackControls();
+        refreshPreview();
+        return;
+    }
+    pushUndo(drag.before);
+    fieldUndo = null;
+    syncDoubleTrackControls();
+    refreshPreview();
+    if (drag.kind === 'loop') {
+        const cfg = editor.endLoops[drag.end];
+        setStatusText(t(drag.end === 'start' ? 'ui.geom.loopStartMoved' : 'ui.geom.loopEndMoved', {
+            depth: Math.round(cfg.depthM), offset: Math.round(cfg.offsetM)
+        }), '#2b8a3e');
+    } else {
+        setStatusText(t('ui.geom.crossoverMoved', { chainage: Math.round(drag.last.chainageM) }), '#2b8a3e');
+    }
+}
+
 function renderMapPreview(geometry, options = {}) {
     const layer = ensurePreviewLayer();
     layer.clearLayers();
@@ -1626,6 +1736,7 @@ function renderMapPreview(geometry, options = {}) {
     if (keepMarkers) return;
     if (vertexLayer) vertexLayer.clearLayers();
     nodeMarkers = [];
+    connectorMarkers = [];
     editor.nodes.forEach((node, i) => {
         const lat = Number(node.lat), lon = Number(node.lon);
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
@@ -1710,6 +1821,67 @@ function renderMapPreview(geometry, options = {}) {
         }
         nodeMarkers[i] = marker;
     });
+    // Connector handles appear in the Connectors tool: a diamond at each crossover centre and
+    // a double-arrow badge at each end-loop nose. Only a double-track line has these handles.
+    if (connectorTool && editor.doubleTrack === true && geometry.ok && Array.isArray(geometry.polyline) && geometry.polyline.length >= 2) {
+        const canEditHandles = canEditRole(state.currentUserRole);
+        const handleLine = editorConnectorLine();
+        const rule = currentRule();
+        const speed = editor.speedKmH;
+        for (const end of ['start', 'end']) {
+            const handle = lineEndLoopHandle(handleLine, end, rule, speed, geometry);
+            if (!handle) continue;
+            const title = t(end === 'start' ? 'ui.geom.loopStartHandleTitle' : 'ui.geom.loopEndHandleTitle');
+            const icon = L.divIcon({
+                className: `te-handle-icon te-loop-handle te-loop-${end}-handle`,
+                html: '<span class="te-handle-glyph">⇄</span>',
+                iconSize: [24, 24], iconAnchor: [12, 12]
+            });
+            const marker = L.marker([handle.lat, handle.lon], {
+                pane: VERTEX_PANE, icon, keyboard: false, interactive: canEditHandles,
+                bubblingMouseEvents: false, draggable: canEditHandles, autoPan: true, title
+            }).addTo(vertexLayer);
+            if (canEditHandles) {
+                marker.bindTooltip(title, { direction: 'top', offset: [0, -12] });
+                marker.on('dragstart', () => beginConnectorDrag('loop', end, marker));
+                marker.on('drag', (ev) => moveConnectorDrag('loop', end, ev.target.getLatLng()));
+                marker.on('dragend', (ev) => endConnectorDrag('loop', end, ev.target.getLatLng()));
+                marker.on('click', (ev) => {
+                    L.DomEvent.stopPropagation(ev);
+                    const inp = document.getElementById(`te_loop_${end}_depth`);
+                    if (inp) inp.focus();
+                });
+            }
+            connectorMarkers.push({ kind: 'loop', end, marker });
+        }
+        const rawCrossovers = Array.isArray(editor.crossovers) ? editor.crossovers : [];
+        rawCrossovers.forEach((raw, index) => {
+            const handle = lineCrossoverHandle(handleLine, raw, rule, speed, geometry);
+            if (!handle) return;
+            const title = t('ui.geom.crossoverHandleTitle');
+            const icon = L.divIcon({
+                className: 'te-handle-icon te-crossover-handle',
+                html: '<span class="te-handle-glyph"><b>×</b></span>',
+                iconSize: [24, 24], iconAnchor: [12, 12]
+            });
+            const marker = L.marker([handle.lat, handle.lon], {
+                pane: VERTEX_PANE, icon, keyboard: false, interactive: canEditHandles,
+                bubblingMouseEvents: false, draggable: canEditHandles, autoPan: true, title
+            }).addTo(vertexLayer);
+            if (canEditHandles) {
+                marker.bindTooltip(title, { direction: 'top', offset: [0, -12] });
+                marker.on('dragstart', () => beginConnectorDrag('crossover', index, marker));
+                marker.on('drag', (ev) => moveConnectorDrag('crossover', index, ev.target.getLatLng()));
+                marker.on('dragend', (ev) => endConnectorDrag('crossover', index, ev.target.getLatLng()));
+                marker.on('click', (ev) => {
+                    L.DomEvent.stopPropagation(ev);
+                    const inp = document.querySelector(`[data-cross-field="chainageM"][data-cross-index="${index}"]`);
+                    if (inp) inp.focus();
+                });
+            }
+            connectorMarkers.push({ kind: 'crossover', index, marker });
+        });
+    }
     if (point1HoverActive) setPoint1Hover(point1HoverActive);
 }
 
@@ -2121,6 +2293,9 @@ function loadEditor({ mode, existing }) {
     if (dragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragFrame);
     dragFrame = null;
     dragState = null;
+    if (connectorDragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(connectorDragFrame);
+    connectorDragFrame = null;
+    connectorDragState = null;
     setPoint1Hover(false);
     lastVertexClick = { index: -1, time: 0 };
     const wanted = normalizeMode(mode);
@@ -2545,6 +2720,9 @@ export function closeGeometryEditor(options = {}) {
     if (dragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragFrame);
     dragFrame = null;
     dragState = null;
+    if (connectorDragFrame != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(connectorDragFrame);
+    connectorDragFrame = null;
+    connectorDragState = null;
     if (previewLayer) {
         map.removeLayer(previewLayer);
         previewLayer = null;
@@ -2554,6 +2732,7 @@ export function closeGeometryEditor(options = {}) {
         vertexLayer = null;
     }
     nodeMarkers = [];
+    connectorMarkers = [];
     map.closePopup();
     setPoint1Hover(false);
     document.getElementById('trackEditorModal')?.classList.remove('show');
