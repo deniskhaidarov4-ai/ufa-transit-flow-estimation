@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -2171,6 +2171,43 @@ check('scheme editor: bold whole-segment drag guide shows angle from horizontal 
 
     updateDragGuideAngles(root, { showAngles: false });
     assert.equal(root.querySelectorAll('.scheme-drag-angles').length, 0, 'angle labels hide when the angle checkbox is off');
+});
+
+check('changes list order: newest change is first and keeps its place', () => {
+    const A = { kind: 'marker', key: 'stopA', label: 'Stop A', detail: 'moved 10, 0 px' };
+    const B = { kind: 'manual', key: 'stopB', label: 'Label B', detail: 'side left' };
+    const C = { kind: 'order', key: 'stopA', label: 'Marker order', detail: '2 routes' };
+    let st = { stamps: {}, seq: 0 };
+    // First call: every row is new, the last one listed is on top.
+    let r = stampChangesNewestFirst([A, B], st);
+    assert.deepEqual(r.changes.map((c) => c.key), ['stopB', 'stopA']);
+    assert.equal(r.seq, 2);
+    // A new edit lands on top.
+    r = stampChangesNewestFirst([A, B, C], { stamps: r.stamps, seq: r.seq });
+    assert.deepEqual(r.changes.map((c) => c.key), ['stopA', 'stopB', 'stopA']);
+    assert.equal(r.changes[0].kind, 'order');
+    st = { stamps: r.stamps, seq: r.seq };
+    // No change: order and stamps stay as they are.
+    const same = stampChangesNewestFirst([A, B, C], st);
+    assert.deepEqual(same.changes.map((c) => c.key), ['stopA', 'stopB', 'stopA']);
+    assert.equal(same.seq, 3);
+    // Edit an older row again: it moves to the top.
+    const A2 = { ...A, detail: 'moved 20, 0 px' };
+    const moved = stampChangesNewestFirst([A2, B, C], { stamps: same.stamps, seq: same.seq });
+    assert.deepEqual(moved.changes.map((c) => c.key), ['stopA', 'stopA', 'stopB']);
+    assert.equal(moved.changes[0].detail, 'moved 20, 0 px');
+    assert.equal(moved.seq, 4);
+    // A reverted row leaves the stamps; added back, it counts as new.
+    const dropped = stampChangesNewestFirst([A2, C], { stamps: moved.stamps, seq: moved.seq });
+    assert.ok(!dropped.stamps['manual:stopB'], 'a reverted row must not keep its stamp');
+    assert.equal(dropped.seq, 4, 'rows that did not change keep their stamps');
+    const back = stampChangesNewestFirst([A2, B, C], { stamps: dropped.stamps, seq: dropped.seq });
+    assert.equal(back.changes[0].key, 'stopB', 'a row added back sits on top');
+    assert.equal(back.seq, 5);
+    // Empty input is safe.
+    const empty = stampChangesNewestFirst([], { stamps: {}, seq: 0 });
+    assert.deepEqual(empty, { changes: [], stamps: {}, seq: 0 });
+    return 'newest first, stable, a changed row moves to top';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

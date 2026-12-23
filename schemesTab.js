@@ -63,6 +63,7 @@ import {
     renderAngleAlignGuide, clearAngleAlignGuide,
     sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
+    stampChangesNewestFirst,
 } from './schemeEditor.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -3690,6 +3691,7 @@ function switchSchemeEdits() {
     S.selectedStop = null;
     S.selectedRouteMarker = null;
     S.selectedTransferLink = null;
+    changeOrderState = { stamps: {}, seq: 0, top: '' };
     S.editHistory = { undo: [], redo: [] };
     S.editorView = null;
     const orderEntry = readSchemeNodeOrderEntry(key);
@@ -4186,10 +4188,21 @@ function collectEditorChanges() {
     return changes;
 }
 
+// Order of the Changes list: newest change first. The stamps survive renders,
+// so a row keeps its place until its content changes again.
+let changeOrderState = { stamps: {}, seq: 0, top: '' };
+
 function renderChangesList() {
     const host = document.getElementById('schemeChangesList');
     if (!host) return;
-    const changes = collectEditorChanges();
+    const scrollTop = host.scrollTop || 0;
+    const prevTop = changeOrderState.top;
+    const ordered = stampChangesNewestFirst(collectEditorChanges(), changeOrderState);
+    const changes = ordered.changes;
+    const topChange = changes[0];
+    const topStamp = topChange ? ordered.stamps[`${topChange.kind}:${topChange.key}`] : null;
+    const top = topStamp ? `${topChange.kind}:${topChange.key}#${topStamp.seq}` : '';
+    changeOrderState = { stamps: ordered.stamps, seq: ordered.seq, top };
     if (!changes.length) {
         host.innerHTML = '<div class="scheme-note">No changes yet.</div>';
         return;
@@ -4198,6 +4211,8 @@ function renderChangesList() {
         + `<div class="scheme-change-text"><b>${esc(c.label)}</b><span>${esc(c.detail || '')}</span></div>`
         + `<button type="button" class="scenario-btn" data-revert-kind="${esc(c.kind)}" data-revert-key="${esc(c.key)}" title="Revert this change">Revert</button>`
         + `</div>`).join('');
+    // A new or changed top row scrolls into view; otherwise keep the list where it was.
+    host.scrollTop = top !== prevTop ? 0 : scrollTop;
 }
 
 function revertEditorChange(kind, key) {

@@ -334,6 +334,29 @@ export function schemeEditsKey(parts = {}) {
     ].join('|');
 }
 
+// Changes list order (item 7): the newest change sits at the top. A row is
+// stamped by its content, so a second edit to the same stop or line moves that
+// row back to the top. `prev` is the stamp state from the previous call.
+export function stampChangesNewestFirst(changes, prev) {
+    const list = Array.isArray(changes) ? changes : [];
+    const prevStamps = (prev && prev.stamps) || {};
+    const stamps = {};
+    let seq = Number(prev && prev.seq) || 0;
+    const keyed = list.map((change) => {
+        const id = `${change.kind}:${change.key}`;
+        const sig = `${change.label || ''}|${change.detail || ''}`;
+        const old = prevStamps[id];
+        if (old && old.sig === sig) stamps[id] = { sig, seq: old.seq };
+        else {
+            seq += 1;
+            stamps[id] = { sig, seq };
+        }
+        return { change, seq: stamps[id].seq };
+    });
+    keyed.sort((a, b) => b.seq - a.seq);
+    return { changes: keyed.map((k) => k.change), stamps, seq };
+}
+
 const CAPSULE_ROTATION_STEP_DEG = 15;
 
 function normalizeRotationDeg(deg) {
