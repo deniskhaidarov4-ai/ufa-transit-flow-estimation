@@ -10,7 +10,7 @@ import { dutyReport } from '../../duties.js';
 import {
     defaultCurveRules, normalizeCurveRules, validateCurveRule, normalizeTrackLines,
     normalizeRouteLineSequence, normalizeRouteStopPositions,
-    TRACK_MODES, RULE_MODES
+    TRACK_MODES, RULE_MODES, trackDraftSnapshot, applyTrackDraftSnapshot
 } from '../../trackModel.js';
 import {
     buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, projectPointOnAxis, pointAtChainage,
@@ -1761,6 +1761,44 @@ check('a saved custom line and its route positions survive a workspace save and 
         state.curveRules = saved.curveRules;
     }
     return 'closed line, segment chain, route line choice and stop position round-trip';
+});
+
+check('track undo: a draft snapshot covers name, speed, double track, loops, crossovers, rules and geometry', () => {
+    const draft = {
+        mode: 'tram', name: 'Line 1', speedKmH: 20,
+        nodes: [node(0, 0, 'a'), node(100, 0, 'b')], segments: [straight('a', 'b')],
+        selectedNode: 1, selectedSegment: null,
+        doubleTrack: false, endLoops: { start: null, end: null }, crossovers: [],
+        rules: cloneJson(defaultCurveRules().tram), undo: [], baseline: 'x'
+    };
+    const snap = trackDraftSnapshot(draft);
+    // Edit every field the Undo step must restore.
+    draft.name = 'Line 2';
+    draft.speedKmH = 40;
+    draft.doubleTrack = true;
+    draft.endLoops.start = { depthM: 30, flareM: 12, offsetM: 4 };
+    draft.crossovers = [{ chainageM: 200, lengthM: 30 }];
+    draft.rules.minRadiusM = 40;
+    draft.nodes = [];
+    draft.segments = [];
+    draft.selectedNode = null;
+    assert.equal(applyTrackDraftSnapshot(draft, snap), true);
+    assert.equal(draft.name, 'Line 1', 'name restores');
+    assert.equal(draft.speedKmH, 20, 'speed restores');
+    assert.equal(draft.doubleTrack, false, 'double track restores');
+    assert.equal(draft.endLoops.start, null, 'end loops restore');
+    assert.deepEqual(draft.crossovers, [], 'crossovers restore');
+    assert.equal(draft.rules.minRadiusM, 25, 'curve rules restore');
+    assert.equal(draft.nodes.length, 2, 'nodes restore');
+    assert.equal(draft.segments.length, 1, 'segments restore');
+    assert.equal(draft.selectedNode, 1, 'selection restores');
+    // The snapshot is a copy: editing after restore does not change it.
+    draft.name = 'Changed';
+    assert.equal(snap.name, 'Line 1', 'snapshot stays intact');
+    // Null-safe.
+    assert.equal(trackDraftSnapshot(null), null);
+    assert.equal(applyTrackDraftSnapshot(null, snap), false);
+    return 'every draft field restores from one snapshot';
 });
 
 function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }

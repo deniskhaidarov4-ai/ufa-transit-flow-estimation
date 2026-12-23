@@ -25,7 +25,8 @@ import { t } from './i18n.js';
 import {
     TRACK_MODES, RULE_MODES, validateCurveRule, normalizeCurveRules,
     defaultCurveRules, newTrackLineId, newTrackNodeId, newTrackSegmentId,
-    normalizeRouteStopPositions, normalizeTrackLines, normalizeLineStops, lineStopOf, routeDesignSpeedKmH
+    normalizeRouteStopPositions, normalizeTrackLines, normalizeLineStops, lineStopOf, routeDesignSpeedKmH,
+    trackDraftSnapshot, applyTrackDraftSnapshot
 } from './trackModel.js';
 import {
     buildTrackGeometry, pointAtChainage, projectStopOnLine, projectPointOnAxis, validateDependentLines, lineClosureProblems,
@@ -609,15 +610,38 @@ function makeLocalProjection(points) {
 }
 
 function lineSnapshot() {
-    return { nodes: clone(editor.nodes), segments: clone(editor.segments), selectedNode: editor.selectedNode, selectedSegment: editor.selectedSegment };
+    return trackDraftSnapshot(editor);
 }
 
 function restoreSnapshot(snapshot) {
     if (!snapshot || !editor) return;
-    editor.nodes = snapshot.nodes;
-    editor.segments = snapshot.segments;
-    editor.selectedNode = snapshot.selectedNode;
-    editor.selectedSegment = snapshot.selectedSegment;
+    applyTrackDraftSnapshot(editor, snapshot);
+}
+
+// After Undo the form shows the restored draft again.
+function syncDraftControls() {
+    if (!editor) return;
+    const nameInput = document.getElementById('te_name');
+    if (nameInput) nameInput.value = editor.name || '';
+    const speedInput = document.getElementById('te_speed');
+    if (speedInput) speedInput.value = editor.speedKmH;
+    const doubleInput = document.getElementById('te_double');
+    if (doubleInput) doubleInput.checked = editor.doubleTrack === true;
+    syncEditorToolToggle();
+    syncDoubleTrackControls();
+}
+
+// The double-track toggle pushes one Undo step per real change (the checkbox
+// fires both input and change, so the second call is a no-op).
+function setDoubleTrack(on) {
+    if (!editor || (editor.doubleTrack === true) === !!on) return false;
+    pushUndo(lineSnapshot());
+    fieldUndo = null;
+    editor.doubleTrack = !!on;
+    syncEditorToolToggle();
+    syncDoubleTrackControls();
+    refreshPreview();
+    return true;
 }
 
 function connectorControlsVisible() {
@@ -655,6 +679,8 @@ function toggleLoop(end, on) {
         syncLoopControls();
         return false;
     }
+    pushUndo(lineSnapshot());
+    fieldUndo = null;
     if (!on) {
         editor.endLoops[end] = null;
     } else {
@@ -678,6 +704,7 @@ function changeLoopField(end, field, value) {
     if (!Number.isFinite(n)) return;
     if (field === 'depthM' && !(n > 0)) return;
     if (field === 'flareM' && n < 0) return;
+    pushFieldUndo(`loop:${end}:${field}`);
     editor.endLoops[end][field] = n;
     refreshPreview();
 }
@@ -730,6 +757,8 @@ function addCrossover() {
         setStatusText('The line is too short for a crossover.', '#c92a2a');
         return;
     }
+    pushUndo(lineSnapshot());
+    fieldUndo = null;
     if (!Array.isArray(editor.crossovers)) editor.crossovers = [];
     editor.crossovers = cleanCrossoverList(editor.crossovers.concat([{ chainageM, lengthM }]));
     syncCrossoverControls();
@@ -743,6 +772,7 @@ function changeCrossoverField(index, field, value) {
     if (!Number.isFinite(n)) return;
     if (field === 'chainageM' && n < 0) return;
     if (field === 'lengthM' && !(n > 0)) return;
+    pushFieldUndo(`cross:${index}:${field}`);
     editor.crossovers[index][field] = n;
     refreshPreview();
 }
@@ -764,6 +794,7 @@ function draftSignature() {
 function commitDraftBaseline() {
     if (editor) editor.baseline = draftSignature();
     if (editor) editor.undo = [];
+    fieldUndo = null;
 }
 
 function isDraftDirty() {
@@ -781,6 +812,17 @@ function confirmDiscardDraft() {
     return window.confirm(t('ui.geom.confirmDiscard'));
 }
 
+// A typed field pushes ONE Undo step per edit, not one per keystroke: the first
+// change records the draft as it was before typing. The step closes when the
+// field commits (change) or loses focus.
+let fieldUndo = null;
+function pushFieldUndo(key) {
+    if (!editor) return;
+    if (fieldUndo && fieldUndo.key === key) return;
+    pushUndo(lineSnapshot());
+    fieldUndo = { key };
+}
+
 function pushUndo(snapshot) {
     if (!editor || !snapshot) return;
     if (!Array.isArray(editor.undo)) editor.undo = [];
@@ -791,7 +833,10 @@ function pushUndo(snapshot) {
 function undoLastEdit() {
     if (!editor || !Array.isArray(editor.undo) || !editor.undo.length) return false;
     restoreSnapshot(editor.undo.pop());
+    fieldUndo = null;
+    syncDraftControls();
     renderTables();
+    renderRules();
     refreshPreview();
     setStatusText(t('ui.geom.undoDone'), '#495057');
     return true;
@@ -1782,6 +1827,8 @@ function wireModal() {
         if (ev.target.hasAttribute && ev.target.hasAttribute('data-cross-remove')) {
             const i = Number(ev.target.getAttribute('data-cross-remove'));
             if (editor && Array.isArray(editor.crossovers) && editor.crossovers[i]) {
+                pushUndo(lineSnapshot());
+                fieldUndo = null;
                 editor.crossovers.splice(i, 1);
                 syncCrossoverControls();
                 refreshPreview();
@@ -1792,6 +1839,8 @@ function wireModal() {
             if (!editor || !RULE_MODES.includes(editor.mode)) return;
             const rows = editor.rules.speedByRadius || [];
             const last = rows[rows.length - 1] || { radiusM: editor.rules.minRadiusM, speedKmH: 30 };
+            pushUndo(lineSnapshot());
+            fieldUndo = null;
             editor.rules.speedByRadius = rows.concat([{ radiusM: Number(last.radiusM) * 2, speedKmH: Number(last.speedKmH) + 10 }]);
             renderRules(); refreshPreview(); return;
         }
@@ -1801,6 +1850,8 @@ function wireModal() {
         }
         const rmRule = ev.target.getAttribute && ev.target.getAttribute('data-rule-remove');
         if (rmRule != null) {
+            pushUndo(lineSnapshot());
+            fieldUndo = null;
             editor.rules.speedByRadius.splice(Number(rmRule), 1);
             renderRules(); refreshPreview(); return;
         }
@@ -1812,16 +1863,20 @@ function wireModal() {
         if (t && t.classList && t.classList.contains('te-rules-details')) editor.rulesOpen = !!t.open;
     }, true);
 
+    // A typed field closes its Undo step when the value commits or the field loses focus.
+    modal.addEventListener('focusout', () => { fieldUndo = null; });
+
     modal.addEventListener('change', (ev) => {
         if (!editor) return;
         const t = ev.target;
+        fieldUndo = null;
         if (t.id === 'te_mode') {
             if (t.value === editor.mode) return;
             if (!confirmDiscardDraft()) { t.value = editor.mode; return; }
             loadEditor({ mode: t.value, existing: null });
             return;
         }
-        if (t.id === 'te_double') { editor.doubleTrack = !!t.checked; syncEditorToolToggle(); syncDoubleTrackControls(); refreshPreview(); return; }
+        if (t.id === 'te_double') { setDoubleTrack(!!t.checked); return; }
         if (t.id === 'te_loop_start' || t.id === 'te_loop_end') { toggleLoop(t.id === 'te_loop_start' ? 'start' : 'end', !!t.checked); return; }
         if (t.id === 'te_line') {
             const currentValue = editor.lineId || '__new__';
@@ -1865,8 +1920,8 @@ function wireModal() {
     modal.addEventListener('input', (ev) => {
         if (!editor) return;
         const t = ev.target;
-        if (t.id === 'te_name') { editor.name = t.value; return; }
-        if (t.id === 'te_double') { editor.doubleTrack = !!t.checked; syncEditorToolToggle(); syncDoubleTrackControls(); refreshPreview(); return; }
+        if (t.id === 'te_name') { pushFieldUndo('name'); editor.name = t.value; return; }
+        if (t.id === 'te_double') { setDoubleTrack(!!t.checked); return; }
         if (t.hasAttribute && t.hasAttribute('data-cross-field')) {
             changeCrossoverField(Number(t.getAttribute('data-cross-index')), t.getAttribute('data-cross-field'), t.value);
             return;
@@ -1878,20 +1933,24 @@ function wireModal() {
             return;
         }
         if (t.id === 'te_speed') {
+            pushFieldUndo('speed');
             editor.speedKmH = Number(t.value) > 0 ? Number(t.value) : 20;
             refreshPreview(); return;
         }
         if (t.id === 'te_rule_min') {
+            pushFieldUndo('rule:min');
             editor.rules.minRadiusM = Number(t.value);
             refreshPreview(); return;
         }
         if (t.id === 'te_rule_transition') {
+            pushFieldUndo('rule:transition');
             editor.rules.transitionSeconds = Number(t.value);
             refreshPreview(); return;
         }
         if (t.hasAttribute('data-rule-radius')) {
             const i = Number(t.getAttribute('data-rule-radius'));
             if (editor.rules && editor.rules.speedByRadius[i]) {
+                pushFieldUndo(`rule:radius:${i}`);
                 editor.rules.speedByRadius[i].radiusM = Number(t.value);
                 refreshPreview();
             }
@@ -1900,6 +1959,7 @@ function wireModal() {
         if (t.hasAttribute('data-rule-speed')) {
             const i = Number(t.getAttribute('data-rule-speed'));
             if (editor.rules && editor.rules.speedByRadius[i]) {
+                pushFieldUndo(`rule:speed:${i}`);
                 editor.rules.speedByRadius[i].speedKmH = Number(t.value);
                 refreshPreview();
             }
@@ -2052,6 +2112,8 @@ function handleConnectorToolClick(latlng) {
         setStatusText('A crossover already covers this chainage. Click the crossover to remove it.', '#856404');
         return { action: 'connector', reason: 'overlap' };
     }
+    pushUndo(lineSnapshot());
+    fieldUndo = null;
     editor.crossovers = cleanCrossoverList(items.concat([{ chainageM, lengthM }]));
     syncCrossoverControls();
     refreshPreview();

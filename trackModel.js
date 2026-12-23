@@ -336,3 +336,39 @@ export function normalizeTrackLines(raw) {
     }
     return out;
 }
+
+// One Undo step of the track editor (item 1). The snapshot holds every draft
+// field an edit can change, not only the line geometry, so Undo also steps back
+// over the double-track toggle, end loops, crossovers, name, speed and rules.
+export function trackDraftSnapshot(editor) {
+    if (!editor) return null;
+    return JSON.parse(JSON.stringify({
+        nodes: Array.isArray(editor.nodes) ? editor.nodes : [],
+        segments: Array.isArray(editor.segments) ? editor.segments : [],
+        selectedNode: editor.selectedNode == null ? null : editor.selectedNode,
+        selectedSegment: editor.selectedSegment == null ? null : editor.selectedSegment,
+        name: editor.name,
+        speedKmH: editor.speedKmH,
+        doubleTrack: editor.doubleTrack === true,
+        endLoops: editor.endLoops || null,
+        crossovers: Array.isArray(editor.crossovers) ? editor.crossovers : [],
+        rules: editor.rules || null
+    }));
+}
+
+export function applyTrackDraftSnapshot(editor, snapshot) {
+    if (!editor || !snapshot) return false;
+    const copy = (value) => JSON.parse(JSON.stringify(value));
+    editor.nodes = Array.isArray(snapshot.nodes) ? copy(snapshot.nodes) : [];
+    editor.segments = Array.isArray(snapshot.segments) ? copy(snapshot.segments) : [];
+    editor.selectedNode = snapshot.selectedNode == null ? null : snapshot.selectedNode;
+    editor.selectedSegment = snapshot.selectedSegment == null ? null : snapshot.selectedSegment;
+    if (typeof snapshot.name === 'string') editor.name = snapshot.name;
+    if (Number.isFinite(Number(snapshot.speedKmH))) editor.speedKmH = Number(snapshot.speedKmH);
+    editor.doubleTrack = snapshot.doubleTrack === true;
+    editor.endLoops = snapshot.endLoops && typeof snapshot.endLoops === 'object'
+        ? copy(snapshot.endLoops) : { start: null, end: null };
+    editor.crossovers = Array.isArray(snapshot.crossovers) ? copy(snapshot.crossovers) : [];
+    editor.rules = snapshot.rules && typeof snapshot.rules === 'object' ? copy(snapshot.rules) : null;
+    return true;
+}
