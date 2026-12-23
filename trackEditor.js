@@ -143,9 +143,6 @@ function refreshMapMarkers() {
 
 const EDITOR_TOOLS = ['point', 'stop', 'move', 'connectors'];
 const pointToolHint = () => t('ui.geom.pointToolHint');
-const CONNECTOR_TOOL_HINT = 'Click a line end to turn its end loop on or off. Click the line to add a crossover. Click an existing loop or crossover to remove it.';
-const CLOSED_LINE_LOOP_MSG = 'End loops need free line ends. A closed line has no free ends.';
-const CONNECTOR_OFF_LINE_MSG = 'Click a line end to turn its loop on or off, or click the line to add a crossover.';
 
 function syncEditorToolToggle() {
     const tool = editor && EDITOR_TOOLS.includes(editor.tool) ? editor.tool : 'point';
@@ -160,8 +157,8 @@ function syncEditorToolToggle() {
         if (tool === 'stop') hint.innerText = t('ui.geom.stopToolHint', { mode: modeLabel(editor.mode) });
         else if (tool === 'move') hint.innerText = t('ui.geom.moveToolHint');
         else if (tool === 'connectors') hint.innerText = editor.doubleTrack === true
-            ? CONNECTOR_TOOL_HINT
-            : 'Turn on Double track to use the Connectors tool.';
+            ? t('ui.geom.connectorToolHint')
+            : t('ui.geom.connectorNeedsDoubleTrack');
         else hint.innerText = pointToolHint();
     }
 }
@@ -181,13 +178,8 @@ function esc(text) {
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function ensureModal() {
-    let modal = document.getElementById('trackEditorModal');
-    if (!modal) {
-        modal = document.createElement('div');
-        modal.id = 'trackEditorModal';
-        modal.className = 'modal-overlay';
-        modal.innerHTML = `
+function trackEditorModalHtml() {
+    return `
             <div class="modal-content te-panel">
               <h3 id="te_title">${t('ui.geom.title')}</h3>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -199,7 +191,7 @@ function ensureModal() {
                 <button type="button" class="te-tool-btn" id="te_tool_point" data-te-tool="point" aria-pressed="true">${t('ui.geom.toolPoint')}</button>
                 <button type="button" class="te-tool-btn" id="te_tool_stop" data-te-tool="stop" aria-pressed="false">${t('ui.geom.toolStop')}</button>
                 <button type="button" class="te-tool-btn" id="te_tool_move" data-te-tool="move" aria-pressed="false">${t('ui.geom.toolMove')}</button>
-                <button type="button" class="te-tool-btn" id="te_tool_connectors" data-te-tool="connectors" aria-pressed="false">Connectors</button>
+                <button type="button" class="te-tool-btn" id="te_tool_connectors" data-te-tool="connectors" aria-pressed="false">${t('ui.geom.toolConnectors')}</button>
               </div>
               <div class="hint small" id="te_map_hint">${pointToolHint()}</div>
               <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap;">
@@ -208,22 +200,22 @@ function ensureModal() {
                 <button id="te_remove_corner" class="cancel-btn" type="button">${t('ui.geom.removeLastPoint')}</button>
                 <button id="te_undo" class="cancel-btn" type="button" disabled>${t('ui.undo')}</button>
               </div>
-              <label style="font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;"><input id="te_double" type="checkbox"> Double track (two parallel tracks; open ends allowed)</label>
+              <label style="font-size:12px; display:flex; align-items:center; gap:6px; cursor:pointer;"><input id="te_double" type="checkbox"> ${t('ui.geom.doubleTrackLabel')}</label>
               <div id="te_loops_row" style="display:none; gap:10px; flex-wrap:wrap; align-items:center; font-size:12px;">
-                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_start" type="checkbox"> Loop at start</label>
-                <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_start_depth" type="number" min="1" step="1" style="width:60px"> m</label>
-                <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_start_flare" type="number" min="0" step="1" style="width:60px"> m</label>
-                <label style="display:flex; align-items:center; gap:4px;">offset <input id="te_loop_start_offset" type="number" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_start" type="checkbox"> ${t('ui.geom.loopStart')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopDepth')} <input id="te_loop_start_depth" type="number" min="1" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopFlare')} <input id="te_loop_start_flare" type="number" min="0" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopOffset')} <input id="te_loop_start_offset" type="number" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
                 <span style="width:10px"></span>
-                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_end" type="checkbox"> Loop at end</label>
-                <label style="display:flex; align-items:center; gap:4px;">depth <input id="te_loop_end_depth" type="number" min="1" step="1" style="width:60px"> m</label>
-                <label style="display:flex; align-items:center; gap:4px;">flare <input id="te_loop_end_flare" type="number" min="0" step="1" style="width:60px"> m</label>
-                <label style="display:flex; align-items:center; gap:4px;">offset <input id="te_loop_end_offset" type="number" step="1" style="width:60px"> m</label>
+                <label style="display:flex; align-items:center; gap:4px;"><input id="te_loop_end" type="checkbox"> ${t('ui.geom.loopEnd')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopDepth')} <input id="te_loop_end_depth" type="number" min="1" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopFlare')} <input id="te_loop_end_flare" type="number" min="0" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
+                <label style="display:flex; align-items:center; gap:4px;">${t('ui.geom.loopOffset')} <input id="te_loop_end_offset" type="number" step="1" style="width:60px">${t('ui.geom.unitM')}</label>
               </div>
               <div id="te_crossovers_row" style="display:none; gap:8px; flex-wrap:wrap; align-items:center; font-size:12px;">
-                <span>Crossovers:</span>
+                <span>${t('ui.geom.crossovers')}</span>
                 <span id="te_crossover_list" style="display:inline-flex; gap:10px; flex-wrap:wrap; align-items:center;"></span>
-                <button id="te_crossover_add" type="button" class="cancel-btn" style="padding:2px 8px;">Add crossover</button>
+                <button id="te_crossover_add" type="button" class="cancel-btn" style="padding:2px 8px;">${t('ui.geom.addCrossover')}</button>
               </div>
               <div id="te_corner_table"></div>
               <div id="te_segment_table"></div>
@@ -237,9 +229,33 @@ function ensureModal() {
                 <button id="te_save" class="confirm-btn" type="button">${t('ui.geom.saveLine')}</button>
               </div>
             </div>`;
+}
+
+function ensureModal() {
+    let modal = document.getElementById('trackEditorModal');
+    if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'trackEditorModal';
+        modal.className = 'modal-overlay';
+        modal.innerHTML = trackEditorModalHtml();
         document.body.appendChild(modal);
     }
     return modal;
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('languageChanged', () => {
+        const modal = document.getElementById('trackEditorModal');
+        if (!modal) return;
+        modal.innerHTML = trackEditorModalHtml();
+        if (!editor) return;
+        const title = document.getElementById('te_title');
+        if (title) title.innerText = editor.lineId ? t('ui.track.editTitle') : t('ui.track.createTitle');
+        syncDraftControls();
+        renderTables();
+        renderRules();
+        refreshPreview();
+    });
 }
 
 function currentRule() {
@@ -675,7 +691,7 @@ function syncLoopControls() {
 function toggleLoop(end, on) {
     if (!editor) return false;
     if (on && lineIsClosedLoop(lineShape())) {
-        setStatusText(CLOSED_LINE_LOOP_MSG, '#856404');
+        setStatusText(t('ui.geom.closedLineLoop'), '#856404');
         syncLoopControls();
         return false;
     }
@@ -728,9 +744,9 @@ function syncCrossoverControls() {
     if (!list) return;
     const items = Array.isArray(editor.crossovers) ? editor.crossovers : [];
     list.innerHTML = items.map((item, i) => `<span style="display:inline-flex; gap:4px; align-items:center;">
-        chainage <input type="number" data-cross-field="chainageM" data-cross-index="${i}" min="0" step="1" value="${item.chainageM}" style="width:70px"> m
-        length <input type="number" data-cross-field="lengthM" data-cross-index="${i}" min="1" step="1" value="${item.lengthM}" style="width:60px"> m
-        <button type="button" class="cancel-btn" data-cross-remove="${i}" style="padding:2px 7px;">Remove</button>
+        ${t('ui.geom.crossoverChainage')} <input type="number" data-cross-field="chainageM" data-cross-index="${i}" min="0" step="1" value="${item.chainageM}" style="width:70px">${t('ui.geom.unitM')}
+        ${t('ui.geom.crossoverLength')} <input type="number" data-cross-field="lengthM" data-cross-index="${i}" min="1" step="1" value="${item.lengthM}" style="width:60px">${t('ui.geom.unitM')}
+        <button type="button" class="cancel-btn" data-cross-remove="${i}" style="padding:2px 7px;">${t('ui.roles.remove')}</button>
     </span>`).join('');
 }
 
@@ -748,13 +764,13 @@ function addCrossover() {
     if (!editor) return;
     const geometry = buildTrackGeometry({ nodes: editor.nodes, segments: editor.segments }, editor.rules, editor.speedKmH);
     if (!geometry.ok) {
-        setStatusText('Add a line shape first, then add a crossover.', '#c92a2a');
+        setStatusText(t('ui.geom.addCrossoverNoShape'), '#c92a2a');
         return;
     }
     const chainageM = Math.round(geometry.lengthM / 2);
     const lengthM = Math.min(DOUBLE_TRACK_CROSSOVER_LENGTH_M, Math.floor(2 * Math.min(chainageM, geometry.lengthM - chainageM)));
     if (!(lengthM >= 1)) {
-        setStatusText('The line is too short for a crossover.', '#c92a2a');
+        setStatusText(t('ui.geom.crossoverLineTooShort'), '#c92a2a');
         return;
     }
     pushUndo(lineSnapshot());
@@ -763,7 +779,7 @@ function addCrossover() {
     editor.crossovers = cleanCrossoverList(editor.crossovers.concat([{ chainageM, lengthM }]));
     syncCrossoverControls();
     refreshPreview();
-    setStatusText(`Crossover added at ${chainageM} m.`, '#2b8a3e');
+    setStatusText(t('ui.geom.crossoverAdded', { chainage: chainageM }), '#2b8a3e');
 }
 
 function changeCrossoverField(index, field, value) {
@@ -1470,9 +1486,9 @@ function renderMapPreview(geometry, options = {}) {
                         if (!editor) return;
                         L.DomEvent.stopPropagation(ev);
                         toggleLoop(loop.end, false);
-                        setStatusText(`${loop.end === 'start' ? 'Start' : 'End'} loop turned off.`, '#2b8a3e');
+                        setStatusText(t(loop.end === 'start' ? 'ui.geom.loopStartOff' : 'ui.geom.loopEndOff'), '#2b8a3e');
                     });
-                    if (hit.bindTooltip) hit.bindTooltip(`Click to turn the ${loop.end} loop off`, { sticky: true });
+                    if (hit.bindTooltip) hit.bindTooltip(t(loop.end === 'start' ? 'ui.geom.loopStartOffTooltip' : 'ui.geom.loopEndOffTooltip'), { sticky: true });
                 }
             }
             for (const crossover of lineCrossoverPolylines(connectorLine, geometry)) {
@@ -1494,10 +1510,10 @@ function renderMapPreview(geometry, options = {}) {
                             editor.crossovers = items;
                             syncCrossoverControls();
                             refreshPreview();
-                            setStatusText(`Crossover at ${Math.round(removed.chainageM)} m removed.`, '#2b8a3e');
+                            setStatusText(t('ui.geom.crossoverRemoved', { chainage: Math.round(removed.chainageM) }), '#2b8a3e');
                         }
                     });
-                    if (hit.bindTooltip) hit.bindTooltip('Click to remove this crossover', { sticky: true });
+                    if (hit.bindTooltip) hit.bindTooltip(t('ui.geom.crossoverClickRemove'), { sticky: true });
                 }
             }
             for (const pts of trackPolylines) {
@@ -1522,7 +1538,7 @@ function renderMapPreview(geometry, options = {}) {
                         }
                         addPointOnLine(ev.latlng);
                     });
-                    if (hit.bindTooltip) hit.bindTooltip(isConnectorToolActive() ? 'Click to add a crossover' : 'Click to add a point', { sticky: true });
+                    if (hit.bindTooltip) hit.bindTooltip(isConnectorToolActive() ? t('ui.geom.crossoverClickAdd') : t('ui.geom.clickToAddPoint'), { sticky: true });
                 }
             }
         } else {
@@ -1672,11 +1688,11 @@ function refreshPreview() {
             const cap = geometry.curveCapKmH != null ? t('ui.geom.curveCap', { speed: Math.round(geometry.curveCapKmH) }) : '';
             const first = editor.nodes[0], last = editor.nodes[editor.nodes.length - 1];
             const activeLoops = lineEndLoopsOf(editorConnectorLine());
-            const connectorNames = ['start', 'end'].filter(end => activeLoops[end]).map(end => `${end} loop`);
+            const connectorNames = ['start', 'end'].filter(end => activeLoops[end]).map(end => t(end === 'start' ? 'ui.geom.summaryLoopStart' : 'ui.geom.summaryLoopEnd'));
             const crossoverNames = editor.doubleTrack
-                ? cleanCrossoverList(editor.crossovers).map(c => `crossover ${Math.round(c.chainageM)} m`)
+                ? cleanCrossoverList(editor.crossovers).map(c => t('ui.geom.summaryCrossover', { chainage: Math.round(c.chainageM) }))
                 : [];
-            const extra = `${editor.doubleTrack ? ' · double track' : ''}${connectorNames.length ? ' · ' + connectorNames.join(' + ') : ''}${crossoverNames.length ? ' · ' + crossoverNames.join(' + ') : ''}`;
+            const extra = `${editor.doubleTrack ? ' · ' + t('ui.geom.summaryDoubleTrack') : ''}${connectorNames.length ? ' · ' + connectorNames.join(' + ') : ''}${crossoverNames.length ? ' · ' + crossoverNames.join(' + ') : ''}`;
             summary.innerText = t('ui.geom.summaryOk', { length: Math.round(geometry.lengthM), cap, points: editor.nodes.length, segments: editor.segments.length, span: Math.round(Math.abs(last.lat - first.lat) * METERS_PER_DEG_LAT) }) + extra;
         } else if (editor.nodes.length >= 2) {
             summary.innerText = t('ui.geom.summaryNoShape', { points: editor.nodes.length, segments: editor.segments.length });
@@ -2071,12 +2087,12 @@ function loadEditor({ mode, existing }) {
 // It never adds a point.
 function handleConnectorToolClick(latlng) {
     if (!editor.doubleTrack) {
-        setStatusText('Turn on Double track to use the Connectors tool.', '#856404');
+        setStatusText(t('ui.geom.connectorNeedsDoubleTrack'), '#856404');
         return { action: 'connector', reason: 'not-double-track' };
     }
     const geometry = buildTrackGeometry({ nodes: editor.nodes, segments: editor.segments }, editor.rules, editor.speedKmH);
     if (!geometry.ok || !Array.isArray(geometry.polyline) || geometry.polyline.length < 2) {
-        setStatusText('Add a line shape first, then use the Connectors tool.', '#c92a2a');
+        setStatusText(t('ui.geom.connectorNeedsShape'), '#c92a2a');
         return { action: 'connector', reason: 'no-shape' };
     }
     const clickPt = map.latLngToContainerPoint([Number(latlng.lat), Number(latlng.lng)]);
@@ -2091,25 +2107,27 @@ function handleConnectorToolClick(latlng) {
         const end = dStart <= dEnd ? 'start' : 'end';
         const on = !(editor.endLoops && editor.endLoops[end]);
         if (!toggleLoop(end, on)) return { action: 'connector', reason: 'closed-line' };
-        setStatusText(`${end === 'start' ? 'Start' : 'End'} loop turned ${on ? 'on' : 'off'}.`, '#2b8a3e');
+        setStatusText(t(end === 'start'
+            ? (on ? 'ui.geom.loopStartOn' : 'ui.geom.loopStartOff')
+            : (on ? 'ui.geom.loopEndOn' : 'ui.geom.loopEndOff')), '#2b8a3e');
         return { action: 'connector', changed: 'loop', end, on };
     }
     const snap = projectStopOnLine(lineShape(), currentRule(), Number(latlng.lat), Number(latlng.lng), editor.speedKmH);
     const snapPt = snap.ok ? map.latLngToContainerPoint([snap.lat, snap.lon]) : null;
     if (!snap.ok || Math.hypot(clickPt.x - snapPt.x, clickPt.y - snapPt.y) > 18) {
-        setStatusText(CONNECTOR_OFF_LINE_MSG, '#856404');
+        setStatusText(t('ui.geom.connectorOffLine'), '#856404');
         return { action: 'connector', reason: 'off-line' };
     }
     const chainageM = Math.round(snap.chainageM);
     const available = 2 * Math.min(chainageM, geometry.lengthM - chainageM);
     const lengthM = Math.min(DOUBLE_TRACK_CROSSOVER_LENGTH_M, Math.floor(available));
     if (!(lengthM >= 2)) {
-        setStatusText('Click farther from the line ends to add a crossover.', '#856404');
+        setStatusText(t('ui.geom.crossoverClickFarther'), '#856404');
         return { action: 'connector', reason: 'too-close-to-end' };
     }
     const items = cleanCrossoverList(editor.crossovers);
     if (items.some(c => Math.abs(c.chainageM - chainageM) <= c.lengthM / 2)) {
-        setStatusText('A crossover already covers this chainage. Click the crossover to remove it.', '#856404');
+        setStatusText(t('ui.geom.crossoverOverlap'), '#856404');
         return { action: 'connector', reason: 'overlap' };
     }
     pushUndo(lineSnapshot());
@@ -2117,7 +2135,7 @@ function handleConnectorToolClick(latlng) {
     editor.crossovers = cleanCrossoverList(items.concat([{ chainageM, lengthM }]));
     syncCrossoverControls();
     refreshPreview();
-    setStatusText(`Crossover added at ${chainageM} m.`, '#2b8a3e');
+    setStatusText(t('ui.geom.crossoverAdded', { chainage: chainageM }), '#2b8a3e');
     return { action: 'connector', changed: 'crossover', chainageM, lengthM };
 }
 
@@ -2819,7 +2837,7 @@ async function saveTrackEditor(options = {}) {
         saved = false;
     }
     if (saved === false) {
-        setStatusText('Not saved to the workspace. Check that the workspace is open, unlocked and you can edit it, then press Save line again.', '#c92a2a');
+        setStatusText(t('ui.geom.saveNotSaved'), '#c92a2a');
         return { ok: false, reason: 'the workspace did not save this line', lineId: savedId, line };
     }
     try { window.updateUI && window.updateUI(); } catch (_) {}

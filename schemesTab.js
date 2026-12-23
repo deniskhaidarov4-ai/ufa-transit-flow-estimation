@@ -34,6 +34,7 @@ import { dutyRulesForMode } from './modeDutyRules.js';
 import { escapeHtml } from './utils.js';
 
 const esc = escapeHtml;
+const tr = (key, params) => t(key, params);
 
 import {
 
@@ -1200,7 +1201,7 @@ function render() {
 
             S.metroBusy = false;
 
-            setStatus(`Metro layout failed (${S.metroError.code || S.metroError.message || 'error'}). Showing the simple local layout.`, true);
+            setStatus(t('ui.schemes.status14', { code: S.metroError.code || S.metroError.message || 'error' }), true);
 
         } else if (entries.length) {
 
@@ -1210,7 +1211,7 @@ function render() {
 
                 S.metroBusy = true;
 
-                setStatus('Rebuilding Metro scheme\u2026');
+                setStatus(t('ui.schemes.status00'));
 
                 showMetroBusy(host, 'Rebuilding Metro scheme\u2026');
 
@@ -1228,7 +1229,7 @@ function render() {
 
             S.metroBusy = true;
 
-            setStatus('Building Metro layout\u2026');
+            setStatus(t('ui.schemes.status01'));
 
             void ensureMetroLayout();
 
@@ -1660,7 +1661,7 @@ function exportEditorWork() {
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
-    setStatus(`Editor work exported as ${filename}.`);
+    setStatus(t('ui.schemes.status02', { filename }));
 }
 
 async function importEditorWorkFile(file) {
@@ -1669,14 +1670,14 @@ async function importEditorWorkFile(file) {
     try {
         raw = JSON.parse(await file.text());
     } catch (e) {
-        setStatus('Import failed: the file is not valid JSON.', true);
+        setStatus(t('ui.schemes.status03'), true);
         return;
     }
     let parsed;
     try {
         parsed = parseEditorWork(raw);
     } catch (e) {
-        setStatus(`Import failed: ${e.message}`, true);
+        setStatus(t('ui.schemes.status04', { msg: e.message }), true);
         return;
     }
     switchSchemeEdits();
@@ -1733,7 +1734,7 @@ async function importEditorWorkFile(file) {
     saveCurrentEdits();
     saveNodeOrders();
     render();
-    setStatus(`Editor work imported from ${file.name || 'file'}. Use Undo to go back.`);
+    setStatus(t('ui.schemes.status05', { name: file.name || 'file' }));
 }
 
 function markerSlotsByStop(edits = S.editedMarkers) {
@@ -1853,7 +1854,7 @@ function exportSvgMarkup(svgText) {
 
 async function downloadSvg() {
 
-    setStatus('Preparing SVG…');
+    setStatus(t('ui.schemes.status06'));
 
     let text;
 
@@ -1866,7 +1867,7 @@ async function downloadSvg() {
 
         const out = metroSvgExport();
 
-        if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
+        if (!out) { setStatus(t('ui.schemes.status07'), true); return; }
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
 
@@ -1874,7 +1875,7 @@ async function downloadSvg() {
 
         const { result } = buildCurrent({ withBg: !(S.mode === 'geographic' && S.osm && !S.osmEmbed) });
 
-        if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+        if (!result) { setStatus(t('ui.schemes.status08'), true); return; }
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
@@ -1894,13 +1895,13 @@ async function downloadSvg() {
 
         const ok = await writeSavedFile(target, blob, filename);
 
-        setStatus(ok ? 'SVG downloaded.' : '');
+        setStatus(ok ? t('ui.schemes.status09') : '');
 
     } catch (e) {
 
         console.error('[schemes] SVG export failed:', e);
 
-        setStatus(`SVG export failed: ${e.message}`, true);
+        setStatus(t('ui.schemes.status10', { msg: e.message }), true);
 
     }
 
@@ -1964,7 +1965,7 @@ function svgToPngBlob(svgText, width, height) {
 
 async function downloadPng() {
 
-    setStatus('Preparing PNG…');
+    setStatus(t('ui.schemes.status11'));
 
     let svgText, width, height;
 
@@ -1979,7 +1980,7 @@ async function downloadPng() {
 
         const out = metroSvgExport();
 
-        if (!out) { setStatus('Nothing to download — no Metro stops to draw.', true); return; }
+        if (!out) { setStatus(t('ui.schemes.status07'), true); return; }
 
         svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
 
@@ -1991,7 +1992,7 @@ async function downloadPng() {
 
         const { result } = buildCurrent({ withBg: true });
 
-        if (!result) { setStatus('Nothing to download — build a scheme first.', true); return; }
+        if (!result) { setStatus(t('ui.schemes.status08'), true); return; }
 
         svgText = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
@@ -2015,13 +2016,13 @@ async function downloadPng() {
 
         const ok = await writeSavedFile(target, blob, filename);
 
-        setStatus(ok ? 'PNG downloaded.' : '');
+        setStatus(ok ? t('ui.schemes.status12') : '');
 
     } catch (e) {
 
         console.error('[schemes] PNG export failed:', e);
 
-        setStatus(`PNG export failed: ${e.message}`, true);
+        setStatus(t('ui.schemes.status13', { msg: e.message }), true);
 
     }
 
@@ -2224,9 +2225,7 @@ function wireEvents() {
         else if (t.id === 'schemeOctilinearMode') {
             S.octilinearMode = !!t.checked;
             syncEditUi();
-            setStatus(S.octilinearMode
-                ? 'Octilinear mode. Drag a stop or waypoint; lines rebuild to 45° and 90° when you release.'
-                : '');
+            setStatus(S.octilinearMode ? tr('ui.schemes.status22') : '');
         }
         else if (t.id === 'schemeShowAngles') {
             S.showAngles = !!t.checked;
@@ -2934,7 +2933,7 @@ function wireEvents() {
             S.selectedStop = id;
             S.selectedWaypoints = [id];
             renderEditorCanvas();
-            setStatus('Waypoint added. Drag it to bend the lines; use Delete waypoint to remove it.');
+            setStatus(t('ui.schemes.status23'));
             e.preventDefault();
             e.stopImmediatePropagation();
         }, true);
@@ -2990,15 +2989,13 @@ function wireEvents() {
             pushEditHistory();
             if (existing && existing.direction === dir) {
                 S.directionArrows = list.filter((mark) => mark.id !== id);
-                setStatus('Direction arrows removed.');
+                setStatus(t('ui.schemes.status24'));
             } else {
                 S.directionArrows = sanitizeDirectionArrows([
                     ...list.filter((mark) => mark.id !== id),
                     { id, edgeId, from, to, direction: dir },
                 ]);
-                setStatus(dir === 'reverse'
-                    ? 'Direction arrows set reverse (line end → start).'
-                    : 'Direction arrows set forward (line start → end).');
+                setStatus(t(dir === 'reverse' ? 'ui.schemes.status25' : 'ui.schemes.status26'));
             }
             saveCurrentEdits();
             renderEditorCanvas();
@@ -3029,7 +3026,7 @@ function wireEvents() {
                 angleDeg,
             };
             syncEditUi();
-            setStatus(`Example line selected at ${angleDeg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 45° steps from it.`);
+            setStatus(t('ui.schemes.status27', { angle: angleDeg.toFixed(1) }));
             e.preventDefault();
             e.stopImmediatePropagation();
         }, true);
@@ -3053,7 +3050,7 @@ function wireEvents() {
                     const action = transferLinkClickAction(existingLink, S.transferStyle, S.transferFrom);
                     if (!action) return;
                     const rootNow = editorSvg();
-                    const label = action.style === 'dotted' ? 'Dotted walking link' : 'Capsule connector';
+                    const label = t(action.style === 'dotted' ? 'ui.schemes.transferStyleDotted' : 'ui.schemes.transferStyleCapsule');
                     pushEditHistory();
                     if (action.action === 'restyle') {
                         S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).map((item) => (
@@ -3062,14 +3059,14 @@ function wireEvents() {
                         S.selectedTransferLink = action.id;
                         saveCurrentEdits();
                         renderEditorCanvas();
-                        setStatus(`Transfer link style changed to ${label}.`);
+                        setStatus(t('ui.schemes.status62', { label }));
                     } else {
                         S.transferLinks = sanitizeTransferLinks((S.transferLinks || []).filter((item) => item.id !== action.id));
                         if (S.selectedTransferLink && String(S.selectedTransferLink) === String(action.id)) S.selectedTransferLink = null;
                         S.transferFrom = null;
                         saveCurrentEdits();
                         renderEditorCanvas();
-                        setStatus('Transfer link removed. Use Undo to restore it.');
+                        setStatus(t('ui.schemes.status63'));
                     }
                     return;
                 }
@@ -3083,9 +3080,9 @@ function wireEvents() {
                 if (link) {
                     const fromName = markerDisplayName(rootNow, link.from) || link.from;
                     const toName = markerDisplayName(rootNow, link.to) || link.to;
-                    setStatus(`Transfer link selected: ${fromName} ↔ ${toName}. Press Delete to remove it, or click it again.`);
+                    setStatus(t('ui.schemes.status28', { from: fromName, to: toName }));
                 } else {
-                    setStatus('Transfer link selected. Press Delete to remove it, or click it again.');
+                    setStatus(t('ui.schemes.status29'));
                 }
                 return;
             }
@@ -3114,7 +3111,7 @@ function wireEvents() {
                 setSelectedMarker(rootNow, S.selectedStop);
                 paintWaypointMultiSelection(rootNow);
                 syncEditUi();
-                setStatus(list.length ? `${list.length} waypoint${list.length === 1 ? '' : 's'} selected. Use Delete waypoint to remove them.` : '');
+                setStatus(list.length ? t(list.length === 1 ? 'ui.schemes.status30' : 'ui.schemes.status31', { n: list.length }) : '');
                 e.preventDefault();
                 e.stopPropagation();
                 return;
@@ -3134,9 +3131,7 @@ function wireEvents() {
                 setSelectedMarker(rootNow, S.selectedStop);
                 paintWaypointMultiSelection(rootNow);
                 syncEditUi();
-                setStatus(S.selectedStopEndpoints.length === 2
-                    ? 'Two stops selected. Press Delete, or use Delete waypoints between stops, to remove all waypoints between them.'
-                    : 'Select a second stop with Shift+click to delete the waypoints between the two stops.');
+                setStatus(t(S.selectedStopEndpoints.length === 2 ? 'ui.schemes.status32' : 'ui.schemes.status33'));
                 e.preventDefault();
                 e.stopPropagation();
                 return;
@@ -3484,7 +3479,7 @@ function wireEvents() {
                         : '';
                     saveCurrentEdits();
                     renderEditorCanvas();
-                    setStatus(octiNote || 'Line moved. Use Undo to restore it.', /still deviate/.test(octiNote));
+                    setStatus(octiNote || t('ui.schemes.status34'), /still deviate/.test(octiNote));
                 }
                 return;
             }
@@ -3522,7 +3517,7 @@ function wireEvents() {
             saveCurrentEdits();
             renderEditorCanvas();
             if (octiNote) setStatus(octiNote, /still deviate/.test(octiNote));
-            else if (sd.angleSnap) setStatus(`Line aligned at ${Math.round(sd.angleSnap.deltaDeg)}° to the example line.`);
+            else if (sd.angleSnap) setStatus(t('ui.schemes.status35', { angle: Math.round(sd.angleSnap.deltaDeg) }));
         });
         editorCanvas.addEventListener('pointercancel', (e) => {
             if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
@@ -3959,7 +3954,7 @@ function setSchemeAnchor(key) {
     if (root) setAnchorMarker(root, S.anchorStopId);
     saveCurrentEdits();
     syncEditUi();
-    if (S.anchorStopId) setStatus('Anchor set. Drag another stop to move only the stops between it and the anchor.');
+    if (S.anchorStopId) setStatus(t('ui.schemes.status36'));
     else setStatus('');
 }
 
@@ -4089,7 +4084,7 @@ function deleteSelectedTransferLink() {
     S.transferFrom = null;
     saveCurrentEdits();
     renderEditorCanvas();
-    setStatus('Transfer link deleted. Use Undo to restore it.');
+    setStatus(t('ui.schemes.status37'));
 }
 
 function selectSchemeStop(key, routeMarker) {
@@ -4121,19 +4116,19 @@ function handleTransferMarkerClick(key, root) {
     S.selectedTransferLink = null;
     paintSelectedTransferLink(root);
     if (root && markerIsWaypoint(root, key)) {
-        setStatus('Transfer links connect stop groups, not waypoints.', true);
+        setStatus(t('ui.schemes.status38'), true);
         return;
     }
     if (!S.transferFrom) {
         S.transferFrom = String(key);
         syncEditUi();
-        setStatus(`Transfer start: ${markerDisplayName(root, key) || key}. Click a second stop group.`);
+        setStatus(t('ui.schemes.status39', { name: markerDisplayName(root, key) || key }));
         return;
     }
     if (String(S.transferFrom) === String(key)) {
         S.transferFrom = null;
         syncEditUi();
-        setStatus('Transfer start cleared. Click a stop group to start again.');
+        setStatus(t('ui.schemes.status40'));
         return;
     }
     const from = String(S.transferFrom);
@@ -4144,7 +4139,7 @@ function handleTransferMarkerClick(key, root) {
     if (existing && existing.style === style) {
         S.transferFrom = null;
         syncEditUi();
-        setStatus('These stop groups already have this transfer link.');
+        setStatus(t('ui.schemes.status41'));
         return;
     }
     pushEditHistory();
@@ -4155,8 +4150,10 @@ function handleTransferMarkerClick(key, root) {
     S.transferFrom = null;
     saveCurrentEdits();
     renderEditorCanvas();
-    const label = style === 'dotted' ? 'Dotted walking link' : 'Capsule connector';
-    setStatus(`${label}: ${markerDisplayName(root, from) || from} ↔ ${markerDisplayName(root, to) || to}.`);
+    setStatus(t(style === 'dotted' ? 'ui.schemes.status42' : 'ui.schemes.status43', {
+        from: markerDisplayName(root, from) || from,
+        to: markerDisplayName(root, to) || to,
+    }));
 }
 
 function updateSelectedEdit(patch, options = {}) {
@@ -4214,11 +4211,11 @@ function snapSelectedCapsuleRotation() {
     const snap = selectedCapsuleSnap(root, key, (S.editedMarkers || {})[key] || {});
     if (!snap) return;
     if (!snap.changed) {
-        setStatus('Capsule rotation is already on a 15° step.');
+        setStatus(t('ui.schemes.status64'));
         return;
     }
     updateSelectedEdit({ rotation: snap.editDeg });
-    setStatus(`Capsule rotation reset from ${snap.currentDeg.toFixed(1)}° to ${snap.snappedDeg.toFixed(1)}°.`);
+    setStatus(t('ui.schemes.status65', { from: snap.currentDeg.toFixed(1), to: snap.snappedDeg.toFixed(1) }));
 }
 
 function resetSelectedMarkerSlots() {
@@ -4269,7 +4266,7 @@ function resetAllEdits() {
     }
     saveCurrentEdits();
     render();
-    setStatus('All edits reset.');
+    setStatus(t('ui.schemes.status44'));
 }
 
 function shortId(id) {
@@ -4434,7 +4431,7 @@ function revertEditorChange(kind, key) {
     }
     saveCurrentEdits();
     render();
-    setStatus('Change reverted.');
+    setStatus(t('ui.schemes.status45'));
 }
 
 function deleteWaypointsFromSelection() {
@@ -4451,7 +4448,7 @@ function deleteWaypointsBetweenSelectedStops() {
     const meta = S.editorGeometryMeta;
     const ids = waypointIdsBetweenStops(meta && meta.edgeMeta, meta && meta.waypointMeta, stops[0], stops[1]);
     if (!ids.length) {
-        setStatus('No waypoints between these two stops.', true);
+        setStatus(t('ui.schemes.status46'), true);
         return;
     }
     deleteWaypointIds(ids, { betweenStops: true });
@@ -4466,7 +4463,7 @@ function deleteSelectedWaypoint() {
 function deleteWaypointIds(ids, options = {}) {
     if (!ids.length) return;
     const metaAll = S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta ? S.editorGeometryMeta.waypointMeta : null;
-    if (!metaAll) { setStatus('This waypoint cannot be deleted here.', true); return; }
+    if (!metaAll) { setStatus(t('ui.schemes.status47'), true); return; }
     const prospective = sanitizeGeometryEdits(JSON.parse(JSON.stringify(S.geometryEdits || {})));
     if (!Array.isArray(prospective.removedWaypoints)) prospective.removedWaypoints = [];
     const vertexJobs = new Map();
@@ -4493,12 +4490,12 @@ function deleteWaypointIds(ids, options = {}) {
         }
     }
     if (!removedAny) {
-        setStatus('This waypoint cannot be removed here.', true);
+        setStatus(t('ui.schemes.status48'), true);
         return;
     }
     const broken = routeConnectivityIssues(S.editorGeometryMeta.baseGeojson, prospective);
     if (broken.length) {
-        setStatus(`Warning: this deletion would break route${broken.length === 1 ? '' : 's'} ${broken.join(', ')}. Nothing changed.`, true);
+        setStatus(t(broken.length === 1 ? 'ui.schemes.status49' : 'ui.schemes.status50', { list: broken.join(', ') }), true);
         return;
     }
     pushEditHistory();
@@ -4510,9 +4507,9 @@ function deleteWaypointIds(ids, options = {}) {
     S.selectedStopEndpoints = [];
     renderEditorCanvas();
     if (options.betweenStops) {
-        setStatus(`${ids.length} waypoint${ids.length === 1 ? '' : 's'} deleted between the two stops.`);
+        setStatus(t(ids.length === 1 ? 'ui.schemes.status51' : 'ui.schemes.status52', { n: ids.length }));
     } else {
-        setStatus(ids.length > 1 ? `${ids.length} waypoints deleted.` : 'Waypoint deleted.');
+        setStatus(ids.length > 1 ? t('ui.schemes.status53', { n: ids.length }) : t('ui.schemes.status54'));
     }
 }
 
@@ -4568,7 +4565,7 @@ function applyOctilinearGeometry({ history = true, render = true } = {}) {
     const hasEdges = !!(plan.edges && plan.edges.length);
     const changed = new Set(plan.changedKeys || []);
     if (!hasEdges || !changed.size) {
-        const note = hasEdges ? 'Lines are already octilinear.' : 'No connected lines to rebuild.';
+        const note = hasEdges ? t('ui.schemes.status55') : t('ui.schemes.status56');
         if (render) setStatus(note);
         return note;
     }
@@ -4593,8 +4590,8 @@ function applyOctilinearGeometry({ history = true, render = true } = {}) {
     const dev = Number.isFinite(plan.maxDeviationAfter) ? plan.maxDeviationAfter : 0;
     const moved = changed.size;
     const note = dev > 0.05
-        ? `Octilinear rebuild moved ${moved} stop group${moved === 1 ? '' : 's'}, but some lines still deviate by up to ${dev.toFixed(1)}°.`
-        : `Rebuilt ${moved} stop group${moved === 1 ? '' : 's'} to octilinear lines.`;
+        ? t(moved === 1 ? 'ui.schemes.status57' : 'ui.schemes.status58', { moved, dev: dev.toFixed(1) })
+        : t(moved === 1 ? 'ui.schemes.status59' : 'ui.schemes.status60', { moved });
     if (render) setStatus(note, dev > 0.05);
     return note;
 }
@@ -4698,14 +4695,12 @@ function selectEditorTool(tool) {
         if (root) clearAngleAlignGuide(root);
     }
     syncEditUi();
-    if (next === 'waypoint') setStatus('Waypoint addition mode. Click a line segment to add a waypoint.');
-    else if (next === 'segment') setStatus('Move segment mode. Drag a line to move all its waypoints together.');
-    else if (next === 'reorder') setStatus('Reorder markers mode. Drag one route marker between slots in a stop group.');
-    else if (next === 'transfer') setStatus('Transfer link mode. Click a first stop group, then a second stop group to link them.');
-    else if (next === 'arrows') setStatus('Direction arrows mode. Pick a direction, then click a line segment.');
-    else if (next === 'angle') setStatus(S.angleRef
-        ? 'Angle alignment mode. Drag a stop or waypoint; its line snaps to 45° steps from the example line.'
-        : 'Angle alignment mode. Click an example line first.');
+    if (next === 'waypoint') setStatus(t('ui.schemes.status15'));
+    else if (next === 'segment') setStatus(t('ui.schemes.status16'));
+    else if (next === 'reorder') setStatus(t('ui.schemes.status17'));
+    else if (next === 'transfer') setStatus(t('ui.schemes.status18'));
+    else if (next === 'arrows') setStatus(t('ui.schemes.status21'));
+    else if (next === 'angle') setStatus(t(S.angleRef ? 'ui.schemes.status19' : 'ui.schemes.status20'));
     else setStatus('');
 }
 
@@ -4720,8 +4715,10 @@ function syncEditUi() {
     const resetAllBtn = document.getElementById('schemeResetAllBtn');
     if (resetAllBtn) {
         resetAllBtn.disabled = !changes.length;
-        resetAllBtn.textContent = changes.length ? `Reset all (${changes.length})` : 'Reset all';
-        resetAllBtn.title = changes.length ? `Discard all ${changes.length} change${changes.length === 1 ? '' : 's'} in this scheme` : 'No edits to reset';
+        resetAllBtn.textContent = changes.length ? t('ui.schemes.resetAllCount', { count: changes.length }) : t('ui.resetAll');
+        resetAllBtn.title = changes.length
+            ? t(changes.length === 1 ? 'ui.schemes.resetAllTitleOne' : 'ui.schemes.resetAllTitleMany', { count: changes.length })
+            : t('ui.schemes.resetAllNone');
     }
     const deleteWpBtn = document.getElementById('schemeDeleteWaypointBtn');
     const selectedWps = selectedWaypointIds();
@@ -4731,11 +4728,11 @@ function syncEditUi() {
         deleteWpBtn.style.display = selectedWps.length || between ? '' : 'none';
         deleteWpBtn.disabled = !selectedWps.length && !between;
         deleteWpBtn.textContent = selectedWps.length > 1
-            ? `Delete ${selectedWps.length} waypoints`
-            : between ? 'Delete waypoints between stops' : 'Delete waypoint';
+            ? t('ui.schemes.deleteWaypointsCount', { count: selectedWps.length })
+            : between ? t('ui.schemes.deleteWaypointsBetween') : t('ui.deleteWaypoint');
         deleteWpBtn.title = between
-            ? 'Delete all waypoints on the line between the two selected stop markers'
-            : 'Delete selected waypoint(s) and keep the lines on the remaining stops and waypoints';
+            ? t('ui.schemes.deleteBetweenTitle')
+            : t('ui.schemes.deleteSelectedTitle');
     }
     const octiModeEl = document.getElementById('schemeOctilinearMode');
     if (octiModeEl) octiModeEl.checked = !!S.octilinearMode;
@@ -4744,7 +4741,7 @@ function syncEditUi() {
         const toolId = btn.getAttribute('data-scheme-tool') || 'select';
         const unavailable = METRO_ONLY_EDITOR_TOOLS.has(toolId) && S.mode !== 'metro';
         btn.disabled = unavailable;
-        btn.title = unavailable ? 'Available in Metro schemes' : '';
+        btn.title = unavailable ? t('ui.schemes.toolUnavailable') : '';
         const active = toolId === editorTool;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -4752,10 +4749,10 @@ function syncEditUi() {
     const toolHintEl = document.getElementById('schemeEditorToolHint');
     if (toolHintEl) {
         const hints = {
-            select: 'Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.',
-            waypoint: 'Click a line segment to add one shared waypoint for all routes.',
-            segment: 'Drag a line to move all its waypoints together. A straight line gets a new bend.',
-            reorder: 'Drag one route marker between slots in a stop group.',
+            select: t('ui.schemes.toolSelectHint'),
+            waypoint: t('ui.schemes.toolWaypointHint'),
+            segment: t('ui.schemes.toolSegmentHint'),
+            reorder: t('ui.schemes.toolReorderHint'),
         };
         toolHintEl.textContent = hints[editorTool] || '';
         toolHintEl.style.display = hints[editorTool] ? '' : 'none';
@@ -4767,8 +4764,8 @@ function syncEditUi() {
     const transferNoteEl = document.getElementById('schemeTransferNote');
     if (transferNoteEl) {
         transferNoteEl.textContent = S.transferFrom
-            ? 'First stop group selected. Click a second stop group to link. Click the same group to clear.'
-            : 'Pick a link style, then click two stop groups. Click an existing link with a different style to replace its style, or with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it.';
+            ? t('ui.schemes.transferNoteFirst')
+            : t('ui.schemes.transferNoteIdle');
     }
     const directionRowEl = document.getElementById('schemeDirectionArrowRow');
     if (directionRowEl) directionRowEl.style.display = S.directionArrowMode ? 'flex' : 'none';
@@ -4776,17 +4773,19 @@ function syncEditUi() {
     if (directionDirEl) directionDirEl.value = S.directionArrowDir === 'reverse' ? 'reverse' : 'forward';
     const directionNoteEl = document.getElementById('schemeDirectionArrowNote');
     if (directionNoteEl) {
-        directionNoteEl.textContent = `Click a line segment to ${S.directionArrowDir === 'reverse' ? 'show arrows from line end to start' : 'show arrows from line start to end'}. Click it again to remove the arrows.`;
+        directionNoteEl.textContent = t(S.directionArrowDir === 'reverse'
+            ? 'ui.schemes.directionNoteReverse'
+            : 'ui.schemes.directionNoteForward');
     }
     const angleRowEl = document.getElementById('schemeAngleAlignRow');
     if (angleRowEl) angleRowEl.style.display = S.angleAlignMode ? 'flex' : 'none';
     const angleNoteEl = document.getElementById('schemeAngleAlignNote');
     if (angleNoteEl) {
         if (!S.angleRef) {
-            angleNoteEl.textContent = 'Click an example line segment on the canvas.';
+            angleNoteEl.textContent = t('ui.schemes.angleNotePick');
         } else {
             const deg = Number.isFinite(Number(S.angleRef.angleDeg)) ? Number(S.angleRef.angleDeg) : 0;
-            angleNoteEl.textContent = `Example line: ${deg.toFixed(1)}° from horizontal. Drag a stop or waypoint; its line snaps to 0°, 45°, 90° or 135° from it. Hold Alt to skip snapping.`;
+            angleNoteEl.textContent = t('ui.schemes.angleNoteRef', { angle: deg.toFixed(1) });
         }
     }
     const editorCanvasEl = document.getElementById('schemeEditCanvas');
@@ -4828,8 +4827,8 @@ function syncEditUi() {
     const anchorEl = document.getElementById('schemeAnchorStatus');
     if (anchorEl) {
         anchorEl.textContent = S.anchorStopId
-            ? 'Anchor: ' + (markerDisplayName(root, S.anchorStopId) || S.anchorStopId) + ' (Ctrl+click to clear)'
-            : 'No anchor. Ctrl+click a stop to fix it.';
+            ? t('ui.schemes.anchorSet', { name: markerDisplayName(root, S.anchorStopId) || S.anchorStopId })
+            : t('ui.noAnchor');
     }
     const selInfo = document.getElementById('schemeEditSelectionText');
     const fields = document.getElementById('schemeEditMarkerFields');
@@ -6461,7 +6460,7 @@ function saveEditGroups() {
 
         S.metroBusy = true;
 
-        setStatus('Groups saved. Rebuilding Metro scheme\u2026');
+        setStatus(t('ui.schemes.status61'));
 
     }
 
@@ -6580,6 +6579,16 @@ function applyView() {
     if (!svg || !S.view) return;
 
     svg.setAttribute('viewBox', `${S.view.x} ${S.view.y} ${S.view.w} ${S.view.h}`);
+
+}
+
+if (typeof window !== 'undefined') {
+
+    window.addEventListener('languageChanged', () => {
+
+        if (S.mounted) syncEditUi();
+
+    });
 
 }
 

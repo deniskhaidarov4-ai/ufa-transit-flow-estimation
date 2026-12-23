@@ -38,6 +38,7 @@ visibility, working controls inside collapsed sections, and that opening/closing
 import { state } from '../state.js';
 import { registerSaveState } from '../persistence.js';
 import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
+import { setLanguage } from '../i18n.js';
 
 const rows = document.getElementById('rows');
 const summary = document.getElementById('summary');
@@ -748,6 +749,35 @@ async function run() {
         setSchemesSubview('build');
         debug.render();
         return 'route.color and S.colors follow the picker; Undo and Changes revert it; viewer picker is locked; line click opens the picker';
+    });
+
+    record('scheme editor labels, tool hints and tool status follow the language switch', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+        S.mode = 'metro';
+        S.selMode = 'routes';
+        S.checked.clear();
+        debug.render();
+        buildPanel.classList.remove('is-active');
+        editorPanel.classList.add('is-active');
+        setSchemesSubview('editor');
+        setLanguage('ru');
+        assert(document.querySelector('#schemeEditorSectionTools > summary').textContent.trim() === 'Инструменты правки', 'Editing tools summary must be Russian');
+        assert(document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').textContent.trim() === 'Выбор / перемещение', 'tool picker button must be Russian');
+        assert(document.getElementById('schemeEditorToolbar').getAttribute('aria-label') === 'Действия редактора схем', 'toolbar aria-label must be Russian');
+        document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').click();
+        assert(document.getElementById('schemeEditorToolHint').textContent.includes('Перетаскивайте остановки'), 'select tool hint must be Russian');
+        document.querySelector('#schemeToolPicker [data-scheme-tool="waypoint"]').click();
+        assert(document.getElementById('schemeEditorStatus').textContent.includes('Режим добавления путевых точек'), 'waypoint status must be Russian');
+        assert(document.getElementById('schemeEditorToolHint').textContent.includes('общую путевую точку'), 'waypoint tool hint must be Russian');
+        setLanguage('en');
+        assert(document.querySelector('#schemeEditorSectionTools > summary').textContent.trim() === 'Editing tools', 'summary must return to English');
+        assert(document.getElementById('schemeEditorToolHint').textContent.includes('Click a line segment to add one shared waypoint'), 'tool hint must return to English');
+        S.waypointAddMode = false; S.mode = 'geographic'; S.checked.clear(); S.metroGeojson = null; S.metroKey = null;
+        debug.render();
+        return 'section label, tool button, aria-label, tool hint and tool status translate; back to English';
     });
 
     result.mode = result.fail ? 'failed' : 'done';

@@ -171,6 +171,24 @@ check('sheet size and orientation labels are translated', () => {
     return `${Object.keys(expected).length} sheet labels`;
 });
 
+check('track modal labels and scheme editor hints are translated', () => {
+    const expected = {
+        'ui.geom.toolConnectors': ['Connectors', 'Соединения'],
+        'ui.geom.doubleTrackLabel': ['Double track (two parallel tracks; open ends allowed)', 'Два пути (две параллельные линии; открытые концы разрешены)'],
+        'ui.geom.crossovers': ['Crossovers:', 'Съезды:'],
+        'ui.geom.addCrossover': ['Add crossover', 'Добавить съезд'],
+        'ui.geom.connectorToolHint': ['Click a line end to turn its end loop on or off. Click the line to add a crossover. Click an existing loop or crossover to remove it.', 'Нажмите на конец линии, чтобы включить или выключить петлю на конце. Нажмите на линию, чтобы добавить съезд. Нажмите на существующую петлю или съезд, чтобы удалить их.'],
+        'ui.schemes.toolWaypointHint': ['Click a line segment to add one shared waypoint for all routes.', 'Нажмите на отрезок линии, чтобы добавить одну общую путевую точку для всех маршрутов.'],
+        'ui.schemes.status15': ['Waypoint addition mode. Click a line segment to add a waypoint.', 'Режим добавления путевых точек. Кликните по отрезку линии, чтобы добавить путевую точку.'],
+        'ui.schemes.status62': ['Transfer link style changed to {label}.', 'Стиль пересадочной связи изменён: {label}.'],
+    };
+    for (const [key, [en, ru]] of Object.entries(expected)) {
+        assert.equal(DICTIONARY.en[key], en, `en ${key} must be "${en}"`);
+        assert.equal(DICTIONARY.ru[key], ru, `ru ${key} must be "${ru}"`);
+    }
+    return `${Object.keys(expected).length} labels`;
+});
+
 check('missingKeys() reports a deleted translation', () => {
     const saved = DICTIONARY.ru['tab.map'];
     try {
