@@ -348,8 +348,8 @@ export function offsetShareFromPx(value, sheetWidth) {
     return Math.round((share + Number.EPSILON) * 1e6) / 1e6;
 }
 
-// Stable identity for the scheme currently on screen. Edits must not leak
-// from one route selection to another or between thermometer and geographic.
+// Legacy screen-state key. Kept only for the one-time copy of old localStorage
+// edits into a selection item; saved schemes use their own stable item id.
 export function schemeEditsKey(parts = {}) {
     if (parts.mode === 'thermometer') {
         return ['thermometer', parts.thermoKey || '', parts.collapse ? '1' : '0'].join('|');

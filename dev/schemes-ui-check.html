@@ -913,6 +913,64 @@ async function run() {
         return 'selection overrides clear; master edits and stored layout stay';
     });
 
+    record('open scheme id, not the screen key, decides which edits load', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const legacyKey = 'schemeEdits.v2';
+        const legacySentinel = JSON.stringify({ 'geographic|nonsense': { markers: { s1: { dx: 0.99 } } } });
+        const lib = normalizeSchemeLibrary({
+            version: 1,
+            master: { mode: 'geographic', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+            items: [
+                {
+                    id: 'sch_same_a', name: 'Same screen A', mode: 'geographic',
+                    routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    edits: { markers: { s1: { dx: 0.2, dy: 0.2 } } },
+                },
+                {
+                    id: 'sch_same_b', name: 'Same screen B', mode: 'geographic',
+                    routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    edits: { markers: { s1: { dx: 0.7, dy: 0.7 } } },
+                },
+            ],
+        });
+        state.currentUserRole = 'owner';
+        state.isViewingShared = false; state.isWorkspaceLocked = false;
+        localStorage.setItem(legacyKey, legacySentinel);
+        state.schemes = lib;
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_same_a';
+        debug.mountSchemesTab();
+        debug.openSchemeById('sch_same_a');
+        debug.render();
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.2) < 1e-9, 'first selection must load its own edits');
+        S.editedMarkers.s1.dx = 0.25;
+        debug.saveCurrentEdits();
+        debug.render();
+        document.querySelector('#schemeSelector [data-scheme-pick="sch_same_b"]').click();
+        assert(S.openSchemeId === 'sch_same_b', 'second selection with the same screen settings must open');
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.7) < 1e-9, 'second selection must load its own edits, not the first');
+        S.editedMarkers.s1.dx = 0.8;
+        debug.saveCurrentEdits();
+        debug.render();
+        document.querySelector('#schemeSelector [data-scheme-pick="sch_same_a"]').click();
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.25) < 1e-9, 'first selection must keep its own saved edit');
+        const a = state.schemes.items.find((item) => item.id === 'sch_same_a');
+        const b = state.schemes.items.find((item) => item.id === 'sch_same_b');
+        assert(Math.abs(a.edits.markers.s1.dx - 0.25) < 1e-9 && Math.abs(b.edits.markers.s1.dx - 0.8) < 1e-9, 'each selection must store edits under its own id');
+        assert(localStorage.getItem(legacyKey) === legacySentinel, 'saving schemes must not touch the old screen-key store');
+        localStorage.removeItem(legacyKey);
+        state.currentUserRole = prevRole;
+        S.editedMarkers = {}; S.manual = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+        state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+        debug.openSchemeById('master');
+        debug.render();
+        return 'two selections with the same screen state keep separate edits; old localStorage is untouched';
+    });
+
     record('viewer and guest handlers ignore settings and edit events in memory', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;

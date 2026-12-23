@@ -4102,6 +4102,8 @@ function saveOpenSchemeSettings() {
     persistWorkspace();
 }
 
+// Legacy screen-state key for the one-time localStorage migration only.
+// Open schemes load and save by their own id (openSchemeKey).
 function currentSchemeEditsKey() {
     return schemeEditsKey({
         mode: S.mode, thermoKey: S.thermoKey, collapse: S.collapse,
