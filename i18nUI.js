@@ -97,6 +97,7 @@ export const UI_PAIRS = [
     ['ui.schemes.changeColorDetail', '#{to} (was {from})', '#{to} (был {from})', 'code'],
     ['ui.schemes.schemeSelector', 'Scheme selector', 'Выбор схемы', 'code'],
     ['ui.schemes.masterScheme', 'Master scheme', 'Основная схема', 'code'],
+    ['ui.schemes.recoveredScheme', 'Recovered scheme', 'Восстановленная схема', 'code'],
     ['ui.schemes.missingRouteName', '{name} — removed', '{name} — удалён', 'code'],
     ['ui.schemes.createScheme', 'New scheme', 'Новая схема', 'code'],
     ['ui.schemes.renameScheme', 'Rename scheme', 'Переименовать схему', 'code'],

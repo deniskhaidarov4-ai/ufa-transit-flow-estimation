@@ -74,7 +74,6 @@ import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, 
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
-    migrateChainOrdersToNodeOrders,
 } from './routeOrder.js';
 import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
@@ -3774,14 +3773,7 @@ function readEditsStore() {
     return editsStore;
 }
 
-function writeEditsStore() {
-    try { localStorage.setItem(EDITS_STORAGE_KEY, JSON.stringify(readEditsStore())); } catch (e) {
-        console.warn('[schemes] Failed to save scheme edits:', e);
-    }
-}
-
 const NODE_ORDERS_KEY = 'schemeNodeOrders.v1';
-const LEGACY_CHAIN_ORDERS_KEY = 'schemeChainOrders.v1';
 let nodeOrdersStore = null;
 
 function readNodeOrdersStore() {
@@ -3794,81 +3786,6 @@ function readNodeOrdersStore() {
         console.warn('[schemes] Failed to load node marker orders:', e);
     }
     return nodeOrdersStore;
-}
-
-function writeNodeOrdersStore() {
-    try { localStorage.setItem(NODE_ORDERS_KEY, JSON.stringify(readNodeOrdersStore())); } catch (e) {
-        console.warn('[schemes] Failed to save node marker orders:', e);
-    }
-}
-
-function readSchemeNodeOrderEntry(key) {
-    const raw = readNodeOrdersStore()[key];
-    const orders = {};
-    if (raw && raw.orders && typeof raw.orders === 'object' && !Array.isArray(raw.orders)) {
-        for (const [nodeId, order] of Object.entries(raw.orders)) {
-            if (!Array.isArray(order)) continue;
-            const list = order.map(String).filter(Boolean);
-            if (list.length) orders[String(nodeId)] = [...new Set(list)];
-        }
-    }
-    const active = raw && raw.active && raw.active.start && raw.active.end
-        ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
-    return { orders, active };
-}
-
-function readLegacyChainEntry(key) {
-    try {
-        const parsed = JSON.parse(localStorage.getItem(LEGACY_CHAIN_ORDERS_KEY) || '{}');
-        const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed[key] : null;
-        if (!raw || !raw.chains || typeof raw.chains !== 'object' || Array.isArray(raw.chains)) return null;
-        const active = raw.active && raw.active.start && raw.active.end
-            ? { start: String(raw.active.start), end: String(raw.active.end) } : null;
-        return { chains: raw.chains, active };
-    } catch (e) {
-        return null;
-    }
-}
-
-function removeLegacyChainEntry(key) {
-    try {
-        const parsed = JSON.parse(localStorage.getItem(LEGACY_CHAIN_ORDERS_KEY) || '{}');
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Object.prototype.hasOwnProperty.call(parsed, key)) return;
-        delete parsed[key];
-        if (Object.keys(parsed).length) localStorage.setItem(LEGACY_CHAIN_ORDERS_KEY, JSON.stringify(parsed));
-        else localStorage.removeItem(LEGACY_CHAIN_ORDERS_KEY);
-    } catch (e) {
-        console.warn('[schemes] Failed to remove legacy chain orders:', e);
-    }
-}
-
-// Upgrade a scheme's old per-chain orders into per-node marker orders once the
-// Metro layout is available. The legacy entry is removed so a later reset does
-// not bring old orders back.
-function migrateLegacyChainOrders(key, graph = null) {
-    if (!key) return false;
-    const all = readNodeOrdersStore();
-    if (all[key]) {
-        removeLegacyChainEntry(key);
-        return false;
-    }
-    const legacy = readLegacyChainEntry(key);
-    if (!legacy) return false;
-    const g = graph || (S.metroGeojson && S.metroKey === metroCurrentKey() ? buildChainGraph(S.metroGeojson) : null);
-    if (!g) return false;
-    const orders = migrateChainOrdersToNodeOrders(legacy.chains, g, S.routeOrder || []);
-    const active = legacy.active && g.nodes.has(legacy.active.start) && g.nodes.has(legacy.active.end)
-        ? legacy.active : null;
-    if (Object.keys(orders).length || active) {
-        all[key] = { orders, active };
-        writeNodeOrdersStore();
-    }
-    removeLegacyChainEntry(key);
-    if (S.editSchemeKey === key) {
-        S.nodeOrders = orders;
-        S.chainBorders = active;
-    }
-    return true;
 }
 
 const MASTER_SCHEME_ID = 'master';
@@ -4277,7 +4194,7 @@ function migrateLegacyLocalStorage() {
         master: { mode: S.mode, settings: {}, edits: {} },
         items: [{
             id,
-            name: 'Recovered scheme',
+            name: t('ui.schemes.recoveredScheme'),
             mode: S.mode,
             routeRefs: currentSchemeRouteRefs(),
             view: currentSchemeViewSnapshot(currentSchemeSettingsSnapshot()),
