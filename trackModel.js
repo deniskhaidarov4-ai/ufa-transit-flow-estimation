@@ -151,7 +151,10 @@ function normalizeConnection(raw) {
     const at = raw.at === 'start' || raw.at === 'end' || raw.at === 'interior' ? raw.at : null;
     const chainageM = Number(raw.chainageM);
     if (!lineId || !at || !Number.isFinite(chainageM) || chainageM < 0) return null;
-    return { lineId, at, chainageM };
+    // side +1 or -1 places the point on that track of a double track target line.
+    const out = { lineId, at, chainageM };
+    if (raw.side === 1 || raw.side === -1) out.side = raw.side;
+    return out;
 }
 
 export function newTrackNodeId() {

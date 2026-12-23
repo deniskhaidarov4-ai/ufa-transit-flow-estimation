@@ -925,7 +925,7 @@ export function moveNodeInLine(line, nodeIndex, lat, lon, curveRule, routeSpeedK
 // Split one segment by inserting a point on it. A straight splits into two straights.
 // A curve splits at any point, including inside a transition spiral, into two tangent curves
 // that keep the path of the original curve.
-export function insertNodeOnLine(line, segmentIndex, lat, lon, curveRule, routeSpeedKmH = 20) {
+export function insertNodeOnLine(line, segmentIndex, lat, lon, curveRule, routeSpeedKmH = 20, options = {}) {
     const nodes = line && Array.isArray(line.nodes) ? line.nodes : null;
     const segments = line && Array.isArray(line.segments) ? line.segments : null;
     if (!nodes || !segments || segmentIndex < 0 || segmentIndex >= segments.length) {
@@ -935,7 +935,9 @@ export function insertNodeOnLine(line, segmentIndex, lat, lon, curveRule, routeS
     if (!before.ok) return { ok: false, reason: before.errors.map(e => e.message).join(' ') };
     const old = segments[segmentIndex];
     const info = before.segments[segmentIndex];
-    const snap = projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH);
+    const snap = options.axisOnly
+        ? projectPointOnAxis(line, curveRule, lat, lon, routeSpeedKmH)
+        : projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH);
     if (!snap.ok) return { ok: false, reason: snap.reason };
     if (old.kind === 'straight') {
         const node = { id: makeTrackId('n'), lat: snap.lat, lon: snap.lon };
@@ -1983,7 +1985,8 @@ export function syncRouteStopsWithLines(route, stopDb, curveRules, trackLines, r
 
 // Nearest point on a line to a location, by distance along the sampled geometry. On a double
 // track line the stop attaches to the closer track (right on a tie); chainage stays centreline.
-export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
+// With axisOnly a double track line is read on its centreline, between the two tracks.
+function projectOnLine(line, curveRule, lat, lon, routeSpeedKmH, prebuiltGeometry, axisOnly) {
     const geometry = prebuiltGeometry || buildTrackGeometry(line, curveRule, routeSpeedKmH);
     if (!geometry.ok) return { ok: false, reason: geometry.errors.map(e => e.message).join(' ') };
     const pts = geometry.polyline;
@@ -1993,7 +1996,7 @@ export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20,
     const doubleTrack = line && line.doubleTrack === true;
     const half = DOUBLE_TRACK_SPACING_M / 2;
     // Right track first so an exactly centred stop takes the right-hand side.
-    const bases = doubleTrack ? [half, -half] : [0];
+    const bases = doubleTrack && !axisOnly ? [half, -half] : [0];
     let best = null;
     let chain = 0;
     for (let i = 1; i < pts.length; i++) {
@@ -2015,7 +2018,7 @@ export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20,
             if (!best || d < best.distanceM - 1e-9) {
                 best = {
                     distanceM: d, foot, chainageM: chain + t * segLen,
-                    side: doubleTrack ? (base > 0 ? 1 : -1) : 0
+                    side: doubleTrack && !axisOnly ? (base > 0 ? 1 : -1) : 0
                 };
             }
         }
@@ -2023,4 +2026,14 @@ export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20,
     }
     const [la, lo] = proj.toLatLon(best.foot);
     return { ok: true, lat: la, lon: lo, chainageM: best.chainageM, distanceM: best.distanceM, side: best.side };
+}
+
+export function projectStopOnLine(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    return projectOnLine(line, curveRule, lat, lon, routeSpeedKmH, prebuiltGeometry, false);
+}
+
+// Nearest point on the line axis (its centreline). Line connections use this point: two double
+// track lines join where their axes cross, between the tracks of both lines.
+export function projectPointOnAxis(line, curveRule, lat, lon, routeSpeedKmH = 20, prebuiltGeometry = null) {
+    return projectOnLine(line, curveRule, lat, lon, routeSpeedKmH, prebuiltGeometry, true);
 }

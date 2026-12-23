@@ -28,7 +28,7 @@ import {
     normalizeRouteStopPositions, normalizeTrackLines, normalizeLineStops, lineStopOf, routeDesignSpeedKmH
 } from './trackModel.js';
 import {
-    buildTrackGeometry, pointAtChainage, projectStopOnLine, validateDependentLines, lineClosureProblems,
+    buildTrackGeometry, pointAtChainage, projectStopOnLine, projectPointOnAxis, validateDependentLines, lineClosureProblems,
     lineTrackPolylines, isLoopGeometry, lineIsClosedLoop, lineEndLoopsOf, lineEndConnectorPolylines, lineCrossoverPolylines,
     DOUBLE_TRACK_LOOP_DEPTH_M, DOUBLE_TRACK_LOOP_FLARE_M, DOUBLE_TRACK_LOOP_OFFSET_M, DOUBLE_TRACK_CROSSOVER_LENGTH_M,
     cleanEndLoopConfig, cleanCrossoverList,
@@ -375,7 +375,7 @@ function refreshLineStopChainages(targetLine) {
     }
 }
 
-function cleanConnection(connection, selfId = null, mode = null) {
+function cleanConnection(connection, selfId = null, mode = null, selfDoubleTrack = false) {
     if (!connection || typeof connection !== 'object') return null;
     const lineId = typeof connection.lineId === 'string' ? connection.lineId.trim() : '';
     if (!lineId || lineId === selfId) return null;
@@ -386,13 +386,28 @@ function cleanConnection(connection, selfId = null, mode = null) {
         ? connection.at : null;
     const chainageM = Number(connection.chainageM);
     if (!at || !Number.isFinite(chainageM) || chainageM < 0) return null;
-    return { lineId, at, chainageM };
+    const out = { lineId, at, chainageM };
+    // A track side belongs to a track-to-track join only. Two double track lines join axis to axis.
+    const bothDouble = selfDoubleTrack === true && target.doubleTrack === true;
+    if (!bothDouble && (connection.side === 1 || connection.side === -1)) out.side = connection.side;
+    return out;
 }
 
 // The shared point comes from the other line's current geometry, not from a stored near copy.
-function connectionPoint(connection, targetLine = null) {
+function connectionPoint(connection, targetLine = null, activeDoubleTrack = false) {
     const target = targetLine || (connection && findTrackLine(connection.lineId));
     if (!connection || !target) return null;
+    const mode = normalizeMode(target.mode);
+    const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
+    const bothDouble = activeDoubleTrack === true && target.doubleTrack === true;
+    const side = !bothDouble && (connection.side === 1 || connection.side === -1) ? connection.side : 0;
+    // A track-to-track connection on a double track target keeps its track side.
+    if (side !== 0) {
+        const chainageM = connection.at === 'start' ? 0
+            : connection.at === 'end' ? Number.MAX_SAFE_INTEGER : connection.chainageM;
+        const moved = pointAtChainage(target, rule, chainageM, defaultSpeed(mode), side);
+        return moved.ok ? { lat: moved.lat, lon: moved.lon } : null;
+    }
     const nodes = Array.isArray(target.nodes) ? target.nodes : [];
     if (connection.at === 'start' && nodes[0]) {
         return { lat: Number(nodes[0].lat), lon: Number(nodes[0].lon) };
@@ -401,8 +416,6 @@ function connectionPoint(connection, targetLine = null) {
         const n = nodes[nodes.length - 1];
         return { lat: Number(n.lat), lon: Number(n.lon) };
     }
-    const mode = normalizeMode(target.mode);
-    const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
     const moved = pointAtChainage(target, rule, connection.chainageM, defaultSpeed(mode));
     return moved.ok ? { lat: moved.lat, lon: moved.lon } : null;
 }
@@ -435,10 +448,10 @@ function syncConnectedLines(hostLine) {
         for (let i = 0; i < other.nodes.length; i++) {
             const node = other.nodes[i];
             if (!node || !node.connection) continue;
-            const cleaned = cleanConnection(node.connection, other.id, otherMode);
+            const cleaned = cleanConnection(node.connection, other.id, otherMode, other.doubleTrack === true);
             if (!cleaned) { delete node.connection; continue; }
             if (cleaned.lineId !== hostLine.id) continue;
-            const pt = connectionPoint(cleaned, hostLine);
+            const pt = connectionPoint(cleaned, hostLine, other.doubleTrack === true);
             if (!pt) { delete node.connection; continue; }
             const coordsChanged = Number(node.lat) !== pt.lat || Number(node.lon) !== pt.lon;
             node.connection = cleaned;
@@ -490,16 +503,16 @@ function otherLineConnectionAt(node) {
 }
 
 // Keep a node at the same point on another line when the editor loads.
-function alignLoadedConnections(nodes, segments, selfId, mode) {
+function alignLoadedConnections(nodes, segments, selfId, mode, selfDoubleTrack = false) {
     const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
     const speed = defaultSpeed(mode);
     let line = { nodes, segments };
     for (let i = 0; i < line.nodes.length; i++) {
         const node = line.nodes[i];
         if (!node.connection) continue;
-        const cleaned = cleanConnection(node.connection, selfId, mode);
+        const cleaned = cleanConnection(node.connection, selfId, mode, selfDoubleTrack);
         if (!cleaned) { delete node.connection; continue; }
-        const pt = connectionPoint(cleaned);
+        const pt = connectionPoint(cleaned, null, selfDoubleTrack);
         if (!pt) { delete node.connection; continue; }
         line.nodes[i].connection = cleaned;
         if (Math.abs(Number(node.lat) - pt.lat) < 1e-12 && Math.abs(Number(node.lon) - pt.lon) < 1e-12) continue;
@@ -559,16 +572,22 @@ function findLineSnap(lat, lon) {
     if (!best) return null;
     const mode = normalizeMode(best.line.mode);
     const rule = RULE_MODES.includes(mode) ? ruleFor(mode) : null;
-    const snap = projectStopOnLine(best.line, rule, best.lat, best.lon, defaultSpeed(mode));
+    // Two double track lines join axis to axis (between their tracks). When either line is a
+    // single track, the join stays track to track.
+    const useAxis = !!(editor && editor.doubleTrack === true && best.line.doubleTrack === true);
+    const snap = useAxis
+        ? projectPointOnAxis(best.line, rule, best.lat, best.lon, defaultSpeed(mode))
+        : projectStopOnLine(best.line, rule, best.lat, best.lon, defaultSpeed(mode));
     const pointLat = snap.ok ? snap.lat : best.lat;
     const pointLon = snap.ok ? snap.lon : best.lon;
     const chainageM = snap.ok ? snap.chainageM : 0;
+    const side = snap.ok && !useAxis && (snap.side === 1 || snap.side === -1) ? snap.side : 0;
     return {
         dist: best.dist,
         lat: pointLat,
         lon: pointLon,
         line: best.line,
-        connection: { lineId: best.line.id, at: best.which, chainageM }
+        connection: { lineId: best.line.id, at: best.which, chainageM, ...(side ? { side } : {}) }
     };
 }
 
@@ -1331,7 +1350,10 @@ function renderMapPreview(geometry, options = {}) {
         if (!pointTool || !hostOptions.length) continue;
         const snapOnHost = (latlng) => {
             if (!latlng) return null;
-            const snap = projectStopOnLine(line, currentRule(), latlng.lat, latlng.lng, editor.speedKmH);
+            const useAxis = editor.doubleTrack === true && line.doubleTrack === true;
+            const snap = useAxis
+                ? projectPointOnAxis(line, currentRule(), latlng.lat, latlng.lng, editor.speedKmH)
+                : projectStopOnLine(line, currentRule(), latlng.lat, latlng.lng, editor.speedKmH);
             return snap.ok ? { lat: snap.lat, lon: snap.lon } : null;
         };
         let snapMarker = null;
@@ -1930,7 +1952,7 @@ function loadEditor({ mode, existing }) {
     let nodes = existing && Array.isArray(existing.nodes) ? clone(existing.nodes) : [];
     let segments = existing && Array.isArray(existing.segments) ? clone(existing.segments) : [];
     if (existing && nodes.length) {
-        const aligned = alignLoadedConnections(nodes, segments, existing.id, wanted);
+        const aligned = alignLoadedConnections(nodes, segments, existing.id, wanted, existing.doubleTrack === true);
         nodes = aligned.nodes;
         segments = aligned.segments;
     }
@@ -2376,28 +2398,37 @@ function addHostJunctionNodes(activeLine) {
         if (!connection || !connection.lineId) continue;
         const host = findTrackLine(connection.lineId);
         if (!host || host.id === activeLine.id || normalizeMode(host.mode) !== mode) continue;
-        const mPerLon = METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(Number(node.lat) * Math.PI / 180));
+        const useAxis = activeLine.doubleTrack === true && host.doubleTrack === true;
+        const snap = useAxis
+            ? projectPointOnAxis(host, hostRule, node.lat, node.lon, hostSpeed)
+            : projectStopOnLine(host, hostRule, node.lat, node.lon, hostSpeed);
+        if (!snap.ok || snap.distanceM > 1) {
+            problems.push(`• ${host.name || host.id}: ${t('ui.geom.connectionNotOnLine')}`);
+            continue;
+        }
+        // The host node always sits on the host axis, so the host shape keeps its centreline.
+        const axisSnap = useAxis ? snap : projectPointOnAxis(host, hostRule, node.lat, node.lon, hostSpeed);
+        if (!axisSnap.ok) {
+            problems.push(`• ${host.name || host.id}: ${t('ui.geom.connectionNotOnLine')}`);
+            continue;
+        }
+        const mPerLon = METERS_PER_DEG_LAT * Math.max(0.01, Math.cos(Number(axisSnap.lat) * Math.PI / 180));
         const hasNode = (host.nodes || []).some(n =>
-            Math.hypot((Number(n.lon) - Number(node.lon)) * mPerLon, (Number(n.lat) - Number(node.lat)) * METERS_PER_DEG_LAT) <= 0.5);
+            Math.hypot((Number(n.lon) - Number(axisSnap.lon)) * mPerLon, (Number(n.lat) - Number(axisSnap.lat)) * METERS_PER_DEG_LAT) <= 0.5);
         if (hasNode) continue;
         const geometry = buildTrackGeometry({ nodes: host.nodes, segments: host.segments }, hostRule, hostSpeed);
         if (!geometry.ok) {
             problems.push(`• ${host.name || host.id}: ${geometry.errors.map(e => e.message).join(' ')}`);
             continue;
         }
-        const snap = projectStopOnLine(host, hostRule, node.lat, node.lon, hostSpeed);
-        if (!snap.ok || snap.distanceM > 1) {
-            problems.push(`• ${host.name || host.id}: ${t('ui.geom.connectionNotOnLine')}`);
-            continue;
-        }
         let segIndex = 0;
         for (const info of geometry.segments) {
-            if (snap.chainageM >= info.startChainageM - 1e-6 && snap.chainageM <= info.endChainageM + 1e-6) {
+            if (axisSnap.chainageM >= info.startChainageM - 1e-6 && axisSnap.chainageM <= info.endChainageM + 1e-6) {
                 segIndex = info.index;
                 break;
             }
         }
-        const inserted = insertNodeOnLine({ nodes: host.nodes, segments: host.segments }, segIndex, snap.lat, snap.lon, hostRule, hostSpeed);
+        const inserted = insertNodeOnLine({ nodes: host.nodes, segments: host.segments }, segIndex, axisSnap.lat, axisSnap.lon, hostRule, hostSpeed, { axisOnly: true });
         if (!inserted.ok) {
             problems.push(`• ${host.name || host.id}: ${inserted.reason}`);
             continue;
@@ -2433,9 +2464,9 @@ async function saveTrackEditor(options = {}) {
         let lat = Number(node.lat), lon = Number(node.lon);
         let connection = null;
         if (node.connection) {
-            connection = cleanConnection(node.connection, editor.lineId, mode);
+            connection = cleanConnection(node.connection, editor.lineId, mode, editor.doubleTrack === true);
             if (connection) {
-                const pt = connectionPoint(connection);
+                const pt = connectionPoint(connection, null, editor.doubleTrack === true);
                 if (pt) { lat = pt.lat; lon = pt.lon; }
                 else connection = null;
             }

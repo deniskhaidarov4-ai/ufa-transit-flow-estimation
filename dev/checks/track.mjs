@@ -13,7 +13,7 @@ import {
     TRACK_MODES, RULE_MODES
 } from '../../trackModel.js';
 import {
-    buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, pointAtChainage,
+    buildTrackGeometry, routeCurveCapKmH, projectStopOnLine, projectPointOnAxis, pointAtChainage,
     validateDependentLines, moveNodeInLine, insertNodeOnLine, solveCurveRadiusForTangentPoint,
     defaultSpiralM, convertCornerLineToSegments, curveProfileRadiusM, MAX_CURVE_RADIUS_M,
     lineClosureProblems, lineIsClosedLoop, customRoutePathResolver,
@@ -1274,6 +1274,89 @@ check('route switch problems name the broken switch for the UI and save validati
     assert.equal(missing[0].toLineId, 'B');
     assert.equal(routeLineSequenceOf({ lineId: 'A' })[0].lineId, 'A', 'the sequence reader keeps legacy routes');
     return 'valid switch silent; missing node/connection/gap/line named with boundary';
+});
+
+check('double track: a line connection joins the host axis between its two tracks', () => {
+    const rule = { ...defaultCurveRules().tram, transitionSeconds: 0 };
+    const host = {
+        id: 'host_d', name: 'Host double', mode: 'tram', doubleTrack: true,
+        nodes: [node(0, 0, 'h1'), node(1000, 0, 'h2')],
+        segments: [straight('h1', 'h2', 'hs')]
+    };
+    const geometry = buildTrackGeometry(host, rule, 20);
+    assert.equal(geometry.ok, true, 'the host line must build');
+    const tracks = lineTrackPolylines(host, geometry);
+    const trackFirst = tracks[1][0], trackLast = tracks[1][tracks[1].length - 1];
+    const clickLatLon = [(trackFirst[0] + trackLast[0]) / 2, (trackFirst[1] + trackLast[1]) / 2];
+    const onTrack = projectStopOnLine(host, rule, clickLatLon[0], clickLatLon[1], 20);
+    assert.equal(onTrack.ok, true, 'a stop still snaps to a track');
+    assert.ok(Math.abs((onTrack.lat - node(500, 0).lat) * M_PER_LAT) > 1, 'a stop sits on one of the tracks');
+    const axis = projectPointOnAxis(host, rule, clickLatLon[0], clickLatLon[1], 20);
+    assert.equal(axis.ok, true, 'the connection snaps to the axis');
+    assert.ok(Math.abs((axis.lat - node(500, 0).lat) * M_PER_LAT) < 0.01,
+        `the connection point must be on the centreline between the tracks, got ${(axis.lat - node(500, 0).lat) * M_PER_LAT} m`);
+    assert.ok(Math.abs(axis.chainageM - 500) < 1, `chainage stays centreline 500 m, got ${axis.chainageM}`);
+    assert.ok(Math.abs(axis.distanceM - DOUBLE_TRACK_SPACING_M / 2) < 0.05,
+        `the axis is half the track spacing from the clicked track, got ${axis.distanceM} m`);
+    const dependent = {
+        id: 'dep_d', name: 'Connected double', mode: 'tram', doubleTrack: true,
+        nodes: [{ ...node(500, 0, 'd1'), connection: { lineId: host.id, at: 'interior', chainageM: axis.chainageM } },
+            node(500, 500, 'd2')],
+        segments: [straight('d1', 'd2', 'ds')]
+    };
+    const dependentGeometry = buildTrackGeometry(dependent, rule, 20);
+    assert.equal(dependentGeometry.ok, true, 'the connected double line must build');
+    const depTracks = lineTrackPolylines(dependent, dependentGeometry);
+    const shared = node(500, 0);
+    assert.ok(Math.abs((depTracks[0][0][1] - shared.lon) * M_PER_LON) > 1
+        && Math.abs((depTracks[1][0][1] - shared.lon) * M_PER_LON) > 1,
+        'the connected line tracks sit either side of the shared axis point at the joint');
+    assert.ok(Math.abs((depTracks[0][0][1] + depTracks[1][0][1]) / 2 - shared.lon) * M_PER_LON < 0.05,
+        'the joint lies midway between the tracks of the connected line');
+    const depAxis = projectPointOnAxis(dependent, rule, shared.lat, shared.lon, 20);
+    assert.ok(depAxis.ok && depAxis.distanceM < 0.05 && Math.abs(depAxis.chainageM) < 0.05,
+        'the shared point is on the axis of the connected line too');
+    return 'connection on the host centreline, midway between the tracks of both lines; stops still use a track';
+});
+
+check('double track: join is axis to axis only when both lines are double track', () => {
+    const rule = { ...defaultCurveRules().tram, transitionSeconds: 0 };
+    const host = {
+        id: 'host_d2', name: 'Host double two', mode: 'tram', doubleTrack: true,
+        nodes: [node(0, 0, 'h1'), node(1000, 0, 'h2')],
+        segments: [straight('h1', 'h2', 'hs')]
+    };
+    const mid = node(500, 0);
+    const axis = projectPointOnAxis(host, rule, mid.lat, mid.lon, 20);
+    const track = projectStopOnLine(host, rule, mid.lat, mid.lon, 20);
+    assert.ok(axis.ok && axis.distanceM < 0.05, 'the axis point lies on the centreline');
+    assert.ok(track.ok && Math.abs(track.distanceM - DOUBLE_TRACK_SPACING_M / 2) < 0.05,
+        'the track point lies on one host track');
+    assert.ok(track.side === 1 || track.side === -1, 'the track snap names its side');
+    const sidePoint = pointAtChainage(host, rule, 500, 20, track.side);
+    assert.ok(Math.abs((sidePoint.lat - track.lat) * M_PER_LAT) < 0.05
+        && Math.abs((sidePoint.lon - track.lon) * M_PER_LON) < 0.05,
+        'the stored track side gives the same point on the host track');
+    const split = insertNodeOnLine(host, 0, axis.lat, axis.lon, rule, 20, { axisOnly: true });
+    assert.equal(split.ok, true, split.reason);
+    const junction = split.line.nodes[1];
+    assert.ok(Math.abs((junction.lat - mid.lat) * M_PER_LAT) < 0.01, 'the host junction node stays on the axis');
+    const after = buildTrackGeometry(split.line, rule, 20);
+    assert.ok(after.ok && Math.abs(after.lengthM - 1000) < 0.5, 'the host line keeps its length, so it has no kink');
+    const dep = {
+        id: 'dep_s2', name: 'Dep single', mode: 'tram',
+        nodes: [
+            { ...node(500, 500, 'd1'), lat: track.lat, lon: track.lon,
+                connection: { lineId: host.id, at: 'interior', chainageM: 500, side: track.side } },
+            node(500, 1000, 'd2')
+        ],
+        segments: [straight('d1', 'd2', 'ds')]
+    };
+    const normalized = normalizeTrackLines([host, dep]);
+    assert.equal(normalized.length, 2, 'both lines stay valid');
+    assert.equal(normalized[1].nodes[0].connection.side, track.side, 'normalisation keeps the track side');
+    assert.deepEqual(normalizeTrackLines(normalized), normalized, 'a second normalisation pass keeps the side');
+    return 'both double track: axis point; one single track: host track point with side kept';
 });
 
 check('double track: open ends are allowed and the two tracks share the centreline chainage', () => {
