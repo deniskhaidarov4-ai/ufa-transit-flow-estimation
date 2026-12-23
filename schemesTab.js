@@ -64,7 +64,10 @@ import {
     sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
     stampChangesNewestFirst,
+    normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
+import { canEditRole } from './globalRoles.js';
+import { saveWorkspace } from './persistence.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -96,6 +99,8 @@ const S = {
     checked: new Set(),              // Schemes-only checklist; starts empty on purpose
 
     colors: {},
+
+    colorEdits: {},
 
     focalStopId: null,
 
@@ -730,7 +735,39 @@ function metroInputKey(entries) {
 
 function metroRoutesKey() {
 
-    return `${S.mode || ''}::` + [...S.checked].sort().map((k) => `${k}:${S.colors[k] || ''}`).join('|');
+    return metroRoutesKeyFor(S.mode, S.checked);
+
+}
+
+function metroColorMap() {
+
+    const out = {};
+
+    for (const op of Object.keys(state.operators || {})) {
+
+        const routes = (state.operators[op] || {}).routes || {};
+
+        for (const name of Object.keys(routes)) {
+
+            const key = `${op}||${name}`;
+
+            const route = routes[name];
+
+            const color = normalizeRouteColor((S.colors && S.colors[key]) || (route && route.color) || '');
+
+            if (color) out[key] = color;
+
+        }
+
+    }
+
+    return out;
+
+}
+
+function recolorMetro(geojson) {
+
+    return recolorMetroGeojson(geojson, metroColorMap());
 
 }
 
@@ -1114,7 +1151,7 @@ function render() {
 
             populateRouteOrderList();
 
-            const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+            const orderedGeojson = recolorMetro(applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders));
 
             const renderResult = renderMetro(host, orderedGeojson, {
 
@@ -1756,7 +1793,7 @@ function editorSvgExport() {
 
 function metroSvgExport() {
 
-    const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+    const orderedGeojson = recolorMetro(applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders));
 
     const out = renderMetro(document.createElement('div'), orderedGeojson, {
 
@@ -2099,6 +2136,7 @@ function wireEvents() {
 
         const t = e.target;
 
+        if (t.dataset?.schemeColor) { changeRouteColor(t.dataset.schemeColor, t.value); return; }
         if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
         else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
         else if (t.dataset?.schemeSegmentStyle) setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
@@ -2514,7 +2552,7 @@ function wireEvents() {
 
         } else if (t.dataset?.schemeColor) {
 
-            S.colors[t.dataset.schemeColor] = t.value.replace(/^#/, ''); render();
+            changeRouteColor(t.dataset.schemeColor, t.value);
 
         } else if (t.dataset?.schemeStyle) {
             setRouteStyle(t.dataset.schemeStyle, t.value);
@@ -2602,7 +2640,10 @@ function wireEvents() {
 
         } else if (t.dataset?.schemeColor) {
 
-            S.colors[t.dataset.schemeColor] = t.value.replace(/^#/, '');
+            if (canEditRouteColor()) {
+                const preview = normalizeRouteColor(t.value);
+                if (preview) S.colors[t.dataset.schemeColor] = preview;
+            }
 
         }
 
@@ -3753,6 +3794,92 @@ function saveCurrentEdits() {
     writeEditsStore();
 }
 
+// Route colour (item 11). The colour is a workspace field (route.color), not a scheme edit.
+// S.colors follows it so the open scheme redraws at once.
+function routeBySchemeKey(key) {
+    const s = String(key == null ? '' : key);
+    const sep = s.indexOf('||');
+    if (sep < 0) return null;
+    const op = s.slice(0, sep);
+    const rte = s.slice(sep + 2);
+    const route = (((state.operators || {})[op] || {}).routes || {})[rte];
+    if (!route) return null;
+    return { op, rte, route };
+}
+
+function canEditRouteColor() {
+    if (!canEditRole(state.currentUserRole)) return false;
+    if (state.isViewingShared || state.isWorkspaceLocked) return false;
+    return true;
+}
+
+function applyRouteColorValue(key, color) {
+    const hit = routeBySchemeKey(key);
+    if (!hit) return false;
+    const clean = normalizeRouteColor(color);
+    if (clean) { hit.route.color = clean; S.colors[key] = clean; }
+    else { delete hit.route.color; delete S.colors[key]; }
+    return true;
+}
+
+function saveRouteColorWorkspace() {
+    saveWorkspace();
+    try {
+        if (typeof window !== 'undefined') { window.updateUI?.(); window.drawAllRoutes?.(); }
+    } catch (err) { /* the map is not on this page */ }
+}
+
+function changeRouteColor(key, value) {
+    if (!canEditRouteColor()) return false;
+    const hit = routeBySchemeKey(key);
+    if (!hit) return false;
+    const after = normalizeRouteColor(value);
+    if (!after) return false;
+    const before = typeof hit.route.color === 'string' ? hit.route.color : '';
+    if (after === normalizeRouteColor(before)) return false;
+    pushEditHistory();
+    S.colorEdits = routeColorEditsAfter(S.colorEdits, key, before, after);
+    applyRouteColorValue(key, after);
+    saveRouteColorWorkspace();
+    render();
+    return true;
+}
+
+function revertColorEdit(key) {
+    const entry = S.colorEdits && S.colorEdits[key];
+    if (!entry) return false;
+    const next = { ...(S.colorEdits || {}) };
+    delete next[key];
+    S.colorEdits = next;
+    applyRouteColorValue(key, entry.from || '');
+    saveRouteColorWorkspace();
+    return true;
+}
+
+// A click on a line in the Editor selects that route and opens its colour picker.
+function focusEditorRouteColor(key) {
+    if (!key) return;
+    if (!routeBySchemeKey(key)) return;
+    const section = document.getElementById('schemeEditorSectionLineStyles');
+    if (section) section.open = true;
+    S.colorFocusKey = key;
+    renderRouteChecklists();
+    const host = document.getElementById('schemeEditorLineStyleList');
+    let input = null;
+    if (host) {
+        for (const el of host.querySelectorAll('[data-scheme-color]')) {
+            if (el.getAttribute('data-scheme-color') === key) { input = el; break; }
+        }
+    }
+    if (input) {
+        try { input.scrollIntoView({ block: 'nearest' }); } catch (err) { /* noop */ }
+        if (!input.disabled) {
+            try { input.focus({ preventScroll: true }); } catch (err) { /* noop */ }
+            try { input.showPicker?.(); } catch (err) { /* noop */ }
+        }
+    }
+}
+
 function editHistorySnapshot() {
 
     return {
@@ -3767,6 +3894,7 @@ function editHistorySnapshot() {
         geometryEdits: sanitizeGeometryEdits(S.geometryEdits),
         transferLinks: JSON.parse(JSON.stringify(S.transferLinks || [])),
         directionArrows: JSON.parse(JSON.stringify(S.directionArrows || [])),
+        colorEdits: JSON.parse(JSON.stringify(S.colorEdits || {})),
 
     };
 
@@ -3793,6 +3921,17 @@ function restoreEditSnapshot(snap) {
     S.geometryEdits = sanitizeGeometryEdits(snap && snap.geometryEdits);
     S.transferLinks = sanitizeTransferLinks(snap && snap.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(snap && snap.directionArrows);
+    const previousColorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
+    const targetColorEdits = snap && snap.colorEdits && typeof snap.colorEdits === 'object' ? JSON.parse(JSON.stringify(snap.colorEdits)) : {};
+    const colorKeys = new Set([...Object.keys(previousColorEdits), ...Object.keys(targetColorEdits)]);
+    let routeColorsChanged = false;
+    for (const colorKey of colorKeys) {
+        const entry = targetColorEdits[colorKey];
+        if (entry) routeColorsChanged = applyRouteColorValue(colorKey, entry.to) || routeColorsChanged;
+        else if (previousColorEdits[colorKey]) routeColorsChanged = applyRouteColorValue(colorKey, previousColorEdits[colorKey].from || '') || routeColorsChanged;
+    }
+    S.colorEdits = targetColorEdits;
+    if (routeColorsChanged) saveRouteColorWorkspace();
     S.selectedStopEndpoints = [];
     S.transferFrom = null;
     saveCurrentEdits();
@@ -4120,6 +4259,14 @@ function resetAllEdits() {
     if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
     if (hasTransfer) S.transferLinks = [];
     if (hasDirectionArrows) S.directionArrows = [];
+    const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
+    if (Object.keys(colorEdits).length) {
+        for (const [colorKey, entry] of Object.entries(colorEdits)) {
+            if (entry) applyRouteColorValue(colorKey, entry.from || '');
+        }
+        S.colorEdits = {};
+        saveRouteColorWorkspace();
+    }
     saveCurrentEdits();
     render();
     setStatus('All edits reset.');
@@ -4135,6 +4282,15 @@ function collectEditorChanges() {
     const changes = [];
     const edits = S.editedMarkers || {};
     const nameOf = (key) => markerDisplayName(root, key) || shortId(key);
+    for (const [key, entry] of Object.entries(S.colorEdits || {})) {
+        if (!entry || !entry.to) continue;
+        const row = allRouteRows().find((r) => r.key === key);
+        changes.push({
+            kind: 'color', key,
+            label: t('ui.schemes.changeColorLabel', { route: row ? `${row.op} · ${row.name}` : key }),
+            detail: t('ui.schemes.changeColorDetail', { to: entry.to, from: entry.from ? `#${entry.from}` : '—' }),
+        });
+    }
     for (const [key, edit] of Object.entries(edits)) {
         if (!edit || typeof edit !== 'object' || !Object.keys(edit).length) continue;
         const isWp = markerIsWaypoint(root, key) || !!(S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta && S.editorGeometryMeta.waypointMeta[key]);
@@ -4267,6 +4423,11 @@ function revertEditorChange(kind, key) {
         if (S.selectedTransferLink && String(S.selectedTransferLink) === String(k)) S.selectedTransferLink = null;
     } else if (kind === 'direction') {
         S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
+    } else if (kind === 'color') {
+        if (!revertColorEdit(k)) {
+            if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+            return;
+        }
     } else {
         if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
         return;
@@ -4462,7 +4623,7 @@ function renderEditorCanvas() {
         const curKey = metroCurrentKey();
         S.editorGeometryMeta = null;
         if (S.metroGeojson && S.metroKey === curKey) {
-            const orderedGeojson = applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders);
+            const orderedGeojson = recolorMetro(applyNodeOrdersToGeojson(S.metroGeojson, S.routeOrder, S.nodeOrders));
             const built = buildEditorGeometry(orderedGeojson, S.geometryEdits);
             S.editorGeometryMeta = {
                 segmentMeta: built.segmentMeta,
@@ -4470,7 +4631,11 @@ function renderEditorCanvas() {
                 edgeMeta: built.edgeMeta,
                 baseGeojson: orderedGeojson,
             };
-            const rr = renderMetro(host, built.geojson, builderOptions({ markerSlots: markerSlotsByStop(S.editedMarkers), markerRows: markerRowsByStop(S.editedMarkers), showWaypoints: true, editorGeometry: true }));
+            const rr = renderMetro(host, built.geojson, builderOptions({
+                markerSlots: markerSlotsByStop(S.editedMarkers), markerRows: markerRowsByStop(S.editedMarkers),
+                showWaypoints: true, editorGeometry: true,
+                onRouteClick: (routeId) => { if (activeEditorTool() === 'select') focusEditorRouteColor(routeId); },
+            }));
             if (rr) {
                 S.editorProject = typeof rr.project === 'function' ? rr.project : null;
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
@@ -5494,7 +5659,16 @@ function editorLineStyleRowsHtml() {
         ? rows.filter((r) => r.key === S.thermoKey)
         : rows.filter((r) => S.checked.has(r.key));
     if (!active.length) return '<div class="scheme-note">No routes in this scheme yet.</div>';
-    return active.map((r) => `<div class="scheme-route-row"><span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>${routeStyleControlHtml(r)}</div>`).join('');
+    const locked = canEditRouteColor() ? '' : ` disabled title="${esc(t('ui.schemes.colorLocked'))}"`;
+    return active.map((r) => {
+        const color = normalizeRouteColor(r.color) || '0d6efd';
+        const picked = S.colorFocusKey === r.key ? ' is-color-target' : '';
+        return `<div class="scheme-route-row${picked}" data-editor-route-row="${esc(r.key)}">`
+            + `<span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>`
+            + `<label class="scheme-route-color-label"><span>${esc(t('ui.schemes.color'))}</span>`
+            + `<input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(color)}" aria-label="${esc(t('ui.schemes.routeColorAria', { name: r.name }))}"${locked}></label>`
+            + `${routeStyleControlHtml(r)}</div>`;
+    }).join('');
 }
 
 function routeFilterValue() {
@@ -5539,7 +5713,7 @@ function routeRowHtml(r, destByKey) {
         <span class="scheme-route-style-label">${esc(styleLabel)}${perSegment ? ' · split' : ''}</span>
         <button type="button" class="scheme-route-edit-btn" data-scheme-route-toggle="${esc(r.key)}" aria-expanded="${expanded ? 'true' : 'false'}" aria-label="Color and line style for ${esc(r.op)} · ${esc(r.name)}" title="Color and line style">⚙</button>
         <div class="scheme-route-settings" data-scheme-route-settings="${esc(r.key)}"${expanded ? '' : ' hidden'}>
-          <label class="scheme-route-color-label"><span>Color</span><input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(color)}" aria-label="Route colour ${esc(r.name)}"></label>
+          <label class="scheme-route-color-label"><span>${esc(t('ui.schemes.color'))}</span><input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(normalizeRouteColor(color) || '0d6efd')}" aria-label="${esc(t('ui.schemes.routeColorAria', { name: r.name }))}"${canEditRouteColor() ? '' : ` disabled title="${esc(t('ui.schemes.colorLocked'))}"`}></label>
           ${routeStyleControlHtml(r)}
         </div>
       </div>`;

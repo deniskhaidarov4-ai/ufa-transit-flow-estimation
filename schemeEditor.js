@@ -357,6 +357,60 @@ export function stampChangesNewestFirst(changes, prev) {
     return { changes: keyed.map((k) => k.change), stamps, seq };
 }
 
+// Route colour helpers (item 11): one colour per route. The workspace route.color is the
+// stored value (six hex digits, no '#'), and the open scheme keeps the same value in S.colors.
+export function normalizeRouteColor(color) {
+    const raw = String(color == null ? '' : color).trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{6}$/.test(raw)) return raw.toLowerCase();
+    if (/^[0-9a-fA-F]{3}$/.test(raw)) return raw.toLowerCase().split('').map((c) => c + c).join('');
+    return '';
+}
+
+// Colour edits made in this session: key -> { from, to }. `from` is the original workspace colour
+// ('' when the route had none). Picking the original back drops the entry.
+export function routeColorEditsAfter(edits, key, from, to) {
+    const next = { ...(edits && typeof edits === 'object' ? edits : {}) };
+    const before = normalizeRouteColor(from);
+    const after = normalizeRouteColor(to);
+    if (!key || !after) return next;
+    const current = next[key] && typeof next[key] === 'object' ? next[key] : null;
+    const original = current ? normalizeRouteColor(current.from) : before;
+    if (after === original) delete next[key];
+    else next[key] = { from: original, to: after };
+    return next;
+}
+
+// Metro keys take no colour: a colour change is a redraw, never a layout rebuild.
+export function metroRoutesKeyFor(mode, checked) {
+    return `${mode || ''}::` + [...(checked || [])].map(String).sort().join('|');
+}
+
+// Recolour the line records of a Metro GeoJSON before a redraw. Line ids, order and coordinates
+// stay as they are; only lines whose route has a colour in `colorsByKey` change.
+export function recolorMetroGeojson(geojson, colorsByKey) {
+    if (!geojson || !Array.isArray(geojson.features)) return geojson;
+    const colors = colorsByKey && typeof colorsByKey === 'object' ? colorsByKey : {};
+    let changed = false;
+    const features = geojson.features.map((f) => {
+        const lines = f && f.properties && Array.isArray(f.properties.lines) ? f.properties.lines : null;
+        if (!lines || !lines.length) return f;
+        let lineChanged = false;
+        const nextLines = lines.map((line) => {
+            const key = String(line && line.id != null ? line.id : '');
+            const color = normalizeRouteColor(colors[key] || '');
+            if (!color) return line;
+            const hex = `#${color}`;
+            if (String((line && line.color) || '').toLowerCase() === hex) return line;
+            lineChanged = true;
+            return { ...line, color: hex };
+        });
+        if (!lineChanged) return f;
+        changed = true;
+        return { ...f, properties: { ...f.properties, lines: nextLines } };
+    });
+    return changed ? { ...geojson, features } : geojson;
+}
+
 const CAPSULE_ROTATION_STEP_DEG = 15;
 
 function normalizeRotationDeg(deg) {

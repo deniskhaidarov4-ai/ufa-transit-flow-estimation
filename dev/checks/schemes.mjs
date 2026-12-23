@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -2208,6 +2208,41 @@ check('changes list order: newest change is first and keeps its place', () => {
     const empty = stampChangesNewestFirst([], { stamps: {}, seq: 0 });
     assert.deepEqual(empty, { changes: [], stamps: {}, seq: 0 });
     return 'newest first, stable, a changed row moves to top';
+});
+
+check('route colour helpers: one colour, colour-free metro key, redraw recolour', () => {
+    assert.equal(normalizeRouteColor('#00AA55'), '00aa55');
+    assert.equal(normalizeRouteColor(' 0a5 '), '00aa55', 'short hex expands to six digits');
+    assert.equal(normalizeRouteColor('not-a-colour'), '', 'a non-colour is rejected');
+    let edits = routeColorEditsAfter({}, 'Op||1', '0d6efd', '#00aa55');
+    assert.deepEqual(edits, { 'Op||1': { from: '0d6efd', to: '00aa55' } });
+    edits = routeColorEditsAfter(edits, 'Op||1', '00aa55', '123456');
+    assert.deepEqual(edits, { 'Op||1': { from: '0d6efd', to: '123456' } }, 'second change keeps the original colour');
+    assert.deepEqual(routeColorEditsAfter(edits, 'Op||1', '123456', '#0d6efd'), {}, 'picking the original back clears the edit');
+    assert.deepEqual(routeColorEditsAfter({}, 'Op||1', '', '00aa55'), { 'Op||1': { from: '', to: '00aa55' } });
+    const k1 = metroRoutesKeyFor('metro', new Set(['Op||1', 'Op||2']));
+    const k2 = metroRoutesKeyFor('metro', new Set(['Op||2', 'Op||1']));
+    assert.equal(k1, k2, 'the metro key does not depend on order');
+    assert.ok(!/0d6efd|00aa55/i.test(k1), 'the metro key carries no colour');
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            { type: 'Feature', geometry: { type: 'Point', coordinates: [0, 0] }, properties: { id: 's1' } },
+            { type: 'Feature', geometry: { type: 'LineString', coordinates: [[0, 0], [1, 1]] }, properties: { id: 'seg', from: 's1', to: 's2', lines: [
+                { id: 'Op||1', label: '1', color: '#0d6efd' },
+                { id: 'Op||2', label: '2', color: '#e03131' },
+            ] } },
+        ],
+    };
+    const recol = recolorMetroGeojson(gj, { 'Op||1': '00aa55' });
+    const lines = recol.features[1].properties.lines;
+    assert.equal(lines.find((l) => l.id === 'Op||1').color, '#00aa55', 'matching line takes the new colour');
+    assert.equal(lines.find((l) => l.id === 'Op||2').color, '#e03131', 'other routes keep their colour');
+    assert.deepEqual(recol.features[1].geometry, gj.features[1].geometry, 'layout coordinates do not change');
+    assert.equal(recol.features[1].properties.id, 'seg', 'edge id does not change');
+    assert.equal(gj.features[1].properties.lines[0].color, '#0d6efd', 'input geojson is not mutated');
+    assert.equal(recolorMetroGeojson(gj, {}), gj, 'no colour change returns the same object');
+    return 'normalise, edit map, colour-free key, line recolour without layout change';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

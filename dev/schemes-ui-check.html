@@ -36,6 +36,7 @@ visibility, working controls inside collapsed sections, and that opening/closing
 
 <script type="module">
 import { state } from '../state.js';
+import { registerSaveState } from '../persistence.js';
 import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 
 const rows = document.getElementById('rows');
@@ -660,6 +661,93 @@ async function run() {
         setSchemesSubview('build');
         debug.render();
         return 'Editor and Build sheet selects share one state; edits stay; thermometer hides the section';
+    });
+
+    record('route colour picker writes route.color, Undo and Changes revert it, role gate and line click', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevShared = state.isViewingShared;
+        const prevLocked = state.isWorkspaceLocked;
+        state.currentUserRole = 'owner'; state.isViewingShared = false; state.isWorkspaceLocked = false;
+        let saveCalls = 0;
+        registerSaveState(() => { saveCalls += 1; });
+        const modeSel = document.getElementById('schemeModeSel');
+        modeSel.value = 'geographic';
+        modeSel.dispatchEvent(new Event('change', { bubbles: true }));
+        S.checked = new Set(['TestOp||T1']);
+        S.colorEdits = {};
+        S.colorFocusKey = null;
+        S.editHistory = { undo: [], redo: [] };
+        const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+        buildPanel.classList.remove('is-active'); editorPanel.classList.add('is-active');
+        setSchemesSubview('editor');
+        document.getElementById('schemeEditorSectionLineStyles').open = true;
+        debug.render();
+        const route = state.operators.TestOp.routes.T1;
+        const pick = () => [...document.querySelectorAll('#schemeEditorLineStyleList [data-scheme-color]')].find((el) => el.getAttribute('data-scheme-color') === 'TestOp||T1');
+        let input = pick();
+        assert(input, 'Editor route list must have a colour picker');
+        assert(!input.disabled, 'owner must be able to change the colour');
+        assert(input.value.toLowerCase() === '#0d6efd', `picker starts at the route colour, got ${input.value}`);
+        input.value = '#00aa55';
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(route.color === '00aa55', 'picker must write route.color');
+        assert(S.colors['TestOp||T1'] === '00aa55', 'picker must set S.colors to the same value');
+        assert(saveCalls >= 1, 'colour change must save the workspace');
+        const changesHost = document.getElementById('schemeChangesList');
+        assert(changesHost.querySelector('[data-revert-kind="color"]'), 'colour change must add a Changes list row');
+        assert(/00aa55/i.test(changesHost.textContent), 'Changes row must show the new colour');
+        document.getElementById('schemeUndoBtn').click();
+        assert(route.color === '0d6efd', `Undo must restore the old colour, got ${route.color}`);
+        assert(!S.colorEdits || !Object.keys(S.colorEdits).length, 'Undo must clear the colour change');
+        assert(!changesHost.querySelector('[data-revert-kind="color"]'), 'Undo must clear the Changes row');
+        document.getElementById('schemeRedoBtn').click();
+        assert(route.color === '00aa55', 'Redo must reapply the colour');
+        const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="color"]');
+        assert(revertBtn, 'colour change row must come back after Redo');
+        revertBtn.click();
+        assert(route.color === '0d6efd', 'Changes revert must write the previous route.color back');
+        assert(S.colors['TestOp||T1'] === '0d6efd', 'Changes revert must write S.colors back');
+        const buildInput = document.querySelector('#schemeRouteList [data-scheme-color="TestOp||T1"]');
+        assert(buildInput, 'Build route row must keep its colour input');
+        buildInput.value = '#123456';
+        buildInput.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(route.color === '123456', 'Build colour input must write route.color too');
+        assert(S.colors['TestOp||T1'] === '123456', 'Build colour input must set S.colors too');
+        document.getElementById('schemeUndoBtn').click();
+        assert(route.color === '0d6efd', 'Undo must restore the Build colour change too');
+        state.currentUserRole = 'viewer';
+        debug.render();
+        input = pick();
+        assert(input && input.disabled, 'a viewer must not get an editable colour picker');
+        input.value = '#ff0000';
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        assert(route.color === '0d6efd', 'a viewer colour change must not write route.color');
+        state.currentUserRole = prevRole; state.isViewingShared = prevShared; state.isWorkspaceLocked = prevLocked;
+        // A click on a line selects the route and opens its colour picker.
+        S.mode = 'metro'; S.selMode = 'routes'; S.checked = new Set(['TestOp||T1']);
+        S.metroRevision = 0; S.metroKey = 'metro::TestOp||T1||rev:0';
+        S.metroGeojson = { type: 'FeatureCollection', features: [
+            { type: 'Feature', geometry: { type: 'Point', coordinates: [55.95, 54.73] }, properties: { id: 's1', station_id: 's1', station_label: 'Alpha', label: 'Alpha', waypoint: false, routeIds: ['TestOp||T1'] } },
+            { type: 'Feature', geometry: { type: 'Point', coordinates: [55.96, 54.74] }, properties: { id: 's2', station_id: 's2', station_label: 'Beta', label: 'Beta', waypoint: false, routeIds: ['TestOp||T1'] } },
+            { type: 'Feature', geometry: { type: 'LineString', coordinates: [[55.95, 54.73], [55.96, 54.74]] }, properties: { id: 'seg_s1__s2', from: 's1', to: 's2', lines: [{ id: 'TestOp||T1', label: 'T1', color: '#0d6efd' }] } },
+        ] };
+        debug.render();
+        document.getElementById('schemeEditorSectionLineStyles').open = false;
+        const edge = document.querySelector('#schemeEditCanvas polyline.metro-edge');
+        assert(edge, 'metro editor must draw an editable line');
+        edge.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        assert(document.getElementById('schemeEditorSectionLineStyles').open === true, 'a line click must open the Line styles section');
+        const pickedInput = pick();
+        assert(pickedInput && pickedInput.closest('.scheme-route-row')?.classList.contains('is-color-target'), 'the clicked route row must be marked as selected');
+        S.mode = 'geographic'; S.metroGeojson = null; S.metroKey = null; S.colorFocusKey = null; S.checked.clear();
+        S.editHistory = { undo: [], redo: [] };
+        editorPanel.classList.remove('is-active'); buildPanel.classList.add('is-active');
+        setSchemesSubview('build');
+        debug.render();
+        return 'route.color and S.colors follow the picker; Undo and Changes revert it; viewer picker is locked; line click opens the picker';
     });
 
     result.mode = result.fail ? 'failed' : 'done';
