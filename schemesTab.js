@@ -113,8 +113,12 @@ const S = {
     bold: false,
 
     labelRotation: 60,
+    labelAngle: null,
+    labelDx: 0,
+    labelDy: 0,
 
     stripParen: false,
+    showSegmentLabels: true,
 
     collapse: true,
 
@@ -1115,7 +1119,9 @@ function render() {
 
                 fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
-                labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
+                labelRotation: S.labelRotation, labelAngle: S.labelAngle,
+                labelDx: S.labelDx, labelDy: S.labelDy,
+                manual: S.manual, sheetSize: S.sheetSize,
                 sheetOrientation: S.sheetOrientation,
 
                 showMarks: S.showMarks, lineSpacing: S.lineSpacing,
@@ -1413,6 +1419,25 @@ function syncVisibility() {
     const collapseT = document.getElementById('schemeCollapse');
 
     if (collapseT) collapseT.checked = S.collapse;
+
+    const segmentLabelsT = document.getElementById('schemeSegmentLabels');
+    if (segmentLabelsT) segmentLabelsT.checked = S.showSegmentLabels !== false;
+    const labelAngleAuto = document.getElementById('schemeLabelAngleAuto');
+    const labelAngleSlider = document.getElementById('schemeLabelAngle');
+    const labelAngleVal = document.getElementById('schemeLabelAngleVal');
+    const globalLabelAngle = S.labelAngle != null && Number.isFinite(Number(S.labelAngle))
+        ? ((Number(S.labelAngle) % 360) + 360) % 360 : null;
+    if (labelAngleAuto) labelAngleAuto.checked = globalLabelAngle == null;
+    if (labelAngleSlider) labelAngleSlider.value = String(globalLabelAngle == null ? 0 : globalLabelAngle);
+    if (labelAngleVal) labelAngleVal.textContent = globalLabelAngle == null ? 'auto' : `${globalLabelAngle}°`;
+    const labelDxEl = document.getElementById('schemeLabelDx');
+    const labelDyEl = document.getElementById('schemeLabelDy');
+    const labelDxVal = document.getElementById('schemeLabelDxVal');
+    const labelDyVal = document.getElementById('schemeLabelDyVal');
+    if (labelDxEl) labelDxEl.value = String(Number(S.labelDx) || 0);
+    if (labelDyEl) labelDyEl.value = String(Number(S.labelDy) || 0);
+    if (labelDxVal) labelDxVal.textContent = `${Number(S.labelDx) || 0} px`;
+    if (labelDyVal) labelDyVal.textContent = `${Number(S.labelDy) || 0} px`;
 
     const osmE = document.getElementById('schemeOsmEmbed');
 
@@ -1716,7 +1741,9 @@ function metroSvgExport() {
 
         fontFamily: effectiveFont(), fontSize: S.fontSize, bold: S.bold,
 
-        labelRotation: S.labelRotation, manual: S.manual, sheetSize: S.sheetSize,
+        labelRotation: S.labelRotation, labelAngle: S.labelAngle,
+        labelDx: S.labelDx, labelDy: S.labelDy,
+        manual: S.manual, sheetSize: S.sheetSize,
         sheetOrientation: S.sheetOrientation,
         markerSlots: markerSlotsByStop(S.editedMarkers),
         markerRows: markerRowsByStop(S.editedMarkers),
@@ -2389,6 +2416,15 @@ function wireEvents() {
 
             S.stripParen = t.checked; render();
 
+        } else if (t.id === 'schemeSegmentLabels') {
+            S.showSegmentLabels = !!t.checked; render();
+        } else if (t.id === 'schemeLabelAngleAuto') {
+            const slider = document.getElementById('schemeLabelAngle');
+            const value = ((Math.round((Number(slider ? slider.value : 0) || 0) / 15) * 15) % 360 + 360) % 360;
+            S.labelAngle = t.checked ? null : value;
+            const val = document.getElementById('schemeLabelAngleVal');
+            if (val) val.textContent = S.labelAngle == null ? 'auto' : `${value}°`;
+            render();
         } else if (t.id === 'schemeBadgeSE') {
 
             S.showBadges.se = t.checked; render();
@@ -2510,6 +2546,21 @@ function wireEvents() {
 
             render();
 
+        } else if (t.id === 'schemeLabelAngle') {
+            const value = ((Math.round((Number(t.value) || 0) / 15) * 15) % 360 + 360) % 360;
+            S.labelAngle = value;
+            const autoEl = document.getElementById('schemeLabelAngleAuto');
+            if (autoEl) autoEl.checked = false;
+            const v = document.getElementById('schemeLabelAngleVal');
+            if (v) v.textContent = `${value}°`;
+            render();
+        } else if (t.id === 'schemeLabelDx' || t.id === 'schemeLabelDy') {
+            const isX = t.id === 'schemeLabelDx';
+            const value = Number(t.value) || 0;
+            if (isX) S.labelDx = value; else S.labelDy = value;
+            const v = document.getElementById(isX ? 'schemeLabelDxVal' : 'schemeLabelDyVal');
+            if (v) v.textContent = `${value} px`;
+            render();
         }
 
         else if (t.id === 'schemeFirstN') {
@@ -3207,17 +3258,15 @@ function wireEvents() {
                 if (!p) return;
                 const { layout, originalSlot, startCoord } = markerDrag;
                 let target = markerDrag.targetSlot;
-                if (layout.rows > 1 && layout.cells && Object.keys(layout.cells).length) {
-                    // Multi-row packed grid: pick the nearest cell in local x/y.
+                if (layout.rows > 1) {
+                    // Fixed multi-row slot grid: target any cell, empty ones too.
                     const lx = (p.x - layout.origin.x) * layout.axis.x + (p.y - layout.origin.y) * layout.axis.y;
                     const ly = -(p.x - layout.origin.x) * layout.axis.y + (p.y - layout.origin.y) * layout.axis.x;
-                    let bestDist = Infinity;
-                    for (const [rid, cell] of Object.entries(layout.cells)) {
-                        const slot = Number(layout.slots[rid]);
-                        if (!Number.isFinite(slot) || !cell) continue;
-                        const d = Math.hypot(lx - cell.x, ly - cell.y);
-                        if (d < bestDist) { bestDist = d; target = Math.round(slot); }
-                    }
+                    const cols = Math.max(1, Number(layout.cols) || Number(layout.count) || 1);
+                    const spacing = Number(layout.spacing) > 0 ? Number(layout.spacing) : 8;
+                    const col = Math.max(0, Math.min(cols - 1, Math.round(lx / spacing + (cols - 1) / 2)));
+                    const row = Math.max(0, Math.min(layout.rows - 1, Math.round(ly / spacing)));
+                    target = row * cols + col;
                 } else {
                     const center = (layout.count - 1) / 2;
                     const startPos = startCoord / layout.spacing + center;
@@ -4772,6 +4821,10 @@ function builderOptions(extra = {}) {
         bold: S.bold,
 
         labelRotation: S.labelRotation,
+        labelAngle: S.labelAngle,
+        labelDx: S.labelDx,
+        labelDy: S.labelDy,
+        showSegmentLabels: S.showSegmentLabels !== false,
 
         stripParen: S.mode === 'metro' ? false : S.stripParen,
 
@@ -5019,7 +5072,9 @@ function controlsHtml() {
 
       <select id="schemeThermoSel" aria-label="Thermometer route"></select>
 
-      <label><input type="checkbox" id="schemeCollapse" checked> Collapse same-place stops, line limited to end stops</label></div>
+      <label><input type="checkbox" id="schemeCollapse" checked> Collapse same-place stops, line limited to end stops</label>
+
+      <label><input type="checkbox" id="schemeSegmentLabels" checked> Show segment duration and length</label></div>
 
     <div id="schemeGeoRow" style="display:none; flex-direction:column; gap:10px;">
 
@@ -5107,6 +5162,18 @@ function controlsHtml() {
       <div class="scheme-field"><span class="scheme-field-label">Text rotation inside labels: <span id="schemeLabelRotationVal">${S.labelRotation}°</span></span>
 
         <input type="range" id="schemeLabelRotation" min="0" max="345" step="15" value="${S.labelRotation}" aria-label="Text rotation inside labels"></div>
+
+      <div class="scheme-field"><span class="scheme-field-label">Labels (all stops)</span>
+        <div class="scheme-note">Label angle, text rotation and nudges below apply to every stop in the scheme. Per-stop settings in the Editor tab override the angle and text rotation.</div>
+        <div class="scheme-field"><span class="scheme-field-label">Label rotation around markers: <span id="schemeLabelAngleVal">${S.labelAngle == null ? 'auto' : `${S.labelAngle}°`}</span></span>
+          <input type="range" id="schemeLabelAngle" min="0" max="345" step="15" value="${S.labelAngle == null ? 0 : S.labelAngle}" aria-label="Label rotation around markers for all stops">
+          <label><input type="checkbox" id="schemeLabelAngleAuto"${S.labelAngle == null ? ' checked' : ''}> Auto-place labels by side</label>
+        </div>
+        <div class="scheme-field"><span class="scheme-field-label">Label nudge X (all stops): <span id="schemeLabelDxVal">${S.labelDx} px</span></span>
+          <input type="range" id="schemeLabelDx" min="-40" max="40" step="2" value="${S.labelDx}" aria-label="Label nudge X for all stops"></div>
+        <div class="scheme-field"><span class="scheme-field-label">Label nudge Y (all stops): <span id="schemeLabelDyVal">${S.labelDy} px</span></span>
+          <input type="range" id="schemeLabelDy" min="-40" max="40" step="2" value="${S.labelDy}" aria-label="Label nudge Y for all stops"></div>
+      </div>
 
       <span id="schemeParenRow"><label><input type="checkbox" id="schemeStripParen"> Remove parenthetical text from stop names</label></span>
 

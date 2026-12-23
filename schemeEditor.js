@@ -840,12 +840,17 @@ function applyMetroSpacingEdit(el, editRot) {
     }
     const pill = typeof el.querySelector === 'function' ? el.querySelector('rect.metro-stop-pill') : null;
     if (pill && shapes.length) {
-        const xs = shapes.map((shape) => metroShapeLocalCenter(shape).x);
+        const centers = shapes.map((shape) => metroShapeLocalCenter(shape));
+        const xs = centers.map((c) => c.x);
+        const ys = centers.map((c) => c.y);
         const minX = Math.min(...xs), maxX = Math.max(...xs);
+        const minY = Math.min(...ys), maxY = Math.max(...ys);
         const th = num(pill.getAttribute('height')) || 10.2;
         const len = th + (maxX - minX);
         const centerX = (minX + maxX) / 2;
+        const centerY = (minY + maxY) / 2;
         pill.setAttribute('x', fmt(centerX - len / 2));
+        pill.setAttribute('y', fmt(centerY - th / 2));
         pill.setAttribute('width', fmt(len));
     }
 }
@@ -1429,6 +1434,7 @@ export function metroMarkerLayout(group) {
         axis: { x: Math.cos(rad), y: Math.sin(rad) },
         spacing,
         count,
+        cols: count,
         rows,
         slots,
         cells,

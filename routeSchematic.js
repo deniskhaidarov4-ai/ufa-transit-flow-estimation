@@ -234,6 +234,10 @@ function baseOptions(options = {}) {
         showMarks: { ends: true, seams: true, ticks: true, interchange: true, ...(options.showMarks || {}) },
         showSegmentLabels: options.showSegmentLabels !== false,
         labelRotation: ((Number(options.labelRotation) || 0) % 360 + 360) % 360,
+        labelAngle: options.labelAngle != null && Number.isFinite(Number(options.labelAngle))
+            ? ((Number(options.labelAngle) % 360) + 360) % 360 : null,
+        labelDx: Number(options.labelDx) || 0,
+        labelDy: Number(options.labelDy) || 0,
         stripParen: !!options.stripParen,
         manual: options.manual || {},
         backgroundImage: options.backgroundImage || null,
@@ -332,8 +336,9 @@ export function placeLabels(nodes, options) {
         const h = fs * 1.3;
         const r = node.radius || 5;
         const baseRotation = manual.rotation != null ? (((Number(manual.rotation) || 0) % 360) + 360) % 360 : (o.metroLabels ? 0 : (o.labelRotation || 0));
-        const manualLabelAngle = manual.labelRotation != null && Number.isFinite(Number(manual.labelRotation))
-            ? ((Number(manual.labelRotation) % 360) + 360) % 360 : null;
+        const angleRaw = manual.labelRotation != null ? manual.labelRotation : o.labelAngle;
+        const manualLabelAngle = angleRaw != null && Number.isFinite(Number(angleRaw))
+            ? ((Number(angleRaw) % 360) + 360) % 360 : null;
         let rotation = baseRotation;
         const glyphRect = { x1: node.x - r - 2, y1: node.y - r - 2, x2: node.x + r + 2, y2: node.y + r + 2 };
         const aabbFor = (tx, ty, rect, cosR, sinR) => {
@@ -445,13 +450,15 @@ export function placeLabels(nodes, options) {
             }
         }
         if (best && !(gated && (!text || manual.hiddenLabel))) placed.push(best.rect);
+        const nudgeX = Number(o.labelDx) || 0;
+        const nudgeY = Number(o.labelDy) || 0;
         out[idx] = {
             key: node.key, stopId: node.stopId, stopIds: node.stopIds, text, label,
             tag: manual.tag || '', side: manual.side || 'auto',
             hiddenLabel: !!manual.hiddenLabel, highlight: !!manual.highlight,
             rotation,
             labelRotation: manualLabelAngle,
-            x: best ? best.tx : node.x, y: best ? best.ty : node.y,
+            x: (best ? best.tx : node.x) + nudgeX, y: (best ? best.ty : node.y) + nudgeY,
             anchor: best ? best.anchor : 'start', resolvedSide: best ? best.side : 'right',
             rect: best ? best.rect : null,
             nodeX: node.x, nodeY: node.y,

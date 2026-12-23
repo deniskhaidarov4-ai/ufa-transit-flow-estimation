@@ -238,6 +238,9 @@ check('thermometer shows segment minutes/km and S/E/R badges only when set', () 
     assert.ok(out.svg.includes('>S<') && out.svg.includes('>E<') && out.svg.includes('>R<'));
     const noBadges = buildThermometer(loopEntry, ctx, { showBadges: { se: false, relief: false } });
     assert.ok(!noBadges.svg.includes('>S<'));
+    const noSegLabels = buildThermometer(loopEntry, ctx, { showSegmentLabels: false });
+    assert.ok(!noSegLabels.svg.includes('class="segment-label"'), 'switching segment labels off hides duration and length');
+    assert.ok(!noSegLabels.svg.includes('4′'), 'duration text is gone when segment labels are off');
 });
 
 check('geographic bundles shared links with different offsets', () => {
@@ -332,6 +335,24 @@ check('label rotation: global default, manual override; stripParen drops (text)'
     assert.ok(th.svg.includes('rotate(60 '), 'rotated label transform in thermometer svg');
     const nx = buildGeographic([loopEntry], ctx, { stripParen: true });
     assert.ok(nx.svg.includes('>Бета<') && !nx.svg.includes('(север)'), 'parenthesis stripped in geographic labels');
+    // Global label controls (Build tab): angle around marker and nudge apply to every stop.
+    const basePos = placeLabels(
+        [{ key: 'beta', stopId: 'beta', label: 'Бета', x: 100, y: 100, radius: 5 }],
+        { fontSize: 13, labelRotation: 0 },
+    )[0];
+    const nudged = placeLabels(
+        [{ key: 'beta', stopId: 'beta', label: 'Бета', x: 100, y: 100, radius: 5 }],
+        { fontSize: 13, labelRotation: 0, labelDx: 12, labelDy: -8 },
+    )[0];
+    assert.equal(nudged.x, basePos.x + 12, 'global label nudge X moves labels for all stops');
+    assert.equal(nudged.y, basePos.y - 8, 'global label nudge Y moves labels for all stops');
+    const angled = placeLabels(
+        [{ key: 'beta', stopId: 'beta', label: 'Бета', x: 100, y: 100, radius: 5 }],
+        { fontSize: 13, labelRotation: 0, labelAngle: 90 },
+    )[0];
+    assert.equal(angled.labelRotation, 90, 'global label angle is recorded');
+    assert.ok(angled.y > basePos.y + 10, '90° places the label below the marker');
+    assert.ok(Math.abs(angled.x - 100) < 1e-6, '90° keeps the label centred under the marker');
 });
 
 check('label rotation: marker angle and text rotation are independent', () => {
@@ -636,13 +657,22 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
     assert.deepEqual(clean.f, { markerRows: 3 }, 'capsule marker rows round and keep values above one');
     assert.equal(clean.g, undefined, 'one row is the default and is not stored');
     assert.deepEqual(clean.h, { markerRows: 8 }, 'capsule marker rows clamp to 8');
-    const grid = capsuleMarkerGrid(7, 3);
-    assert.equal(grid.rows, 3, 'seven markers in three rows');
-    assert.deepEqual(grid.rowCounts, [3, 2, 2], 'rows differ by at most one and stay balanced');
-    assert.equal(grid.positions.length, 7, 'one cell per marker with no empty cells');
-    assert.deepEqual(grid.positions.map(p => [p.x, p.y]), [[-1, -1], [0, -1], [1, -1], [-0.5, 0], [0.5, 0], [-0.5, 1], [0.5, 1]], 'each row is centred and packed row-major');
-    assert.deepEqual(capsuleMarkerGrid(4, 4).rowCounts, [1, 1, 1, 1], 'four markers in four rows make one centred column');
-    assert.equal(capsuleMarkerGrid(1, 3).rows, 1, 'a single marker stays one row');
+    const oneRow = capsuleMarkerGrid(5, 1);
+    assert.equal(oneRow.rows, 1, 'five markers in one row');
+    assert.equal(oneRow.cols, 5, 'one column per marker');
+    assert.deepEqual(oneRow.rowCounts, [5], 'one row of five slots');
+    assert.equal(oneRow.positions.length, 5, 'one row has one cell per marker');
+    assert.deepEqual(oneRow.positions.map((p) => [p.x, p.y]), [[-2, 0], [-1, 0], [0, 0], [1, 0], [2, 0]], 'one row is centred on the stop axis');
+    const twoRows = capsuleMarkerGrid(5, 2);
+    assert.equal(twoRows.rows, 2, 'five markers in two rows');
+    assert.equal(twoRows.cols, 5, 'columns stay one per marker');
+    assert.equal(twoRows.capacity, 10, 'two rows of five make a 2x5 grid');
+    assert.deepEqual(twoRows.rowCounts, [5, 5], 'both rows keep all five columns');
+    assert.equal(twoRows.positions.length, 10, 'a 2x5 grid has ten cells');
+    assert.deepEqual(twoRows.positions.slice(0, 5).map((p) => [p.x, p.y]), [[-2, 0], [-1, 0], [0, 0], [1, 0], [2, 0]], 'the first five slots stay on row 0');
+    assert.deepEqual(twoRows.positions.slice(5).map((p) => [p.x, p.y]), [[-2, 1], [-1, 1], [0, 1], [1, 1], [2, 1]], 'extra rows add empty cells below');
+    assert.deepEqual(capsuleMarkerGrid(4, 4).rowCounts, [4, 4, 4, 4], 'four markers in four rows make a 4x4 grid');
+    assert.equal(capsuleMarkerGrid(1, 3).rows, 3, 'the row setting still defines the grid rows');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
 });
