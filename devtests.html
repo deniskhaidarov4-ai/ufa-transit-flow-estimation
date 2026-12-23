@@ -6121,9 +6121,11 @@ async function roadPathSuites() {
             const initial = await service.request('ra||rb', { force: true });
             assert(initial === false, 'initial immediate retries must fail before later retries');
             let timeoutId = null;
+            // Hidden tabs throttle timers, so the same 20/60/180 ms sequence can
+            // take about 7 s there. Give the retry chain enough time to recover.
             const recovered = await Promise.race([
                 success.then(() => true),
-                new Promise(resolve => { timeoutId = setTimeout(() => resolve(false), 3000); })
+                new Promise(resolve => { timeoutId = setTimeout(() => resolve(false), 20000); })
             ]);
             clearTimeout(timeoutId);
             assert(recovered, 'the later retry did not recover');
