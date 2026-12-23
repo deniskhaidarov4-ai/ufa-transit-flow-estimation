@@ -24,7 +24,7 @@ const {
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
     alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
     segmentAngleFromHorizontalDeg,
-    snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor,
+    snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
 } = await import('../../schemeGeometry.js');
 const {
     sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle,
@@ -1092,6 +1092,23 @@ check('scheme editor: capsule shape follows the square end-stop markers inside i
     applyEditsToSvg(toSquare.root, { S: { markerShapes: { R1: 'square' } } });
     assert.equal(toSquare.pill.getAttribute('rx'), '2.20', 'capsule becomes square-ended when a route marker turns into a square');
     assert.ok(toSquare.group.classes.includes('stop-end'), 'end-stop class appears when a route marker turns into a square');
+});
+
+check('scheme editor: multi-row capsule outline keeps inter-row steps straight', () => {
+    const rects = [
+        { x: 0, y: 0, width: 30, height: 10 },
+        { x: 20, y: 9, width: 10, height: 10 },
+    ];
+    const d = roundedRectUnionPath(rects, 5);
+    const arcs = d.match(/A/g) || [];
+    assert.equal(arcs.length, 5, `expected 5 outer rounded corners, got ${arcs.length}`);
+    assert.ok(d.startsWith('M0 5A5 5 0 0 1 5 0'), 'top-left outer corner is rounded');
+    assert.ok(d.includes('L25 0A5 5 0 0 1 30 5'), 'top edge stays straight into the rounded right corner');
+    assert.ok(d.includes('L20 10L5 10'), 'inner step between rows stays straight into a sharp concave corner');
+    assert.ok(!d.includes('A5 5 0 0 1 20 10'), 'concave inter-row corner must not be rounded');
+    const square = roundedRectUnionPath(rects, 2.2);
+    assert.equal((square.match(/A/g) || []).length, 5, 'square-ended capsule keeps all outer corners with the small radius');
+    assert.ok(square.includes('A2.2 2.2'), 'small corner radius is applied');
 });
 
 check('scheme editor: tilted capsules spread their markers and pill by the trig factor', () => {

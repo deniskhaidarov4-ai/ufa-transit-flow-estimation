@@ -5,7 +5,7 @@
 // borders and hover/click info. No external library.
 
 import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
-import { capsuleSpacingFactor } from './schemeGeometry.js';
+import { capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
 import { capsuleMarkerGrid } from './routeOrder.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -877,31 +877,22 @@ export function renderMetro(container, geojson, options = {}) {
         if (p.bidirectional) glyph.classList.add('is-bidirectional');
         glyph.setAttribute('data-marker-rows', String(capsule.rows || 1));
         if (bodyRects && bodyRects.length > 1) {
-          // Multi-row capsule: draw body rects only around the placed markers.
-          // The stroke pass runs first and a white fill pass hides inner seams,
-          // so the outline follows the occupied shape with no empty cells.
-          const pillGroup = document.createElementNS(SVG_NS, 'g');
+          // Multi-row capsule: one outline around the occupied row runs. The
+          // union removes inner seams; only outer corners are rounded, so the
+          // steps between rows stay straight.
+          const radius = endShape ? 2.2 : hh;
+          const pillGroup = document.createElementNS(SVG_NS, 'path');
           pillGroup.classList.add('metro-stop-pill-group');
-          const makeRow = (rd, fillPass) => {
-            const row = document.createElementNS(SVG_NS, 'rect');
-            row.setAttribute('x', rd.x.toFixed(2));
-            row.setAttribute('y', rd.y.toFixed(2));
-            row.setAttribute('width', rd.width.toFixed(2));
-            row.setAttribute('height', rd.height.toFixed(2));
-            row.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
-            row.setAttribute('fill', '#ffffff');
-            if (!fillPass) {
-              row.setAttribute('stroke', '#212529');
-              row.setAttribute('stroke-width', '1.4');
-              row.setAttribute('stroke-linejoin', 'round');
-            } else {
-              row.setAttribute('data-pill-fill', '1');
-            }
-            row.classList.add('metro-stop-pill-row');
-            return row;
-          };
-          for (const rd of bodyRects) pillGroup.appendChild(makeRow(rd, false));
-          for (const rd of bodyRects) pillGroup.appendChild(makeRow(rd, true));
+          pillGroup.setAttribute('d', roundedRectUnionPath(bodyRects, radius));
+          pillGroup.setAttribute('fill', '#ffffff');
+          pillGroup.setAttribute('fill-rule', 'nonzero');
+          pillGroup.setAttribute('stroke', '#212529');
+          pillGroup.setAttribute('stroke-width', '1.4');
+          pillGroup.setAttribute('stroke-linejoin', 'round');
+          pillGroup.setAttribute('data-pill-radius', radius.toFixed(2));
+          pillGroup.setAttribute('data-pill-rects', bodyRects
+            .map((rd) => [rd.x, rd.y, rd.width, rd.height].map((v) => Number(v).toFixed(3)).join(','))
+            .join(';'));
           glyph.appendChild(pillGroup);
         } else {
           const rd = bodyRects && bodyRects.length === 1 ? bodyRects[0] : null;

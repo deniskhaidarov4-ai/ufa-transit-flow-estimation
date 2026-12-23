@@ -5,7 +5,7 @@
 // The same functions edit the live preview and a freshly rendered SVG copy
 // (for export), so what the user sees is what they download.
 
-import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions, capsuleSpacingFactor } from './schemeGeometry.js';
+import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions, capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
 import { sanitizeLineStyleState } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -725,13 +725,34 @@ function applyRouteMarkerShapes(el, shapes) {
     }
 }
 
+function parsePillRects(raw) {
+    if (!raw) return [];
+    const out = [];
+    for (const part of String(raw).split(';')) {
+        const nums = part.split(',').map(Number);
+        if (nums.length === 4 && nums.every(Number.isFinite) && nums[2] > 0 && nums[3] > 0) {
+            out.push({ x: nums[0], y: nums[1], width: nums[2], height: nums[3] });
+        }
+    }
+    return out;
+}
+
+function applyPillOutline(el, rects, radius) {
+    if (!el || !rects.length) return;
+    el.setAttribute('d', roundedRectUnionPath(rects, radius));
+    el.setAttribute('data-pill-radius', Number(radius).toFixed(2));
+    el.setAttribute('data-pill-rects', rects
+        .map((r) => [r.x, r.y, r.width, r.height].map((v) => Number(v).toFixed(3)).join(','))
+        .join(';'));
+}
+
 // A capsule takes its shape from the markers inside it: square-ended when at
 // least one square end-stop marker is present, a regular rounded capsule when
 // no square marker is present. Run this after shape overrides so the capsule
 // switches together with its markers.
 export function syncCapsuleShapes(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    // A capsule is either one body rect (one row) or a group of row rects (multi-row).
+    // A capsule is either one body rect (one row) or one outline path (multi-row).
     const pills = [
         ...root.querySelectorAll('rect.metro-stop-pill'),
         ...root.querySelectorAll('.metro-stop-pill-group'),
@@ -747,7 +768,11 @@ export function syncCapsuleShapes(root) {
             else cls.remove?.('stop-end');
         }
         if (pill.classList && pill.classList.contains('metro-stop-pill-group')) {
-            if (typeof pill.querySelectorAll === 'function') {
+            const rects = parsePillRects(typeof pill.getAttribute === 'function' ? pill.getAttribute('data-pill-rects') : null);
+            if (rects.length) {
+                const height = Math.max(...rects.map((r) => r.height));
+                applyPillOutline(pill, rects, hasSquare ? 2.2 : height / 2);
+            } else if (typeof pill.querySelectorAll === 'function') {
                 for (const row of pill.querySelectorAll('.metro-stop-pill-row')) {
                     const height = num(row.getAttribute('height'));
                     row.setAttribute('rx', (hasSquare ? 2.2 : height / 2).toFixed(2));
@@ -827,14 +852,28 @@ function applyMetroSpacingEdit(el, editRot) {
     const bothAxes = small || !!pillGroup;
     for (const shape of shapes) scaleMetroShape(shape, ratio, bothAxes);
     if (pillGroup && shapes.length) {
-        for (const row of pillGroup.querySelectorAll('.metro-stop-pill-row')) {
-            const w = num(row.getAttribute('width'));
-            const h = num(row.getAttribute('height'));
-            const cx = (num(row.getAttribute('x')) + w / 2) * ratio;
-            const cy = (num(row.getAttribute('y')) + h / 2) * ratio;
-            row.setAttribute('x', fmt(cx - (w * ratio) / 2));
-            row.setAttribute('width', fmt(w * ratio));
-            row.setAttribute('y', fmt(cy - h / 2));
+        const rects = parsePillRects(typeof pillGroup.getAttribute === 'function' ? pillGroup.getAttribute('data-pill-rects') : null);
+        if (rects.length) {
+            const scaled = rects.map((r) => ({
+                x: r.x * ratio,
+                y: (r.y + r.height / 2) * ratio - r.height / 2,
+                width: r.width * ratio,
+                height: r.height,
+            }));
+            const storedRadius = Number(pillGroup.getAttribute('data-pill-radius'));
+            const height = Math.max(...rects.map((r) => r.height));
+            const radius = Number.isFinite(storedRadius) && storedRadius > 0 ? storedRadius : height / 2;
+            applyPillOutline(pillGroup, scaled, radius);
+        } else if (typeof pillGroup.querySelectorAll === 'function') {
+            for (const row of pillGroup.querySelectorAll('.metro-stop-pill-row')) {
+                const w = num(row.getAttribute('width'));
+                const h = num(row.getAttribute('height'));
+                const cx = (num(row.getAttribute('x')) + w / 2) * ratio;
+                const cy = (num(row.getAttribute('y')) + h / 2) * ratio;
+                row.setAttribute('x', fmt(cx - (w * ratio) / 2));
+                row.setAttribute('width', fmt(w * ratio));
+                row.setAttribute('y', fmt(cy - h / 2));
+            }
         }
         return;
     }

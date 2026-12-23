@@ -852,3 +852,150 @@ export function canRemoveWaypoint(geojson, waypointId) {
     }
     return incident === 2 && others.size === 2;
 }
+
+// SVG path for the union of axis-aligned rectangles with rounded outer corners.
+// Overlapping row rects merge into one outline, so lines between rows stay
+// straight. Only convex corners of an outer loop get an arc; concave steps and
+// hole corners stay sharp, and short edges clamp the corner radius.
+export function roundedRectUnionPath(rects, radius = 0) {
+    const list = (Array.isArray(rects) ? rects : [])
+        .map((r) => {
+            const x = Number(r && r.x);
+            const y = Number(r && r.y);
+            const w = Number(r && (r.width != null ? r.width : r.w));
+            const h = Number(r && (r.height != null ? r.height : r.h));
+            if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+            return { x, y, w, h };
+        })
+        .filter(Boolean);
+    if (!list.length) return '';
+    const charge = Math.max(0, Number(radius) || 0);
+    const xs = [...new Set(list.flatMap((r) => [r.x, r.x + r.w]))].sort((a, b) => a - b);
+    const ys = [...new Set(list.flatMap((r) => [r.y, r.y + r.h]))].sort((a, b) => a - b);
+    if (xs.length < 2 || ys.length < 2) return '';
+    const ix = new Map(xs.map((v, i) => [v, i]));
+    const iy = new Map(ys.map((v, i) => [v, i]));
+    const nx = xs.length - 1;
+    const ny = ys.length - 1;
+    const covered = new Uint8Array(nx * ny);
+    for (const r of list) {
+        const i1 = ix.get(r.x), i2 = ix.get(r.x + r.w);
+        const j1 = iy.get(r.y), j2 = iy.get(r.y + r.h);
+        for (let j = j1; j < j2; j++) {
+            for (let i = i1; i < i2; i++) covered[j * nx + i] = 1;
+        }
+    }
+    const isCovered = (i, j) => i >= 0 && i < nx && j >= 0 && j < ny && covered[j * nx + i] === 1;
+    const edges = [];
+    const outgoing = new Map();
+    const addEdge = (ax, ay, bx, by) => {
+        const idx = edges.length;
+        edges.push({ ax, ay, bx, by, used: false });
+        const key = `${ax},${ay}`;
+        if (!outgoing.has(key)) outgoing.set(key, []);
+        outgoing.get(key).push(idx);
+    };
+    for (let j = 0; j < ny; j++) {
+        for (let i = 0; i < nx; i++) {
+            if (!isCovered(i, j)) continue;
+            if (!isCovered(i, j - 1)) addEdge(i, j, i + 1, j);
+            if (!isCovered(i + 1, j)) addEdge(i + 1, j, i + 1, j + 1);
+            if (!isCovered(i, j + 1)) addEdge(i + 1, j + 1, i, j + 1);
+            if (!isCovered(i - 1, j)) addEdge(i, j + 1, i, j);
+        }
+    }
+    const loops = [];
+    for (let start = 0; start < edges.length; start++) {
+        if (edges[start].used) continue;
+        const startKey = `${edges[start].ax},${edges[start].ay}`;
+        const pts = [];
+        let edge = edges[start];
+        let guard = 0;
+        while (edge && !edge.used && guard++ <= edges.length) {
+            edge.used = true;
+            pts.push([edge.ax, edge.ay]);
+            const endKey = `${edge.bx},${edge.by}`;
+            if (endKey === startKey) break;
+            const next = (outgoing.get(endKey) || []).find((i) => !edges[i].used);
+            edge = next == null ? null : edges[next];
+        }
+        if (pts.length >= 3) loops.push(pts);
+    }
+    const fmt = (v) => (Math.abs(v) < 0.005 ? '0' : (Math.round(v * 100) / 100).toString());
+    const parts = [];
+    for (const loop of loops) {
+        const raw = loop.map(([i, j]) => [xs[i], ys[j]]);
+        const pts = [];
+        for (let i = 0; i < raw.length; i++) {
+            const prev = raw[(i + raw.length - 1) % raw.length];
+            const cur = raw[i];
+            const next = raw[(i + 1) % raw.length];
+            const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
+            if (Math.abs(cross) > 1e-9) pts.push(cur);
+        }
+        const n = pts.length;
+        if (n < 3) continue;
+        const area2 = pts.reduce((sum, p, i) => {
+            const q = pts[(i + 1) % n];
+            return sum + p[0] * q[1] - q[0] * p[1];
+        }, 0);
+        const outer = area2 > 0;
+        const turns = [];
+        const radii = [];
+        const lens = [];
+        for (let i = 0; i < n; i++) {
+            const prev = pts[(i + n - 1) % n];
+            const cur = pts[i];
+            const next = pts[(i + 1) % n];
+            const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
+            turns.push(cross);
+            radii.push(outer && cross > 1e-9 ? charge : 0);
+            lens.push(Math.hypot(next[0] - cur[0], next[1] - cur[1]));
+        }
+        for (let pass = 0; pass < 4; pass++) {
+            for (let i = 0; i < n; i++) {
+                const j = (i + 1) % n;
+                const sum = radii[i] + radii[j];
+                if (sum > lens[i] + 1e-9) {
+                    const k = lens[i] / sum;
+                    radii[i] *= k;
+                    radii[j] *= k;
+                }
+            }
+        }
+        const entry = [];
+        const exit = [];
+        for (let i = 0; i < n; i++) {
+            const prev = pts[(i + n - 1) % n];
+            const cur = pts[i];
+            const next = pts[(i + 1) % n];
+            const inLen = Math.hypot(cur[0] - prev[0], cur[1] - prev[1]) || 1;
+            const outLen = Math.hypot(next[0] - cur[0], next[1] - cur[1]) || 1;
+            const r = radii[i];
+            if (r > 1e-6) {
+                entry.push([cur[0] - ((cur[0] - prev[0]) / inLen) * r, cur[1] - ((cur[1] - prev[1]) / inLen) * r]);
+                exit.push([cur[0] + ((next[0] - cur[0]) / outLen) * r, cur[1] + ((next[1] - cur[1]) / outLen) * r]);
+            } else {
+                entry.push(cur);
+                exit.push(cur);
+            }
+        }
+        let d = `M${fmt(entry[0][0])} ${fmt(entry[0][1])}`;
+        for (let i = 0; i < n; i++) {
+            if (radii[i] > 1e-6) {
+                const sweep = turns[i] > 0 ? 1 : 0;
+                d += `A${fmt(radii[i])} ${fmt(radii[i])} 0 0 ${sweep} ${fmt(exit[i][0])} ${fmt(exit[i][1])}`;
+            }
+            if (i < n - 1) {
+                const nextEntry = entry[i + 1];
+                const cur = exit[i];
+                if (Math.hypot(nextEntry[0] - cur[0], nextEntry[1] - cur[1]) > 1e-6) {
+                    d += `L${fmt(nextEntry[0])} ${fmt(nextEntry[1])}`;
+                }
+            }
+        }
+        d += 'Z';
+        parts.push(d);
+    }
+    return parts.join(' ');
+}
