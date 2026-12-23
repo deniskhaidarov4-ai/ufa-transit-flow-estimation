@@ -1,7 +1,7 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
 import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
-import { openGeometryEditor, closeGeometryEditor } from './trackEditor.js';
+import { openGeometryEditor, closeGeometryEditor, hasUnsavedTrackDraft } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
@@ -51,8 +51,17 @@ window.loadWorkspaceList = loadWorkspaceList;
 // before the coalescing timer fires, so flush that ready write when the page is leaving.
 window.flushSaveState = flushSave;
 const flushBeforeLeaving = () => { try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); } };
+// Item 8: a reload or tab close must not throw away an unsaved track draft.
+// The save flush still runs first on every leave.
+const guardBeforeUnload = (event) => {
+    flushBeforeLeaving();
+    if (!hasUnsavedTrackDraft()) return undefined;
+    event.preventDefault();
+    event.returnValue = '';
+    return '';
+};
 window.addEventListener('pagehide', flushBeforeLeaving);
-window.addEventListener('beforeunload', flushBeforeLeaving);
+window.addEventListener('beforeunload', guardBeforeUnload);
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushBeforeLeaving();
 });

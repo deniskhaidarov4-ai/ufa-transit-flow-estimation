@@ -770,6 +770,12 @@ function isDraftDirty() {
     return !!editor && draftSignature() !== editor.baseline;
 }
 
+// Item 8: the page-leave guard in app.js asks this, so a reload cannot throw
+// away a track draft the planner has not saved.
+export function hasUnsavedTrackDraft() {
+    return isDraftDirty();
+}
+
 function confirmDiscardDraft() {
     if (!isDraftDirty()) return true;
     return window.confirm(t('ui.geom.confirmDiscard'));
