@@ -4093,7 +4093,7 @@ function resetEditSessionState() {
     S.editorView = null;
 }
 
-function loadEditorWorkIntoState(work) {
+function applyEditorWorkFields(work) {
     const clean = sanitizeEditorWorkEdits(work);
     S.editedMarkers = JSON.parse(JSON.stringify(clean.markers || {}));
     S.geometryEdits = sanitizeGeometryEdits(clean.geometryEdits);
@@ -4113,6 +4113,10 @@ function loadEditorWorkIntoState(work) {
     S.dashLength = styles.options.dashLength;
     S.dashGap = styles.options.dashGap;
     S.anchorStopId = clean.anchorStopId || null;
+}
+
+function loadEditorWorkIntoState(work) {
+    applyEditorWorkFields(work);
     resetEditSessionState();
 }
 
@@ -4917,23 +4921,29 @@ function resetAllEdits() {
             : t('ui.schemes.discardMany', { count: changes.length }));
         if (!ok) return;
     }
-    const hasOrders = Object.keys(S.nodeOrders || {}).length > 0;
-    const hasGeometry = !geometryEditsEmpty(S.geometryEdits);
-    const hasTransfer = (S.transferLinks || []).length > 0;
-    const hasDirectionArrows = (S.directionArrows || []).length > 0;
+    const selection = openSchemeItem();
+    const masterWork = selection && state.schemes && state.schemes.master
+        ? sanitizeEditorWorkEdits(state.schemes.master.edits) : null;
     pushEditHistory();
-    S.editedMarkers = {};
-    S.manual = {};
     S.selectedWaypoints = [];
     S.selectedStopEndpoints = [];
     S.selectedRouteMarker = null;
     S.selectedTransferLink = null;
     S.transferMode = false;
     S.transferFrom = null;
-    if (hasOrders) { S.nodeOrders = {}; saveNodeOrders(); }
-    if (hasGeometry) { S.geometryEdits = emptyGeometryEdits(); S.editorGeometryMeta = null; }
-    if (hasTransfer) S.transferLinks = [];
-    if (hasDirectionArrows) S.directionArrows = [];
+    if (selection) {
+        // A selection clears only its own overrides. Master edits return at once.
+        applyEditorWorkFields(masterWork);
+        S.editorGeometryMeta = null;
+    } else {
+        S.editedMarkers = {};
+        S.manual = {};
+        S.nodeOrders = {};
+        S.geometryEdits = emptyGeometryEdits();
+        S.editorGeometryMeta = null;
+        S.transferLinks = [];
+        S.directionArrows = [];
+    }
     const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     if (Object.keys(colorEdits).length) {
         for (const [colorKey, entry] of Object.entries(colorEdits)) {

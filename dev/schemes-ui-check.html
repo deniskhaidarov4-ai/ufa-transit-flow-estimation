@@ -867,6 +867,52 @@ async function run() {
         return 'folded by default; create, rename, switch, missing-route label, delete; viewer cannot change schemes';
     });
 
+    record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevConfirm = window.confirm;
+        const prevRole = state.currentUserRole;
+        state.currentUserRole = 'owner';
+        state.isViewingShared = false; state.isWorkspaceLocked = false;
+        const lib = normalizeSchemeLibrary({
+            version: 1,
+            master: {
+                mode: 'geographic', settings: { sheetSize: 'A2', fontSize: 13 },
+                edits: { markers: { s1: { dx: 0.11, dy: 0.11 }, s3: { dx: 0.15, dy: 0.15 } } },
+            },
+            items: [{
+                id: 'sch_reset', name: 'Reset check', mode: 'geographic',
+                routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A4', fontSize: 18 } },
+                edits: { markers: { s1: { dx: 0.4, dy: 0.4 }, s2: { dx: 0.3, dy: 0.3 } } },
+            }],
+        });
+        state.schemes = lib;
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_reset';
+        debug.mountSchemesTab();
+        debug.openSchemeById('sch_reset');
+        S.editorView = { x: 1, y: 2, w: 3, h: 4 };
+        debug.render();
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.4) < 1e-9 && Math.abs(S.editedMarkers.s2.dx - 0.3) < 1e-9, 'selection overrides must load first');
+        window.confirm = () => true;
+        document.getElementById('schemeResetAllBtn').click();
+        window.confirm = prevConfirm;
+        const item = state.schemes.items[0];
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.11) < 1e-9, `master marker s1 must show at once, got ${S.editedMarkers.s1?.dx}`);
+        assert(Math.abs(S.editedMarkers.s3.dx - 0.15) < 1e-9, 'master-only marker s3 must show at once');
+        assert(!S.editedMarkers.s2, 'selection-only override must be cleared');
+        assert(Object.keys(item.edits.markers || {}).length === 0, 'selection item edits must store no marker overrides');
+        assert(Math.abs(state.schemes.master.edits.markers.s1.dx - 0.11) < 1e-9, 'master edits must stay unchanged');
+        assert(S.sheetSize === 'A4' && S.fontSize === 18, 'selection layout settings must stay');
+        assert(item.view.settings.sheetSize === 'A4' && item.view.settings.fontSize === 18, 'stored selection layout must stay');
+        assert(S.editorView && S.editorView.w === 3, 'editor view must stay');
+        state.currentUserRole = prevRole;
+        S.editedMarkers = {}; S.manual = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13; S.editorView = null;
+        debug.openSchemeById('master');
+        debug.render();
+        return 'selection overrides clear; master edits and stored layout stay';
+    });
+
     result.mode = result.fail ? 'failed' : 'done';
     summary.className = 'summary ' + (result.fail ? 'bad' : 'ok');
     summary.textContent = result.fail
