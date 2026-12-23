@@ -317,6 +317,37 @@ export function snapMarkerDelta(baseX, baseY, rawDx, rawDy, step = MARKER_GRID_P
     return { dx: Object.is(dx, -0) ? 0 : dx, dy: Object.is(dy, -0) ? 0 : dy };
 }
 
+// Stored marker offsets are a share of the sheet width. A sheet change only
+// redraws; the same share scales to the new sheet width.
+export function sheetWidthOf(root) {
+    if (!root || typeof root.getAttribute !== 'function') return 1;
+    const dataWidth = num(root.getAttribute('data-sheet-width'));
+    if (dataWidth > 0) return dataWidth;
+    const box = String(root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (box.length >= 3 && Number.isFinite(box[2]) && box[2] > 0) return box[2];
+    const attrWidth = num(root.getAttribute('width'));
+    return attrWidth > 0 ? attrWidth : 1;
+}
+
+function validSheetWidth(value) {
+    const width = Number(value);
+    return Number.isFinite(width) && width > 0 ? width : 0;
+}
+
+export function offsetPxFromShare(value, sheetWidth) {
+    const share = num(value);
+    const width = validSheetWidth(sheetWidth);
+    return width ? share * width : share;
+}
+
+export function offsetShareFromPx(value, sheetWidth) {
+    const px = num(value);
+    const width = validSheetWidth(sheetWidth);
+    if (!width) return px;
+    const share = px / width;
+    return Math.round((share + Number.EPSILON) * 1e6) / 1e6;
+}
+
 // Stable identity for the scheme currently on screen. Edits must not leak
 // from one route selection to another or between thermometer and geographic.
 export function schemeEditsKey(parts = {}) {
@@ -971,12 +1002,12 @@ function applyMetroSpacingEdit(el, editRot) {
     }
 }
 
-function applyMarkerEdit(el, edit) {
+function applyMarkerEdit(el, edit, sheetWidth = 1) {
     const base = markerBaseCenter(el);
     el.setAttribute('data-edit-base-x', fmt(base.x));
     el.setAttribute('data-edit-base-y', fmt(base.y));
-    const dx = num(edit && edit.dx);
-    const dy = num(edit && edit.dy);
+    const dx = offsetPxFromShare(edit && edit.dx, sheetWidth);
+    const dy = offsetPxFromShare(edit && edit.dy, sheetWidth);
     const rot = num(edit && edit.rotation);
     if (isMetroEl(el)) {
         if (el.tagName.toLowerCase() === 'circle') {
@@ -1061,12 +1092,12 @@ function nearestShift(points, centers, dxByKey, dyByKey) {
     });
 }
 
-function shiftSchematicPaths(root, edits, centers) {
+function shiftSchematicPaths(root, edits, centers, sheetWidth = 1) {
     const dxByKey = new Map();
     const dyByKey = new Map();
     for (const [key, m] of Object.entries(edits || {})) {
-        dxByKey.set(key, m && Number(m.dx) || 0);
-        dyByKey.set(key, m && Number(m.dy) || 0);
+        dxByKey.set(key, offsetPxFromShare(m && m.dx, sheetWidth));
+        dyByKey.set(key, offsetPxFromShare(m && m.dy, sheetWidth));
     }
     if (!centers.length) return;
     const routeLayer = root.querySelector ? root.querySelector('#routes') : null;
@@ -1084,15 +1115,15 @@ function shiftSchematicPaths(root, edits, centers) {
     }
 }
 
-function shiftMetroEdges(root, edits) {
+function shiftMetroEdges(root, edits, sheetWidth = 1) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     // Move an edge endpoint with its stop: rotate the port around the stop
     // center (a rotated marker group turns its route markers), then translate.
     const movePoint = (key, p) => {
         const m = edits && edits[key];
         if (!m) return p;
-        const dx = num(m.dx);
-        const dy = num(m.dy);
+        const dx = offsetPxFromShare(m.dx, sheetWidth);
+        const dy = offsetPxFromShare(m.dy, sheetWidth);
         const rot = num(m.rotation);
         let x = p.x;
         let y = p.y;
@@ -1136,28 +1167,32 @@ function shiftMetroEdges(root, edits) {
 
 // Apply every edit to a freshly rendered SVG root. Idempotent from a clean
 // render; also used on the detached copy built for SVG/PNG export.
-export function applyEditsToSvg(root, edits = {}) {
+export function applyEditsToSvg(root, edits = {}, options = {}) {
     if (!root || !edits || typeof edits !== 'object') return;
     const entries = Object.entries(edits).filter(([, m]) => m && typeof m === 'object');
     if (!entries.length) return;
+    const opts = options && typeof options === 'object' ? options : {};
+    const explicitWidth = validSheetWidth(opts.sheetWidth);
+    const sheetWidth = explicitWidth || sheetWidthOf(root);
     const centers = currentCenters(root);
     for (const [key, edit] of entries) {
         const el = findMarker(root, key);
         if (!el) continue;
-        applyMarkerEdit(el, edit);
+        const dx = offsetPxFromShare(edit.dx, sheetWidth);
+        const dy = offsetPxFromShare(edit.dy, sheetWidth);
+        applyMarkerEdit(el, edit, sheetWidth);
         applyRouteMarkerShapes(el, edit.markerShapes);
         applyRouteMarkerRotations(el, edit.markerRotations);
-        const labelDx = num(edit.dx) + num(edit.labelDx);
-        const labelDy = num(edit.dy) + num(edit.labelDy);
+        const labelDx = dx + num(edit.labelDx);
+        const labelDy = dy + num(edit.labelDy);
         for (const label of matchingTextEls(root, key)) applyLabelTransform(label, labelDx, labelDy);
         for (const pill of matchingPills(root, key)) {
-            const dx = num(edit.dx), dy = num(edit.dy);
             if (dx || dy) pill.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
         }
     }
     syncCapsuleShapes(root);
-    shiftSchematicPaths(root, edits, centers);
-    shiftMetroEdges(root, edits);
+    shiftSchematicPaths(root, edits, centers, sheetWidth);
+    shiftMetroEdges(root, edits, sheetWidth);
 }
 
 function transferLayerFor(root) {

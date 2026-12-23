@@ -55,6 +55,7 @@ import {
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
     markerBaseCenter, markerIsWaypoint, markerDisplayName, routeMarkerShapeKind, snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits,
+    sheetWidthOf, offsetPxFromShare, offsetShareFromPx,
     capsuleRotationSnap,
     editorOctilinearPlan,
     installEditorGrid, captureDragGuides, clearDragGuides, stopsBetweenMarkers,
@@ -1764,6 +1765,7 @@ const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-an
 const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
 
 function stripEditorExportMarks(svg) {
+    svg.removeAttribute?.('data-sheet-width');
     for (const node of svg.querySelectorAll(EDITOR_EXPORT_SELECTOR)) node.remove();
     for (const el of svg.querySelectorAll('*')) {
         if (!el.classList || !el.classList.length) continue;
@@ -2237,10 +2239,10 @@ function wireEvents() {
         }
 
         else if (t.id === 'editorSheetSizeSel') {
-            S.sheetSize = t.value; S.view = null; syncSheetSelects(); render();
+            S.sheetSize = t.value; S.view = null; S.editorView = null; syncSheetSelects(); render();
         }
         else if (t.id === 'editorSheetOrientationSel') {
-            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; syncSheetSelects(); render();
+            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; S.editorView = null; syncSheetSelects(); render();
         }
         else if (t.id === 'schemeChainStart' || t.id === 'schemeChainEnd') {
             const startSel = document.getElementById('schemeChainStart');
@@ -2511,11 +2513,9 @@ function wireEvents() {
 
         } else if (t.id === 'schemeSheetSel') {
 
-            S.sheetSize = t.value; S.view = null; syncSheetSelects(); render();
-
+                        S.sheetSize = t.value; S.view = null; S.editorView = null; syncSheetSelects(); render();
         } else if (t.id === 'schemeSheetOrientationSel') {
-
-            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; syncSheetSelects(); render();
+            S.sheetOrientation = t.value === 'portrait' ? 'portrait' : 'landscape'; S.view = null; S.editorView = null; syncSheetSelects(); render();
 
         } else if (t.id === 'schemeLineSpacing') {
 
@@ -3176,6 +3176,7 @@ function wireEvents() {
             selectSchemeStop(key, selectedShape);
             const root = editorSvg();
             if (!root) return;
+            const sheetWidth = sheetWidthOf(root);
             const positions = [];
             const seen = new Set();
             for (const m of markerPositions(root)) {
@@ -3255,11 +3256,17 @@ function wireEvents() {
                 key, el, base: draggedBase, start: p,
                 isWaypoint: isWaypointDrag, snapPoints, snapSegments, alignTargets,
                 angleReference, anglePivots, angleSnap: null,
+                sheetWidth,
                 group: groupKeys.map((m) => {
                     const cur = (S.editedMarkers || {})[m.key] || {};
-                    return { key: m.key, prevDx: Number(cur.dx) || 0, prevDy: Number(cur.dy) || 0 };
+                    return {
+                        key: m.key,
+                        prevDx: offsetPxFromShare(cur.dx, sheetWidth),
+                        prevDy: offsetPxFromShare(cur.dy, sheetWidth),
+                    };
                 }),
-                prevDx: Number(draggedPrev.dx) || 0, prevDy: Number(draggedPrev.dy) || 0,
+                prevDx: offsetPxFromShare(draggedPrev.dx, sheetWidth),
+                prevDy: offsetPxFromShare(draggedPrev.dy, sheetWidth),
                 moveDx: 0, moveDy: 0, moved: false,
             };
             if (S.showGuides !== false) captureDragGuides(root, stopDrag.group.map((g) => g.key));
@@ -3504,8 +3511,8 @@ function wireEvents() {
             pushEditHistory();
             for (const g of sd.group) {
                 const cur = { ...((S.editedMarkers || {})[g.key] || {}) };
-                const dx = g.prevDx + sd.moveDx;
-                const dy = g.prevDy + sd.moveDy;
+                const dx = offsetShareFromPx(g.prevDx + sd.moveDx, sd.sheetWidth);
+                const dy = offsetShareFromPx(g.prevDy + sd.moveDy, sd.sheetWidth);
                 if (dx || dy) { cur.dx = dx; cur.dy = dy; }
                 else { delete cur.dx; delete cur.dy; }
                 if (Object.keys(cur).length) S.editedMarkers[g.key] = cur;
@@ -4276,6 +4283,7 @@ function shortId(id) {
 
 function collectEditorChanges() {
     const root = document.querySelector('#schemeEditCanvas svg');
+    const sheetWidth = sheetWidthOf(root);
     const changes = [];
     const edits = S.editedMarkers || {};
     const nameOf = (key) => markerDisplayName(root, key) || shortId(key);
@@ -4292,7 +4300,11 @@ function collectEditorChanges() {
         if (!edit || typeof edit !== 'object' || !Object.keys(edit).length) continue;
         const isWp = markerIsWaypoint(root, key) || !!(S.editorGeometryMeta && S.editorGeometryMeta.waypointMeta && S.editorGeometryMeta.waypointMeta[key]);
         const parts = [];
-        if (edit.dx || edit.dy) parts.push(`moved ${Math.round(Number(edit.dx) || 0)}, ${Math.round(Number(edit.dy) || 0)} px`);
+        if (edit.dx || edit.dy) {
+            const dxPx = Math.round(offsetPxFromShare(edit.dx, sheetWidth));
+            const dyPx = Math.round(offsetPxFromShare(edit.dy, sheetWidth));
+            parts.push(`moved ${dxPx}, ${dyPx} px`);
+        }
         if (edit.shape) parts.push(`shape ${edit.shape}`);
         if (edit.markerRows > 1) parts.push(`${edit.markerRows} marker rows`);
         if (edit.rotation != null) parts.push(`rotation ${edit.rotation}°`);
@@ -4571,15 +4583,18 @@ function applyOctilinearGeometry({ history = true, render = true } = {}) {
     }
     if (history) pushEditHistory();
     if (!S.editedMarkers || typeof S.editedMarkers !== 'object') S.editedMarkers = {};
+    const sheetWidth = sheetWidthOf(root);
     for (const node of plan.nodes) {
         if (!changed.has(node.key)) continue;
         const target = plan.positions[node.key];
         if (!target) continue;
         const cur = { ...(S.editedMarkers[node.key] || {}) };
-        const dx = Math.round((target.x - node.base.x) * 100) / 100;
-        const dy = Math.round((target.y - node.base.y) * 100) / 100;
-        if (Math.abs(dx) < 0.01) delete cur.dx; else cur.dx = dx;
-        if (Math.abs(dy) < 0.01) delete cur.dy; else cur.dy = dy;
+        const dxPx = Math.round((target.x - node.base.x) * 100) / 100;
+        const dyPx = Math.round((target.y - node.base.y) * 100) / 100;
+        const dx = Math.abs(dxPx) < 0.01 ? 0 : offsetShareFromPx(dxPx, sheetWidth);
+        const dy = Math.abs(dyPx) < 0.01 ? 0 : offsetShareFromPx(dyPx, sheetWidth);
+        if (!dx) delete cur.dx; else cur.dx = dx;
+        if (!dy) delete cur.dy; else cur.dy = dy;
         if (Object.keys(cur).length) S.editedMarkers[node.key] = cur;
         else delete S.editedMarkers[node.key];
     }
@@ -4598,9 +4613,10 @@ function applyOctilinearGeometry({ history = true, render = true } = {}) {
 
 function finishEditorCanvas(root, bounds) {
     S.editorBounds = bounds;
+    root.setAttribute('data-sheet-width', String(bounds.width));
     if (!S.editorView) S.editorView = { x: 0, y: 0, w: bounds.width, h: bounds.height };
     applyEditorView();
-    applyEditsToSvg(root, S.editedMarkers || {});
+    applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width });
     renderTransferLinks(root, S.transferLinks || []);
     renderDirectionArrows(root, S.directionArrows || []);
     setSelectedMarker(root, S.selectedStop);
@@ -4949,7 +4965,12 @@ function syncEditUi() {
     if (labelDxVal) labelDxVal.textContent = `${labelDx} px`;
     if (labelDyVal) labelDyVal.textContent = `${labelDy} px`;
     const offsetEl = document.getElementById('schemeEditOffsetText');
-    if (offsetEl) offsetEl.textContent = 'Offset: ' + Math.round(Number(edit && edit.dx) || 0) + ', ' + Math.round(Number(edit && edit.dy) || 0) + ' px';
+    if (offsetEl) {
+        const sheetWidth = sheetWidthOf(root);
+        const dxPx = Math.round(offsetPxFromShare(edit && edit.dx, sheetWidth));
+        const dyPx = Math.round(offsetPxFromShare(edit && edit.dy, sheetWidth));
+        offsetEl.textContent = 'Offset: ' + dxPx + ', ' + dyPx + ' px';
+    }
     const hasLabelReset = !!(manual.side && manual.side !== 'auto') || manual.rotation != null || manual.labelRotation != null;
     const hasNodeOrder = Array.isArray(S.nodeOrders?.[key]) && S.nodeOrders[key].length > 0;
     if (resetStopBtn) resetStopBtn.disabled = !((edit && Object.keys(edit).length) || hasLabelReset || hasNodeOrder);

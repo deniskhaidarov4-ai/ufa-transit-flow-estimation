@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -634,6 +634,79 @@ check('scheme editor: snapping aligns a stop center to the 8 px grid', () => {
     assert.equal((7 + a.dy) % 8, 0);
     const b = snapMarkerDelta(16, 8, 5, -3);
     assert.deepEqual(b, { dx: 8, dy: 0 });
+});
+
+check('scheme editor: marker offsets are a share of the sheet width and scale with the sheet', () => {
+    const a2 = buildGeographic([loopEntry], ctx, { sheetSize: 'A2', sheetOrientation: 'landscape' });
+    const a4 = buildGeographic([loopEntry], ctx, { sheetSize: 'A4', sheetOrientation: 'landscape' });
+    assert.ok(a2.bounds.width > a4.bounds.width, 'A2 is wider than A4');
+    assert.ok(Math.abs(a2.bounds.width / a4.bounds.width - 2) < 0.01,
+        `A2 and A4 widths must be in a 2:1 ratio, got ${a2.bounds.width} and ${a4.bounds.width}`);
+    const makeRoot = (width, height) => {
+        const marker = {
+            tagName: 'circle',
+            attrs: { 'data-stop-id': 'S', cx: '100', cy: '100', r: '2' },
+            classList: { contains: (name) => name === 'metro-stop' },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+        };
+        const root = {
+            getAttribute(k) {
+                if (k === 'viewBox') return `0 0 ${width} ${height}`;
+                if (k === 'width') return String(width);
+                return null;
+            },
+            querySelectorAll(sel) {
+                if (sel === '.scheme-stop, .metro-stop') return [marker];
+                if (sel === 'polyline.metro-edge') return [];
+                return [];
+            },
+            querySelector() { return null; },
+        };
+        return { root, marker };
+    };
+    const rootA2 = makeRoot(a2.bounds.width, a2.bounds.height);
+    const rootA4 = makeRoot(a4.bounds.width, a4.bounds.height);
+    assert.equal(sheetWidthOf(rootA2.root), a2.bounds.width, 'sheet width comes from the A2 root');
+    assert.equal(sheetWidthOf(rootA4.root), a4.bounds.width, 'sheet width comes from the A4 root');
+    const share = 0.01;
+    assert.ok(Math.abs(offsetPxFromShare(share, a2.bounds.width) - 0.01 * a2.bounds.width) < 1e-9);
+    assert.ok(Math.abs(offsetPxFromShare(share, a4.bounds.width) - 0.01 * a4.bounds.width) < 1e-9);
+    assert.ok(Math.abs(offsetShareFromPx(offsetPxFromShare(share, a2.bounds.width), a2.bounds.width) - share) < 1e-6,
+        'px and share convert back to the same value');
+    const edits = { S: { dx: share, dy: -0.02 } };
+    applyEditsToSvg(rootA2.root, edits);
+    applyEditsToSvg(rootA4.root, edits);
+    const dxA2 = Number(rootA2.marker.getAttribute('cx')) - 100;
+    const dyA2 = Number(rootA2.marker.getAttribute('cy')) - 100;
+    const dxA4 = Number(rootA4.marker.getAttribute('cx')) - 100;
+    const dyA4 = Number(rootA4.marker.getAttribute('cy')) - 100;
+    assert.ok(Math.abs(dxA2 - 0.01 * a2.bounds.width) < 0.01, `A2 x offset ${dxA2}`);
+    assert.ok(Math.abs(dxA4 - 0.01 * a4.bounds.width) < 0.01, `A4 x offset ${dxA4}`);
+    assert.ok(Math.abs(dyA2 + 0.02 * a2.bounds.width) < 0.01, `A2 y offset ${dyA2}`);
+    assert.ok(Math.abs(dyA4 + 0.02 * a4.bounds.width) < 0.01, `A4 y offset ${dyA4}`);
+    assert.ok(Math.abs(dxA4 / dxA2 - 0.5) < 0.01, 'the same share gives half the offset at A4');
+    assert.ok(Math.abs(dyA4 / dyA2 - 0.5) < 0.01, 'the y offset uses the same sheet width ratio');
+    // A zoomed editor can change viewBox without changing the sheet. The
+    // data-sheet-width attribute and the explicit option keep the share exact.
+    const zoomed = makeRoot(a2.bounds.width, a2.bounds.height);
+    const zoomedRoot = {
+        getAttribute(k) {
+            if (k === 'data-sheet-width') return String(a4.bounds.width);
+            return zoomed.root.getAttribute(k);
+        },
+        querySelectorAll: zoomed.root.querySelectorAll,
+        querySelector: zoomed.root.querySelector,
+    };
+    assert.equal(sheetWidthOf(zoomedRoot), a4.bounds.width, 'data-sheet-width wins over a zoomed viewBox');
+    applyEditsToSvg(zoomedRoot, edits);
+    assert.ok(Math.abs(Number(zoomed.marker.getAttribute('cx')) - 100 - 0.01 * a4.bounds.width) < 0.01,
+        'render uses data-sheet-width when viewBox is zoomed');
+    const explicit = makeRoot(a2.bounds.width, a2.bounds.height);
+    applyEditsToSvg(explicit.root, edits, { sheetWidth: a4.bounds.width });
+    assert.ok(Math.abs(Number(explicit.marker.getAttribute('cx')) - 100 - 0.01 * a4.bounds.width) < 0.01,
+        'explicit sheetWidth option overrides the root dimensions');
+    return 'stored share times sheet width: A2 and A4 offsets are 2:1';
 });
 
 check('scheme editor: edit identity is per scheme and sanitises stored values', () => {

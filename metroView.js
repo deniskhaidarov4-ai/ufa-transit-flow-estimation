@@ -165,6 +165,7 @@ export function renderMetro(container, geojson, options = {}) {
   root.className = 'metro-svg-wrap';
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('data-sheet-width', String(width));
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   svg.setAttribute('role', 'img');
   svg.setAttribute('aria-label', 'Octilinear Metro network map');
