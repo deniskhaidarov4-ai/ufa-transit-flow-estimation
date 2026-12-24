@@ -58,7 +58,8 @@ import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { rememberDutyRules } from './pendingDutyRules.js';
 import { dutyReport, dutyRuleTable, normalizeRules, MAX_SHIFT_MIN, MAX_SHIFT_12H_MIN, LUNCH_RANGE } from './duties.js';
-import { buildDutyTimeline, TIMELINE_KIND, LEG_COLOURS, TRIMMED_COLOUR } from './dutyTimeline.js';
+import { buildDutyTimeline, buildTimeStopDiagram, TIMELINE_KIND, LEG_COLOURS, TRIMMED_COLOUR } from './dutyTimeline.js';
+import { timeStopChartSvg } from './timeStopChart.js';
 import { normalizeDutyRules, routeStopIdsIn } from './workspaceMigrations.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
@@ -115,6 +116,12 @@ function clockLabel(minutes) {
 function stopName(stopId) {
     if (!stopId) return '?';
     return (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId;
+}
+
+function activeDayName() {
+    const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
+    const day = list.find(d => d && d.id === state.activeDayTypeId);
+    return day && day.name ? day.name : 'this day';
 }
 
 function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
@@ -1151,32 +1158,46 @@ function timelineHtml(draft, routeKey, context, extras) {
             ? `${translateUi(block.label)} · ${block.spanText} · ${moved ? translateUi('moved ' + block.pushedBy + ' min later by your stands') : translateUi('where the timetable puts it')}`
             : `${translateUi(block.label)} ${t('ui.duty.tlAt', { time: clockOf(block.start) + '–' + clockOf(block.start + block.minutes) })}${block.inserted ? ' · ' + translateUi('inserted, the timetable leaves no gap here') : ''}`;
     };
-    const blockBox = block => `<div title="${escapeHtml(blockTitle(block))}"
-        style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
-        + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
-        + `background:${block.colour};border-radius:3px;`
-        + (block.kind === 'run' ? 'color:#fff;' : 'color:#1b1b1b;border:1px solid rgba(0,0,0,.25);')
-        + `font-size:10px;line-height:${block.row === 0 ? '22px' : '18px'};overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
-        >${block.widthPct > 4 ? escapeHtml(block.kind === 'run' ? (block.runId || '') : block.minutes + '′') : ''}</div>`;
-    // The planner's lane: the same colours, but DASHED and never filled flat — a reader must be able to
-    // tell at a glance which bar the engine planned and which one is theirs.
-    const draftBox = block => {
-        const moved = block.kind === 'run' && block.pushedBy > 0;
-        const text = block.kind === 'run'
-            ? `${block.runId || ''}${moved ? ` +${block.pushedBy}′` : ''}`
-            : `${block.minutes}′${block.inserted ? ' new' : ''}`;
-        return `<div title="${escapeHtml(draftTitle(block))}"
-            style="position:absolute;left:${block.leftPct.toFixed(3)}%;width:${block.widthPct.toFixed(3)}%;`
-            + `top:${block.row === 0 ? '4px' : '30px'};height:${block.row === 0 ? '22px' : '18px'};`
-            + `background:${block.colour};opacity:.55;border-radius:3px;border:1px dashed #495057;`
-            + (block.kind === 'run' ? 'color:#fff;' : 'color:#1b1b1b;')
-            + `font-size:10px;line-height:${block.row === 0 ? '22px' : '18px'};overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
-            >${block.widthPct > 4 ? escapeHtml(text) : ''}</div>`;
-    };
-    const bars = timeline.blocks.map(blockBox).join('');
-    const draftBars = timeline.draft.blocks.map(draftBox).join('');
+    const diagram = buildTimeStopDiagram(duty, {
+        spanStart: span ? span[0] : null,
+        spanEnd: span ? span[1] : null,
+        route: context.route,
+        runs: report.runs,
+        manual,
+        mealMin: Number(ltRules.lunchMinMin) || 0,
+        mealMax: Number(ltRules.lunchMaxMin) || 0,
+        specialMin: Number(ltRules.specialBreakMin) || 0,
+        timeline,
+        stopName,
+        titleFor: (kind, block, lane) => (lane === 'draft' ? draftTitle(block) : blockTitle(block))
+    });
     const stored = standsAreStored(draft, routeKey, context.mode);
     const changed = timeline.draft.shiftedBy > 0 || timeline.draft.inserted > 0 || timeline.totals.manualMinutes > 0;
+    // ONE chart in the shift editor. The engine's plan is drawn solid; when the draft differs, only
+    // the parts the draft moved (or the stands it changed) are added DASHED over it, so the shift
+    // stays one readable stringline instead of two stacked copies.
+    const overlayRuns = changed
+        ? [
+            ...diagram.lanes.engine.runs,
+            ...diagram.lanes.draft.runs
+                .filter(run => run.pushedBy > 0)
+                .map(run => ({ ...run, dashed: true, noLabel: true }))
+        ]
+        : diagram.lanes.engine.runs;
+    const engineHoldKeys = new Set(diagram.lanes.engine.holds.map(hold => `${hold.stopId}|${hold.start}|${hold.end}|${hold.kind}`));
+    const overlayHolds = changed
+        ? [
+            ...diagram.lanes.engine.holds,
+            ...diagram.lanes.draft.holds
+                .filter(hold => !engineHoldKeys.has(`${hold.stopId}|${hold.start}|${hold.end}|${hold.kind}`))
+                .map(hold => ({ ...hold, dashed: true }))
+        ]
+        : diagram.lanes.engine.holds;
+    const chart = timeStopChartSvg(diagram, { runs: overlayRuns, holds: overlayHolds }, {
+        ariaLabel: t('ui.duty.tlHeading', { id: duty.id }),
+        emptyText: t('ui.duty.tsNoRuns'),
+        labels: 'run'
+    });
     // The stand controls sit BELOW the bar, not inside it: a 5-minute stand is under 1% of an
     // eighteen-hour day, and a button that narrow cannot be hit.
     const controlStands = [
@@ -1270,7 +1291,7 @@ function timelineHtml(draft, routeKey, context, extras) {
             }).join(' ')}
         </div>`).join('');
     const legend = [
-        [t('ui.duty.tlLegGreen'), t('ui.duty.tlLegGreenNote')],
+        [`linear-gradient(90deg, ${LEG_COLOURS.out} 50%, ${LEG_COLOURS.back} 50%)`, t('ui.duty.tlLegGreen') + ' — ' + t('ui.duty.tlLegGreenNote')],
         [TRIMMED_COLOUR, t('ui.duty.tlTrimmedNote')],
         [TIMELINE_KIND.lunch.colour, tlKindLabel('lunch')],
         [TIMELINE_KIND.special.colour, tlKindLabel('special')],
@@ -1293,6 +1314,7 @@ function timelineHtml(draft, routeKey, context, extras) {
             ? t('ui.duty.tlDraftShifted', { min: timeline.draft.shiftedBy })
             : t('ui.duty.tlDraftNotEngine'))
         : t('ui.duty.tlDraftNone');
+    const draftLine = t('ui.duty.tlDraftSaved') + draftNote + (changed ? ' ' + t('ui.duty.tsOverlayNote') : '.');
     const totalsLine = t('ui.duty.tlTotals', {
         engineRun: timeline.totals.runMinutes, engineBreak: timeline.totals.breakMinutes, engineCovered: timeline.totals.covered,
         draftRun: timeline.draftTotals.runMinutes, draftBreak: timeline.draftTotals.breakMinutes, draftCovered: timeline.draftTotals.covered
@@ -1300,9 +1322,8 @@ function timelineHtml(draft, routeKey, context, extras) {
     return `<div class="metric-label" style="margin-top:8px;">${escapeHtml(t('ui.duty.tlHeading', { id: duty.id }))} ${savedNote}</div>
         <div class="hint small">${escapeHtml(t('ui.duty.tlSpanHint', { span: spanText }))}</div>
         <div class="hint small" style="margin:4px 0 0;"><b>${escapeHtml(t('ui.duty.tlEnginePlan'))}</b> ${escapeHtml(t('ui.duty.tlEnginePlanNote'))}</div>
-        <div style="position:relative;height:54px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${bars}</div>
-        <div class="hint small" style="margin:4px 0 0;"><b>${escapeHtml(t('ui.duty.tlDraft'))}</b> ${escapeHtml(t('ui.duty.tlDraftSaved') + draftNote)}.</div>
-        <div style="position:relative;height:54px;border:1px dashed #adb5bd;border-radius:4px;background:#fff;margin:2px 0 4px;">${draftBars}</div>
+        <div style="overflow-x:auto;border:1px solid #dee2e6;border-radius:4px;background:#fff;margin:2px 0 4px;">${chart}</div>
+        <div class="hint small" style="margin:4px 0 0;"><b>${escapeHtml(t('ui.duty.tlDraft'))}</b> ${escapeHtml(draftLine)}</div>
         <div class="hint small" style="margin:2px 0 4px;">${legend}</div>
         ${stands}${inserts}
         ${stands || inserts ? '' : `<div class="hint small">${escapeHtml(t('ui.duty.tlNoStand'))}</div>`}
@@ -1534,8 +1555,19 @@ function renderDuties(draft, context, extras) {
         ${restPickerHtml(draft, context)}
     </details>`;
 
+    const dayName = activeDayName();
+    const ownDay = resolveService(context.route, state.activeDayTypeId).source === 'dayType';
+    const saveTarget = ownDay ? t('ui.dep.dayOnly', { day: dayName }) : t('ui.dep.allDays');
+    const saveNote = ownDay
+        ? t('ui.duty.saveForDayNote', { day: dayName })
+        : t('ui.duty.saveForBaseNote', { day: dayName });
+    const saveForBlock = `<div class="field-row" id="dutySaveFor" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f6f7f9;padding:6px 8px;border-radius:6px;margin:4px 0;">
+            <span class="field-label">${escapeHtml(t('ui.dep.saveFor'))}</span>
+            <span class="pattern-badge dim" title="${escapeHtml(t('ui.duty.dayTypeTitle'))}">${escapeHtml(saveTarget)}</span>
+        </div>
+        <div class="hint small">${escapeHtml(saveNote)}</div>`;
     const dayType = state.activeDayTypeId
-        ? `<span class="pattern-badge dim" title="The service is resolved for this day type first">${escapeHtml(state.activeDayTypeId)}</span>`
+        ? `<span class="pattern-badge dim" title="${escapeHtml(t('ui.duty.dayTypeTitle'))}">${escapeHtml(dayName)}</span>`
         : '';
     const head = `<div class="capacity-head">
             <span class="capacity-title">Runs → blocks → duties</span>
@@ -1547,7 +1579,7 @@ function renderDuties(draft, context, extras) {
             ${escapeHtml(context.windowView.clock)}${context.window ? '' : ' (no period is selected)'}
         </div>`;
 
-    return `${rulesBlock}${stopPickersBlock}${manualBlock}
+    return `${saveForBlock}${rulesBlock}${stopPickersBlock}${manualBlock}
     <div class="capacity-block">
         ${head}
         <div id="dutyPlanHost">${planSectionHtml(context, extras, draft)}</div>

@@ -25,6 +25,8 @@ import { findVehicle, resolveService, vehiclesForMode, defaultVehicleForMode, ve
 import { modeLabel } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
 import { routeTitle } from './routeIdentity.js';
+import { buildScheduleDiagram } from './dutyTimeline.js';
+import { timeStopChartSvg } from './timeStopChart.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
 import { openEditor, editorHostHint } from './editorShell.js';
 import { escapeHtml } from './utils.js';
@@ -1004,6 +1006,40 @@ function renderSchedule(draft) {
     const linkCount = profile.links.length;
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey, entry.route && entry.route.mode));
     const sharedLinks = sharing.filter(list => list.length).length;
+    // COMPLETE SCHEDULE GRAPH: every duty's runs on one time–stop chart, time across and stops down
+    // in route order. Each line belongs to a duty and carries a small pill with that duty's id, so
+    // the whole day can be read at once. It reads the same shiftReport the Shifts tab shows, built
+    // from the service draft in this view, so the graph follows the schedule being edited.
+    const graphStopName = (id) => (state.stopDatabase && state.stopDatabase[id] && state.stopDatabase[id].name) || id || '?';
+    const scheduleGraphHtml = (() => {
+        if (noService || !shiftReport || !Array.isArray(shiftReport.runs) || !shiftReport.runs.length
+            || !Array.isArray(shiftReport.duties) || !shiftReport.duties.length) return '';
+        const diagram = buildScheduleDiagram(shiftReport, {
+            route: entry.route,
+            stopName: graphStopName,
+            titleFor: (run) => t('ui.sch.graphRunTitle', {
+                duty: run.dutyId,
+                run: run.runId || run.id,
+                from: graphStopName(run.fromStopId),
+                to: graphStopName(run.toStopId),
+                start: clockOfDay(run.start),
+                end: clockOfDay(run.end)
+            })
+        });
+        const graphRouteLabel = routeTitle(entry.route, entry.routeKey);
+        const chart = timeStopChartSvg(diagram, diagram.lanes.schedule, {
+            ariaLabel: t('ui.sch.scheduleGraph') + ' — ' + graphRouteLabel,
+            emptyText: t('ui.duty.tsNoRuns'),
+            labels: 'duty',
+            showHolds: false,
+            showPoints: false,
+            hitArea: false,
+            lineWidth: 2.2
+        });
+        return `<div class="editor-col-title" style="margin-top:2px;">${escapeHtml(t('ui.sch.scheduleGraph'))} — <span class="dim">${escapeHtml(graphRouteLabel)}</span></div>
+            <div class="hint small">${escapeHtml(t('ui.sch.scheduleGraphHint'))}</div>
+            <div style="overflow-x:auto;border:1px solid #dee2e6;border-radius:4px;background:#fff;margin:4px 0 10px;">${chart}</div>`;
+    })();
 
     const routeList = draft.routes.map(r => {
         const key = `${r.opKey}||${r.routeKey}`;
@@ -1040,6 +1076,7 @@ function renderSchedule(draft) {
         </tr>`).join('');
 
     return `
+    ${scheduleGraphHtml}
     <div class="editor-cols">
         <aside class="editor-col-left">
             <div class="editor-col-title">Routes</div>

@@ -19,9 +19,11 @@
 // look, on the duty as typed.
 
 import { escapeHtml } from './utils.js';
+import { t } from './i18n.js';
 import { timeToMinutes, minutesToTime } from './demandProfiles.js';
 import { departureSlotOf, timeAtStopOf } from './serviceSchedule.js';
-import { TIMELINE_KIND } from './dutyTimeline.js';
+import { TIMELINE_KIND, buildManualTimeStopDiagram } from './dutyTimeline.js';
+import { timeStopChartSvg } from './timeStopChart.js';
 
 export const MAX_MANUAL_DUTIES = 400;
 export const MAX_RUNS_PER_DUTY = 400;
@@ -337,7 +339,7 @@ export function manualDutiesHtml(draft, ctx = {}) {
             ${ctx.error ? `<div class="hint small" style="color:#842029;margin:4px 0;">${escapeHtml(ctx.error)}</div>` : ''}
             ${ctx.note ? `<div class="hint small" style="color:#664d03;margin:4px 0;">${escapeHtml(ctx.note)}</div>` : ''}
             ${runTable}
-            ${timelineHtml(geometry, nameOf)}
+            ${timelineHtml(geometry, nameOf, choices)}
         </div>`;
     }
 
@@ -358,33 +360,35 @@ export function manualDutiesHtml(draft, ctx = {}) {
     </div>`;
 }
 
-// A horizontal bar for one duty: runs as solid blocks, the stands between them coloured by what
-// their LENGTH allows, an overlap in red. The bar is the duty's own extent, so the shape of the
-// day is readable at a glance.
-function timelineHtml(geometry, nameOf) {
+// A time–stop diagram for one manual duty: time runs left to right, the route's stops run top to
+// bottom in route order (never by distance), each run is a line between its FROM and TO stops, and
+// the stands between runs are horizontal holds coloured by what their LENGTH allows (an overlap in red).
+function timelineHtml(geometry, nameOf, choices) {
     if (!geometry.runs.length) return '';
-    const start = geometry.start;
-    const span = Math.max(1, geometry.end - start);
-    const pct = (minute) => Math.max(0, Math.min(100, ((minute - start) / span) * 100));
-    const runBoxes = geometry.runs.map((run) => `<div title="${escapeHtml(`${clock(run.start)}–${clock(run.end)} · ${run.from ? nameOf(run.from) : 'start'} → ${run.to ? nameOf(run.to) : 'end'}`)}"
-        style="position:absolute;left:${pct(run.start).toFixed(3)}%;width:${Math.max(0.6, (run.minutes / span) * 100).toFixed(3)}%;top:4px;height:22px;background:#198754;border-radius:3px;color:#fff;font-size:10px;line-height:22px;overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
-        >${run.minutes / span > 0.04 ? escapeHtml(clock(run.start)) : ''}</div>`).join('');
-    const gapBoxes = geometry.gaps.map((gap) => {
-        const overlap = gap.level === 'bad';
-        const colour = overlap ? '#dc3545' : TIMELINE_KIND[gap.kind] ? TIMELINE_KIND[gap.kind].colour : TIMELINE_KIND.stand.colour;
-        const width = Math.max(0.6, (Math.max(0, gap.minutes) / span) * 100);
-        // An overlap has an END before its START; name it in minutes-late words rather than print
-        // a reversed clock range or a misleading "0 min".
-        const label = overlap
-            ? `${Math.abs(Math.round(gap.minutes))} min late`
-            : `${Math.round(gap.minutes)} min`;
-        const title = overlap
-            ? `overlap: the previous run ends at ${clock(gap.start)}, ${Math.abs(Math.round(gap.minutes))} min after this one departs`
-            : `${clock(gap.start)}–${clock(gap.end)} · ${label}${gap.note ? ' · ' + gap.note : ''}`;
-        return `<div title="${escapeHtml(title)}"
-            style="position:absolute;left:${pct(Math.min(gap.start, gap.end)).toFixed(3)}%;width:${width.toFixed(3)}%;top:30px;height:18px;background:${colour};opacity:.85;border-radius:3px;font-size:10px;line-height:18px;overflow:hidden;white-space:nowrap;padding:0 3px;box-sizing:border-box;"
-            >${width > 3 ? escapeHtml(label) : ''}</div>`;
-    }).join('');
+    const firstId = choices && choices.firstId ? choices.firstId : '';
+    const lastId = choices && choices.lastId ? choices.lastId : '';
+    const titleFor = (kind, item) => {
+        if (kind === 'run') {
+            const fromLabel = item.from ? nameOf(item.from) : nameOf(firstId);
+            const toLabel = item.to ? nameOf(item.to) : nameOf(lastId);
+            return `${clock(item.start)}–${clock(item.end)} · ${fromLabel} → ${toLabel} · ${Math.round(item.minutes)} min`;
+        }
+        const overlap = item.level === 'bad' || Number(item.minutes) < 0;
+        return overlap
+            ? `overlap: the previous run ends at ${clock(item.start)}, ${Math.abs(Math.round(item.minutes))} min after this one departs`
+            : `${clock(item.start)}–${clock(item.end)} · ${Math.round(item.minutes)} min${item.note ? ' · ' + item.note : ''}`;
+    };
+    const diagram = buildManualTimeStopDiagram(geometry, {
+        stops: choices && choices.usable && Array.isArray(choices.stopIds) ? choices.stopIds : [],
+        firstId,
+        lastId,
+        stopName: nameOf,
+        titleFor
+    });
+    const chart = timeStopChartSvg(diagram, diagram.lanes.engine, {
+        ariaLabel: t('ui.duty.tsHeadingShort'),
+        emptyText: t('ui.duty.tsNoRuns')
+    });
     const flags = geometry.warnings.length
         ? `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;margin-top:4px;">
             ${geometry.warnings.map((w) => `<div>⛔ ${escapeHtml(w)}</div>`).join('')}
@@ -394,8 +398,9 @@ function timelineHtml(geometry, nameOf) {
     const shortNote = shortGaps.length
         ? `<div class="hint small" style="color:#664d03;">⚠️ ${shortGaps.length} stand${shortGaps.length === 1 ? '' : 's'} under the turn time: ${shortGaps.map((gap) => clock(gap.start) + ' (' + Math.max(0, Math.round(gap.minutes)) + ' min)').join(', ')}.</div>`
         : '';
-    return `<div class="metric-label" style="margin-top:8px;">Timeline</div>
-        <div style="position:relative;height:52px;border:1px solid #dee2e6;border-radius:4px;background:#f8f9fa;margin:2px 0 4px;">${runBoxes}${gapBoxes}</div>
+    return `<div class="metric-label" style="margin-top:8px;">${escapeHtml(t('ui.duty.tsHeadingShort'))}</div>
+        <div class="hint small" style="margin:2px 0 4px;">${escapeHtml(t('ui.duty.tsReadHint'))}</div>
+        <div style="overflow-x:auto;border:1px solid #dee2e6;border-radius:4px;background:#fff;margin:2px 0 4px;">${chart}</div>
         <div class="hint small" style="margin:2px 0 4px;">
             <span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:#198754;"></span>run</span>
             <span style="display:inline-flex;gap:4px;align-items:center;margin-right:10px;"><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${TIMELINE_KIND.stand.colour};"></span>stand</span>
