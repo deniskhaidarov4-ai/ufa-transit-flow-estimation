@@ -119,19 +119,6 @@
         </div>
     </div>
 
-    <div id="overlapModal" class="modal-overlay">
-        <div class="modal-content">
-            <h3 data-i18n="modal.overlap.title">🔍 Catchment Overlap</h3>
-            <p style="margin: 0; font-size: 13px; color: #495057;" data-i18n="modal.overlap.text">Compare the 400m catchments of the active route against another route.</p>
-            <div><label style="font-size: 12px; font-weight: bold; margin-bottom: 3px; display: block;" data-i18n="modal.overlap.compare">Compare against:</label><select id="overlapTargetSelect"></select></div>
-            <div id="overlapResults" style="display: none; margin-top: 15px; background: #f8f9fa; padding: 10px; border-radius: 6px; border: 1px solid #dee2e6; font-size: 13px;"></div>
-            <div class="modal-actions">
-                <button class="cancel-btn" id="closeOverlapModalBtn" data-i18n="modal.close">Close</button>
-                <button class="confirm-btn" id="runOverlapAnalysisBtn" data-i18n="modal.overlap.analyze">Analyze</button>
-            </div>
-        </div>
-    </div>
-
     <div id="matrixModal" class="modal-overlay">
         <div class="modal-content" style="width: auto; max-width: 95vw;">
             <h3 id="matrixTitle" data-i18n="modal.matrix.title">🔢 O-D Trip Matrix</h3>
@@ -529,7 +516,6 @@
                                      department's 1-5 level is a projection of them, and unmet demand is a LOWER
                                      BOUND until reassignment (2.4.5). Filled by render.js, not by a second solver. -->
                                 <div style="display: flex; gap: 5px;">
-                                    <button style="width: 100%; background: #0d6efd; padding: 6px;" id="openOverlapBtn">🔍 Compare Catchments</button>
                                     <button style="width: 100%; background: #6c757d; padding: 6px;" id="openMatrixBtn">🔢 View O-D Matrix</button>
                                 </div>
                                 <div id="routeCapacity" style="display: none;"></div>
@@ -978,6 +964,7 @@
                         <button class="subview-btn" data-subview="report" role="tab" aria-selected="false">Report</button>
                         <button class="subview-btn" data-subview="demand" role="tab" aria-selected="false">Demand diagnostics</button>
                         <button class="subview-btn" data-subview="charts" role="tab" aria-selected="false">Charts</button>
+                        <button class="subview-btn" data-subview="redundancy" role="tab" aria-selected="false" data-i18n="ui.red.heading">Redundancy analysis</button>
                     </nav>
 
                     <div class="subview-panel is-active" data-subview="pivot" role="tabpanel" aria-label="Pivot">
@@ -1074,6 +1061,30 @@
                             <button id="chartPrintBtn" type="button" class="mini-btn" style="display:none;" title="Print this chart only, without the app around it">🖨 Print this chart</button>
                         </div>
                         <div id="chartOutput" class="chart-host" style="display:none; min-height:440px;"></div>
+                    </div>
+
+                    <!-- Redundancy analysis: compare two routes by catchment, common Places or
+                         shared ridership, or draw the whole route network by common Places. -->
+                    <div class="subview-panel" data-subview="redundancy" role="tabpanel" aria-label="Redundancy analysis" aria-hidden="true">
+                        <header class="view-head" style="margin-top:0;">
+                            <div id="redundancyMeta" class="view-note" data-i18n="ui.red.meta">Compare two routes by catchment overlap, shared Places, or shared ridership. The network graph uses every route in the workspace.</div>
+                        </header>
+                        <div class="redundancy-mode-buttons" id="redundancyModeButtons" role="group" aria-label="Redundancy analysis mode" data-i18n-aria-label="ui.red.modeAria">
+                            <button type="button" class="mini-btn active" data-redundancy-mode="catchments" aria-pressed="true" data-i18n="ui.red.modeCatchments">Catchment overlap</button>
+                            <button type="button" class="mini-btn" data-redundancy-mode="places" aria-pressed="false" data-i18n="ui.red.modePlaces">Shared places</button>
+                            <button type="button" class="mini-btn" data-redundancy-mode="ridership" aria-pressed="false" data-i18n="ui.red.modeRidership">Shared ridership</button>
+                            <button type="button" class="mini-btn" data-redundancy-mode="network" aria-pressed="false" data-i18n="ui.red.modeNetwork">Network graph</button>
+                        </div>
+                        <div class="charts-controls redundancy-route-controls" id="redundancyRouteControls">
+                            <label><span data-i18n="ui.red.route1">Route 1</span><select id="redundancyRouteA"></select></label>
+                            <label><span data-i18n="ui.red.route2">Route 2</span><select id="redundancyRouteB"></select></label>
+                        </div>
+                        <div class="chart-output-head">
+                            <div id="redundancyStatus" class="view-note" role="status"></div>
+                        </div>
+                        <div id="redundancyCanvas" class="chart-host redundancy-canvas"></div>
+                        <div id="redundancyLegend" class="redundancy-legend redundancy-chart-legend" role="list" aria-label="Chart legend" data-i18n-aria-label="ui.red.chartLegendAria"></div>
+                        <div id="redundancyDetail" class="redundancy-detail"></div>
                     </div>
 
                 </div>

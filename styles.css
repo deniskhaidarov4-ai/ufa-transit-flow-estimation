@@ -944,6 +944,29 @@ th { background: #f1f3f5; font-weight: 600; color: #495057; }
 .chart-title { padding: 4px 0 6px; font-weight: 600; font-size: 13px; color: #343a40; display: flex; align-items: center; gap: 8px; }
 .chart-host { width: 100%; min-height: 320px; border: 1px solid #dee2e6; border-radius: 6px; background: #fff; }
 
+/* Stats › Redundancy analysis: mode buttons, route pair, chart host and detail tables. */
+.redundancy-mode-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; }
+.redundancy-route-controls.is-hidden { display: none; }
+.redundancy-canvas { min-height: 230px; }
+.redundancy-detail { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.redundancy-list-scroll { max-height: 260px; overflow-y: auto; border: 1px solid #e9ecef; border-radius: 6px; background: #fff; padding: 4px 10px; font-size: 13px; }
+.redundancy-list-row { padding: 4px 0; border-bottom: 1px solid #f1f3f5; }
+.redundancy-list-row:last-child { border-bottom: none; }
+.redundancy-table-scroll { overflow: auto; max-height: 440px; border: 1px solid #e9ecef; border-radius: 6px; background: #fff; }
+.redundancy-table { margin-top: 0; }
+.redundancy-table th, .redundancy-table td { padding: 5px 8px; }
+.redundancy-table td.num, .redundancy-table th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.redundancy-compare-table td:first-child { color: #495057; }
+.redundancy-section-title { margin: 6px 0 0; font-size: 13px; }
+.redundancy-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11px; color: #495057; }
+.redundancy-legend.is-hidden { display: none; }
+.redundancy-chart-legend { margin-top: -2px; }
+.red-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.red-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.red-bar-cell { min-width: 170px; width: 32%; }
+.red-mini-bar { display: flex; width: 100%; height: 14px; border-radius: 4px; overflow: hidden; background: #e9ecef; }
+.red-mini-bar > span { display: block; height: 100%; min-width: 0; }
+
 /* Dictionary tab: view and edit English/Russian phrase pairs (browser-local edits). */
 .dict-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .dict-toolbar input[type="search"] { min-width: 260px; padding: 6px 8px; font-size: 12px; border: 1px solid #ced4da; border-radius: 6px; box-sizing: border-box; }

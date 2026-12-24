@@ -1,0 +1,433 @@
+// redundancy.js — pure comparison arithmetic for Stats › Redundancy analysis.
+//
+// No state, DOM or solver imports: every figure arrives as stop lists, place sets or a
+// route OD object (allocation.js's own shape), so the same functions the panel calls can be
+// checked without a browser.
+//
+// The ridership bar has four parts, from left to right:
+//   exclusive Route 1 | contested, allocated to Route 1 | contested, allocated to Route 2 | exclusive Route 2
+// "Contested" means the same origin-place -> destination-place pair is served by both routes
+// (od.servedPlacePairs), so the model's allocation between them is a choice rather than a monopoly.
+// The network distance uses the same weighted share: (contested total) / (Route 1 + Route 2 total).
+
+const EARTH_RADIUS_KM = 6371;
+
+function clamp01(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(1, n));
+}
+
+function sortIds(ids) {
+    return ids.slice().sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }));
+}
+
+/** Great-circle distance in km. Same formula the old catchment comparison used. */
+export function haversineKm(lat1, lon1, lat2, lon2) {
+    const rad = (deg) => (Number(deg) * Math.PI) / 180;
+    const dLat = rad(Number(lat2) - Number(lat1));
+    const dLon = rad(Number(lon2) - Number(lon1));
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+        + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * EARTH_RADIUS_KM * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+/**
+ * Compare the 400 m catchments of two routes' stops.
+ * Each stop of route A matches the first stop of route B within `radiusKm` (the old modal's rule).
+ * `shareB` counts every distinct stop of B that matched at least one stop of A.
+ */
+export function catchmentOverlap(stopsA, stopsB, radiusKm = 0.4) {
+    const aList = Array.isArray(stopsA) ? stopsA : [];
+    const bList = Array.isArray(stopsB) ? stopsB : [];
+    const radius = Number.isFinite(Number(radiusKm)) && Number(radiusKm) >= 0 ? Number(radiusKm) : 0.4;
+    const overlaps = [];
+    const matchedB = new Set();
+    for (const a of aList) {
+        for (let j = 0; j < bList.length; j++) {
+            const b = bList[j];
+            const distKm = haversineKm(a.lat, a.lon, b.lat, b.lon);
+            if (distKm <= radius + 1e-12) {
+                overlaps.push({
+                    aId: a.id, aName: a.name || a.id || '?',
+                    bId: b.id, bName: b.name || b.id || '?',
+                    distKm
+                });
+                matchedB.add(j);
+                break;
+            }
+        }
+    }
+    return {
+        radiusKm: radius,
+        totalA: aList.length,
+        totalB: bList.length,
+        overlaps,
+        matchedA: overlaps.length,
+        matchedB: matchedB.size,
+        shareA: aList.length ? overlaps.length / aList.length : null,
+        shareB: bList.length ? matchedB.size / bList.length : null
+    };
+}
+
+/** Places a route calls at: its stop ids mapped through the model's place clusters. */
+export function placesServedByRoute(stopIds, placeOfStop) {
+    const out = new Set();
+    const lookup = placeOfStop instanceof Map ? placeOfStop : null;
+    for (const id of stopIds || []) {
+        if (!id) continue;
+        const placeId = lookup ? lookup.get(id) : (placeOfStop ? placeOfStop[id] : undefined);
+        if (placeId) out.add(placeId);
+    }
+    return out;
+}
+
+/** Compare two sets of place ids (served by route A and route B). */
+export function comparePlaceSets(placesA, placesB) {
+    const setA = placesA instanceof Set ? placesA : new Set(placesA || []);
+    const setB = placesB instanceof Set ? placesB : new Set(placesB || []);
+    const shared = [];
+    const onlyA = [];
+    const onlyB = [];
+    for (const id of setA) {
+        if (setB.has(id)) shared.push(id);
+        else onlyA.push(id);
+    }
+    for (const id of setB) {
+        if (!setA.has(id)) onlyB.push(id);
+    }
+    const union = shared.length + onlyA.length + onlyB.length;
+    return {
+        shared: sortIds(shared),
+        onlyA: sortIds(onlyA),
+        onlyB: sortIds(onlyB),
+        totalA: setA.size,
+        totalB: setB.size,
+        union,
+        shareA: setA.size ? shared.length / setA.size : null,
+        shareB: setB.size ? shared.length / setB.size : null,
+        shareUnion: union ? shared.length / union : null
+    };
+}
+
+/**
+ * Turn a route's allocated stop-to-stop floats into allocated place-pair floats.
+ * The solver skips same-place cells; any such cell is still included in `total` so a
+ * displayed total never loses a rider.
+ */
+export function routeAllocatedFlows(od) {
+    const alloc = od && od.allocFloat && typeof od.allocFloat === 'object' ? od.allocFloat : {};
+    const placeOfStop = od && od.placeOfStop && typeof od.placeOfStop === 'object' ? od.placeOfStop : {};
+    const pairFlows = new Map();
+    let total = 0;
+    for (const so in alloc) {
+        const row = alloc[so];
+        if (!row || typeof row !== 'object') continue;
+        const oPlace = placeOfStop[so];
+        for (const sd in row) {
+            const flow = Number(row[sd]) || 0;
+            if (!(flow > 0)) continue;
+            total += flow;
+            const dPlace = placeOfStop[sd];
+            if (!oPlace || !dPlace || oPlace === dPlace) continue;
+            const pk = `${oPlace}||${dPlace}`;
+            pairFlows.set(pk, (pairFlows.get(pk) || 0) + flow);
+        }
+    }
+    return { total, pairFlows };
+}
+
+function servedPairSet(od) {
+    if (od && od.servedPlacePairs instanceof Set) return od.servedPlacePairs;
+    return new Set((od && od.servedPlacePairs) || []);
+}
+
+function placeNameOf(placeNames, id) {
+    if (placeNames instanceof Map) return placeNames.get(id) || id;
+    if (placeNames && typeof placeNames === 'object' && placeNames[id]) return placeNames[id];
+    return id;
+}
+
+/**
+ * Shared-ridership comparison of two route OD objects.
+ *
+ * commonPlaceIds is the list of Places both routes serve (by stop membership). Each common
+ * place's row counts trips whose ORIGIN place is that place: the first half of an OD pair.
+ * `places` rows are sorted by combined ridership, highest first.
+ */
+export function sharedRidershipComparison(odA, odB, commonPlaceIds = [], placeNames = {}) {
+    const flowsA = routeAllocatedFlows(odA);
+    const flowsB = routeAllocatedFlows(odB);
+    const servedA = servedPairSet(odA);
+    const servedB = servedPairSet(odB);
+
+    const placeRows = new Map();
+    for (const id of commonPlaceIds || []) {
+        if (!id || placeRows.has(id)) continue;
+        placeRows.set(id, {
+            placeId: id,
+            name: placeNameOf(placeNames, id),
+            exclusiveA: 0, contestedA: 0, contestedB: 0, exclusiveB: 0
+        });
+    }
+
+    let exclusiveA = 0;
+    let contestedA = 0;
+    let exclusiveB = 0;
+    let contestedB = 0;
+
+    for (const [pk, flow] of flowsA.pairFlows) {
+        const at = pk.indexOf('||');
+        const origin = at >= 0 ? pk.slice(0, at) : '';
+        const row = placeRows.get(origin);
+        if (servedB.has(pk)) {
+            contestedA += flow;
+            if (row) row.contestedA += flow;
+        } else {
+            exclusiveA += flow;
+            if (row) row.exclusiveA += flow;
+        }
+    }
+    for (const [pk, flow] of flowsB.pairFlows) {
+        const at = pk.indexOf('||');
+        const origin = at >= 0 ? pk.slice(0, at) : '';
+        const row = placeRows.get(origin);
+        if (servedA.has(pk)) {
+            contestedB += flow;
+            if (row) row.contestedB += flow;
+        } else {
+            exclusiveB += flow;
+            if (row) row.exclusiveB += flow;
+        }
+    }
+
+    const totalA = exclusiveA + contestedA;
+    const totalB = exclusiveB + contestedB;
+    const combinedTotal = totalA + totalB;
+    const contestedTotal = contestedA + contestedB;
+
+    const places = [...placeRows.values()].map((row) => {
+        const rowTotalA = row.exclusiveA + row.contestedA;
+        const rowTotalB = row.exclusiveB + row.contestedB;
+        const combined = rowTotalA + rowTotalB;
+        const contested = row.contestedA + row.contestedB;
+        return {
+            ...row,
+            totalA: rowTotalA,
+            totalB: rowTotalB,
+            combined,
+            contestedTotal: contested,
+            contestedShare: combined > 0 ? contested / combined : 0
+        };
+    }).sort((a, b) => (b.combined - a.combined)
+        || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+
+    return {
+        routeA: {
+            total: totalA,
+            exclusive: exclusiveA,
+            contested: contestedA,
+            contestedShare: totalA > 0 ? contestedA / totalA : 0
+        },
+        routeB: {
+            total: totalB,
+            exclusive: exclusiveB,
+            contested: contestedB,
+            contestedShare: totalB > 0 ? contestedB / totalB : 0
+        },
+        exclusiveA,
+        contestedA,
+        contestedB,
+        exclusiveB,
+        totalA,
+        totalB,
+        combinedTotal,
+        contestedTotal,
+        contestedShare: combinedTotal > 0 ? contestedTotal / combinedTotal : 0,
+        places
+    };
+}
+
+/**
+ * Graph data for every route: circle weight = total ridership; an edge exists when two
+ * routes share at least one served Place; edge weight = contested share of their combined
+ * ridership (same definition as the total bar in sharedRidershipComparison).
+ */
+export function buildRouteNetwork(entries = []) {
+    const list = (Array.isArray(entries) ? entries : []).map((entry) => {
+        const flows = routeAllocatedFlows(entry.od);
+        const total = Number.isFinite(Number(entry.total)) ? Number(entry.total) : flows.total;
+        return {
+            ...entry,
+            total,
+            flows,
+            servedPairs: servedPairSet(entry.od),
+            servedPlaces: entry.servedPlaces instanceof Set
+                ? entry.servedPlaces
+                : new Set(entry.servedPlaces || [])
+        };
+    });
+
+    const nodes = list.map((entry) => ({
+        id: entry.id,
+        label: entry.label || entry.id,
+        color: entry.color || '#0d6efd',
+        total: entry.total,
+        servedPlacesCount: entry.servedPlaces.size
+    }));
+
+    const edges = [];
+    for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        for (let j = i + 1; j < list.length; j++) {
+            const b = list[j];
+            const common = [];
+            for (const placeId of a.servedPlaces) {
+                if (b.servedPlaces.has(placeId)) common.push(placeId);
+            }
+            if (!common.length) continue;
+
+            let contestedA = 0;
+            for (const [pk, flow] of a.flows.pairFlows) {
+                if (b.servedPairs.has(pk)) contestedA += flow;
+            }
+            let contestedB = 0;
+            for (const [pk, flow] of b.flows.pairFlows) {
+                if (a.servedPairs.has(pk)) contestedB += flow;
+            }
+            const totalA = a.total;
+            const totalB = b.total;
+            const combinedTotal = totalA + totalB;
+            const contestedTotal = contestedA + contestedB;
+            edges.push({
+                source: a.id,
+                target: b.id,
+                sharedPlaces: common.length,
+                commonPlaceIds: sortIds(common),
+                contestedA,
+                contestedB,
+                contestedTotal,
+                totalA,
+                totalB,
+                combinedTotal,
+                contestedShare: combinedTotal > 0 ? contestedTotal / combinedTotal : 0
+            });
+        }
+    }
+    return { nodes, edges };
+}
+
+/**
+ * Deterministic stress layout for the network graph.
+ *
+ * Every pair of routes is a spring whose rest length is the requested distance: an edge's
+ * rest length falls from maxDist to minDist as the contested share grows, so a bigger share
+ * draws the two circles closer together. Non-adjacent pairs push apart. Finally the drawing
+ * is fitted into the given width x height (uniform scale, aspect kept).
+ */
+export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const out = new Map();
+    if (!list.length) return out;
+
+    const width = Math.max(160, Number(options.width) || 900);
+    const height = Math.max(160, Number(options.height) || 540);
+    const padding = Math.max(8, Number(options.padding) || 36);
+    const paddingX = Math.max(8, Number(options.paddingX) || padding);
+    const paddingY = Math.max(8, Number(options.paddingY) || padding);
+    if (list.length === 1) {
+        out.set(list[0].id, { x: width / 2, y: height / 2 });
+        return out;
+    }
+
+    const n = list.length;
+    const pos = new Map();
+    const ring = Math.min(width, height) * 0.28;
+    list.forEach((node, i) => {
+        const angle = (2 * Math.PI * i) / n - Math.PI / 2;
+        const wobble = 0.78 + 0.22 * ((i % 7) / 6);
+        pos.set(node.id, {
+            x: width / 2 + Math.cos(angle) * ring * wobble,
+            y: height / 2 + Math.sin(angle) * ring * wobble
+        });
+    });
+
+    const shareByPair = new Map();
+    for (const edge of edges || []) {
+        if (!edge || edge.source == null || edge.target == null) continue;
+        const share = clamp01(edge.contestedShare);
+        shareByPair.set(`${edge.source}\u0000${edge.target}`, share);
+        shareByPair.set(`${edge.target}\u0000${edge.source}`, share);
+    }
+
+    const minDist = Math.min(width, height) * 0.16;
+    const maxDist = Math.min(width, height) * 0.62;
+    const nonEdgeDist = maxDist * 1.35;
+    const desired = (a, b) => {
+        const share = shareByPair.get(`${a}\u0000${b}`);
+        if (share === undefined) return nonEdgeDist;
+        return minDist + (maxDist - minDist) * (1 - clamp01(share));
+    };
+
+    const steps = n > 140 ? 160 : 240;
+    const disp = new Map(list.map((node) => [node.id, { x: 0, y: 0 }]));
+    const centerX = width / 2;
+    const centerY = height / 2;
+
+    for (let iter = 0; iter < steps; iter++) {
+        for (const d of disp.values()) { d.x = 0; d.y = 0; }
+        const strength = 0.05 * (1 - 0.55 * (iter / steps));
+        for (let i = 0; i < n; i++) {
+            const a = list[i];
+            const pa = pos.get(a.id);
+            for (let j = i + 1; j < n; j++) {
+                const b = list[j];
+                const pb = pos.get(b.id);
+                let dx = pb.x - pa.x;
+                let dy = pb.y - pa.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist < 1e-6) {
+                    dx = 1e-3 + Math.cos(i + j + 1) * 1e-3;
+                    dy = 1e-3 + Math.sin(i + j + 1) * 1e-3;
+                    dist = Math.hypot(dx, dy);
+                }
+                const force = (strength * (dist - desired(a.id, b.id))) / dist;
+                const fx = force * dx;
+                const fy = force * dy;
+                const da = disp.get(a.id);
+                const db = disp.get(b.id);
+                da.x += fx; da.y += fy;
+                db.x -= fx; db.y -= fy;
+            }
+        }
+        for (const node of list) {
+            const p = pos.get(node.id);
+            const d = disp.get(node.id);
+            p.x += d.x + (centerX - p.x) * 0.0015;
+            p.y += d.y + (centerY - p.y) * 0.0015;
+        }
+    }
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const node of list) {
+        const p = pos.get(node.id);
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+    }
+    const spanX = Math.max(maxX - minX, 1e-6);
+    const spanY = Math.max(maxY - minY, 1e-6);
+    const availW = Math.max(10, width - paddingX * 2);
+    const availH = Math.max(10, height - paddingY * 2);
+    const scale = Math.min(availW / spanX, availH / spanY);
+    const usedW = spanX * scale;
+    const usedH = spanY * scale;
+    const offsetX = paddingX + (availW - usedW) / 2 - minX * scale;
+    const offsetY = paddingY + (availH - usedH) / 2 - minY * scale;
+    for (const node of list) {
+        const p = pos.get(node.id);
+        out.set(node.id, { x: p.x * scale + offsetX, y: p.y * scale + offsetY });
+    }
+    return out;
+}

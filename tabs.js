@@ -66,6 +66,7 @@ import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 import { decodeWorkspaceData } from './workspaceCodec.js';
+import { mountRedundancyTab, refreshRedundancyTab } from './redundancyTab.js';
 
 export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
 
@@ -77,7 +78,7 @@ export const SUBVIEWS = {
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
     schemes: ['build', 'editor'],
-    stats: ['pivot', 'report', 'demand', 'charts'],
+    stats: ['pivot', 'report', 'demand', 'charts', 'redundancy'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
@@ -4503,6 +4504,9 @@ function renderActiveData(data, force) {
             }
             _ensureChartSelectors(data);
         }
+        else if (view === 'redundancy') {
+            refreshRedundancyTab();
+        }
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
@@ -4985,6 +4989,7 @@ export function initTabs() {
     });
 
     // Charts are built only when a request button is clicked. No auto-build.
+    try { mountRedundancyTab(); } catch (e) { console.warn('Redundancy analysis did not mount:', e); }
 
 
     // Generic CSV export for any table: inject a small button into the corner of every

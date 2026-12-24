@@ -1,0 +1,640 @@
+// redundancyTab.js — Stats › Redundancy analysis: four comparison modes over one canvas.
+//
+// This module is the impure adapter (state, DOM, ECharts) around redundancy.js. It reads the
+// solver's own route OD (computeRouteOD) and places.js's own clusters; it never runs a second
+// allocation or re-clusters stops. Route selectors are explicit for both routes, so the old
+// active-route-only catchment comparison is now a two-route comparison in this sub-tab.
+
+import { state } from './state.js';
+import { t } from './i18n.js';
+import { escapeHtml } from './utils.js';
+import { routeTitle } from './routeIdentity.js';
+import {
+    catchmentOverlap,
+    comparePlaceSets,
+    placesServedByRoute,
+    sharedRidershipComparison,
+    buildRouteNetwork,
+    layoutNetworkGraph
+} from './redundancy.js';
+
+const MODES = ['catchments', 'places', 'ridership', 'network'];
+const BAR_COLORS = ['#1864ab', '#74c0fc', '#ffa94d', '#d9480f'];
+
+let _mode = 'catchments';
+let _chart = null;
+let _seq = 0;
+let _mounted = false;
+let _resizeWired = false;
+
+function fmtInt(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.round(n).toLocaleString() : '—';
+}
+
+function pctText(value, digits = 1) {
+    const n = Number(value);
+    return Number.isFinite(n) ? `${(n * 100).toFixed(digits)}%` : '—';
+}
+
+function routeColor(route) {
+    const raw = String((route && route.color) || '0d6efd').replace(/^#/, '');
+    return /^[0-9a-fA-F]{3,8}$/.test(raw) ? `#${raw}` : '#0d6efd';
+}
+
+function listRoutes() {
+    const routes = [];
+    const titleCounts = new Map();
+    for (const opKey in (state.operators || {})) {
+        const routesOfOperator = state.operators[opKey]?.routes || {};
+        for (const routeKey in routesOfOperator) {
+            const route = routesOfOperator[routeKey] || {};
+            const title = String(routeTitle(route, routeKey) || routeKey);
+            routes.push({
+                opKey, routeKey, key: `${opKey}||${routeKey}`, route,
+                title, color: routeColor(route)
+            });
+            titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+        }
+    }
+    for (const item of routes) {
+        item.label = titleCounts.get(item.title) > 1 ? `${item.title} · ${item.opKey}` : item.title;
+    }
+    routes.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })
+        || a.opKey.localeCompare(b.opKey));
+    return routes;
+}
+
+function stopIdsForRoute(route) {
+    const refs = Array.isArray(route?.stopRefs) ? route.stopRefs : [];
+    const out = [];
+    for (const ref of refs) {
+        if (ref && ref.id) out.push(ref.id);
+    }
+    return out;
+}
+
+function routeValidStops(route) {
+    const refs = Array.isArray(route?.stopRefs) ? route.stopRefs : [];
+    const out = [];
+    for (const ref of refs) {
+        const stop = ref && ref.id ? state.stopDatabase?.[ref.id] : null;
+        if (!stop || stop.isWaypoint) continue;
+        const lat = parseFloat(stop.lat);
+        const lon = parseFloat(stop.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        out.push({ id: ref.id, name: stop.name || ref.id, lat, lon });
+    }
+    return out;
+}
+
+async function loadPlaces() {
+    const mod = await import('./places.js');
+    const places = mod.computePlaces() || [];
+    const placeOfStop = new Map();
+    const names = {};
+    const byId = new Map();
+    for (const place of places) {
+        names[place.id] = mod.getPlaceName(place);
+        byId.set(place.id, place);
+        for (const id of place.memberStopIds || []) placeOfStop.set(id, place.id);
+    }
+    return { places, byId, placeOfStop, names };
+}
+
+async function loadAllocation() {
+    const mod = await import('./allocation.js');
+    if (typeof mod.allocationIsFresh === 'function' && !mod.allocationIsFresh()
+        && typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function') {
+        await window.ensureAllocationFresh();
+    }
+    return mod;
+}
+
+function syncModeButtons() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('[data-redundancy-mode]').forEach((btn) => {
+        const on = btn.dataset.redundancyMode === _mode;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+}
+
+function populateRouteSelectors(routes) {
+    const selA = document.getElementById('redundancyRouteA');
+    const selB = document.getElementById('redundancyRouteB');
+    if (!selA || !selB) return;
+    const sig = routes.map((route) => `${route.key}|${route.label}`).join('~');
+    if (selA.dataset.sig === sig && selB.dataset.sig === sig) return;
+    const options = routes
+        .map((route) => `<option value="${escapeHtml(route.key)}">${escapeHtml(route.label)}</option>`)
+        .join('');
+    const prevA = selA.value;
+    const prevB = selB.value;
+    selA.innerHTML = options || '<option value="">—</option>';
+    selB.innerHTML = options || '<option value="">—</option>';
+    selA.dataset.sig = sig;
+    selB.dataset.sig = sig;
+    const has = (key) => routes.some((route) => route.key === key);
+    let wantA = prevA && has(prevA) ? prevA : '';
+    if (!wantA && state.activeOperatorName && state.activeRouteName) {
+        const activeKey = `${state.activeOperatorName}||${state.activeRouteName}`;
+        if (has(activeKey)) wantA = activeKey;
+    }
+    if (!wantA) wantA = routes[0]?.key || '';
+    let wantB = prevB && prevB !== wantA && has(prevB) ? prevB : '';
+    if (!wantB) wantB = routes.find((route) => route.key !== wantA)?.key || wantA;
+    selA.value = wantA;
+    selB.value = wantB;
+}
+
+function setStatus(text) {
+    const el = document.getElementById('redundancyStatus');
+    if (el) el.textContent = text || '';
+}
+
+function setDetail(html) {
+    const el = document.getElementById('redundancyDetail');
+    if (el) el.innerHTML = html || '';
+}
+
+// HTML legend so long route names wrap onto new lines instead of being clipped or paginated.
+function setLegend(items) {
+    const el = document.getElementById('redundancyLegend');
+    if (!el) return;
+    const list = Array.isArray(items) ? items : [];
+    el.innerHTML = list.map((item) => `<span class="red-legend-item" role="listitem">`
+        + `<i class="red-swatch" style="background:${item.color}"></i>${escapeHtml(item.name)}</span>`).join('');
+    el.classList.toggle('is-hidden', !list.length);
+}
+
+function legendFromData(data) {
+    return data.map((item) => ({ name: item.name, color: item.itemStyle.color }));
+}
+
+function disposeChart() {
+    if (_chart) {
+        try { _chart.dispose(); } catch (_) { /* already gone */ }
+        _chart = null;
+    }
+    const host = document.getElementById('redundancyCanvas');
+    if (host) host.innerHTML = '';
+}
+
+function resetAndInitChart(height) {
+    disposeChart();
+    const echarts = (typeof window !== 'undefined' && window.echarts) ? window.echarts : null;
+    const host = document.getElementById('redundancyCanvas');
+    if (!echarts || !host) return null;
+    host.style.height = `${Number(height) || 320}px`;
+    _chart = echarts.init(host);
+    return _chart;
+}
+
+function chartOrNote(summary, inst) {
+    setStatus(inst ? summary : `${t('ui.echartsMissing')} ${summary}`);
+}
+
+function clearPanel(message) {
+    disposeChart();
+    setLegend([]);
+    setDetail('');
+    setStatus(message);
+}
+
+function handleRenderError(e) {
+    console.error('Redundancy analysis failed:', e);
+    clearPanel(t('ui.red.couldNotBuild', { reason: e?.message || e }));
+}
+
+function renderPie(data) {
+    const inst = resetAndInitChart(340);
+    if (!inst) return null;
+    inst.setOption({
+        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+        series: [{
+            type: 'pie',
+            radius: ['46%', '72%'],
+            center: ['50%', '50%'],
+            avoidLabelOverlap: true,
+            label: { formatter: '{d}%', fontSize: 12 },
+            labelLine: { length: 10, length2: 10 },
+            data
+        }]
+    });
+    return inst;
+}
+
+function renderCatchments(a, b) {
+    const stopsA = routeValidStops(a.route);
+    const stopsB = routeValidStops(b.route);
+    if (!stopsA.length || !stopsB.length) {
+        clearPanel(t('ui.overlap.noValidStops'));
+        return;
+    }
+    const cmp = catchmentOverlap(stopsA, stopsB, 0.4);
+    const pctA = cmp.shareA != null ? (cmp.shareA * 100).toFixed(1) : '0.0';
+    const pctB = cmp.shareB != null ? (cmp.shareB * 100).toFixed(1) : '0.0';
+    const summary = `${t('ui.overlap.summary', { overlaps: cmp.matchedA, total: cmp.totalA, pct: pctA, route: b.label })} `
+        + t('ui.red.overlapOther', { pct: pctB, matched: cmp.matchedB, total: cmp.totalB, route: b.label, other: a.label });
+
+    const data = [
+        { name: t('ui.red.overlapLegend'), value: cmp.matchedA, itemStyle: { color: '#fd7e14' } },
+        { name: t('ui.red.noOverlapLegend'), value: Math.max(0, cmp.totalA - cmp.matchedA), itemStyle: { color: '#ced4da' } }
+    ];
+    const inst = renderPie(data);
+    setLegend(legendFromData(data));
+    chartOrNote(summary, inst);
+
+    if (!cmp.overlaps.length) {
+        setDetail(`<div class="hint small">${escapeHtml(t('ui.red.noOverlapList'))}</div>`);
+        return;
+    }
+    const rows = cmp.overlaps.map((o) => `<div class="redundancy-list-row">• <b>${escapeHtml(o.aName)}</b> ↔ <b>${escapeHtml(o.bName)}</b> `
+        + `<span class="hint small">(${Math.round(o.distKm * 1000)} ${escapeHtml(t('ui.metreShort'))})</span></div>`).join('');
+    setDetail(`<div class="redundancy-list-scroll">${rows}</div>`);
+}
+
+async function renderPlaces(a, b, seq) {
+    let mod;
+    try {
+        mod = await loadPlaces();
+    } catch (e) {
+        if (seq !== _seq) return;
+        clearPanel(t('ui.red.couldNotBuild', { reason: e?.message || e }));
+        return;
+    }
+    if (seq !== _seq) return;
+    if (!mod.places.length) {
+        clearPanel(t('ui.red.noPlaces'));
+        return;
+    }
+
+    const stopIdsA = stopIdsForRoute(a.route);
+    const stopIdsB = stopIdsForRoute(b.route);
+    const setA = placesServedByRoute(stopIdsA, mod.placeOfStop);
+    const setB = placesServedByRoute(stopIdsB, mod.placeOfStop);
+    const cmp = comparePlaceSets(setA, setB);
+    const pctA = cmp.shareA != null ? (cmp.shareA * 100).toFixed(1) : '0.0';
+    const pctB = cmp.shareB != null ? (cmp.shareB * 100).toFixed(1) : '0.0';
+    const summary = t('ui.red.placesSummary', {
+        shared: cmp.shared.length,
+        pctA, routeA: a.label, a: cmp.shared.length, totalA: cmp.totalA,
+        pctB, routeB: b.label, b: cmp.shared.length, totalB: cmp.totalB
+    });
+
+    const data = [
+        { name: t('ui.red.placeSharedLegend'), value: cmp.shared.length, itemStyle: { color: '#2b8a3e' } },
+        { name: t('ui.red.placeOnlyLegend', { route: a.label }), value: cmp.onlyA.length, itemStyle: { color: '#0d6efd' } },
+        { name: t('ui.red.placeOnlyLegend', { route: b.label }), value: cmp.onlyB.length, itemStyle: { color: '#fd7e14' } }
+    ];
+    const inst = renderPie(data);
+    setLegend(legendFromData(data));
+    chartOrNote(summary, inst);
+
+    if (!cmp.shared.length) {
+        setDetail(`<div class="hint small">${escapeHtml(t('ui.red.noSharedPlaces'))}</div>`);
+        return;
+    }
+    const stopsA = new Set(stopIdsA);
+    const stopsB = new Set(stopIdsB);
+    const rows = cmp.shared
+        .map((placeId) => {
+            const place = mod.byId.get(placeId);
+            const name = mod.names[placeId] || placeId;
+            const memberIds = Array.isArray(place?.memberStopIds) ? place.memberStopIds : [];
+            const namesA = memberIds.filter((id) => stopsA.has(id)).map((id) => state.stopDatabase?.[id]?.name || id);
+            const namesB = memberIds.filter((id) => stopsB.has(id)).map((id) => state.stopDatabase?.[id]?.name || id);
+            return { name, namesA, namesB };
+        })
+        .sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }))
+        .map((row) => `<tr><td><b>${escapeHtml(row.name)}</b></td>`
+            + `<td>${escapeHtml(row.namesA.join(', '))}</td>`
+            + `<td>${escapeHtml(row.namesB.join(', '))}</td></tr>`)
+        .join('');
+    setDetail(`<div class="redundancy-table-scroll"><table class="answers-table redundancy-table">`
+        + `<thead><tr><th>${escapeHtml(t('ui.placeWord'))}</th><th>${escapeHtml(a.label)}</th><th>${escapeHtml(b.label)}</th></tr></thead>`
+        + `<tbody>${rows}</tbody></table></div>`);
+}
+
+function miniBar(row, total) {
+    const segments = [
+        [row.exclusiveA, BAR_COLORS[0]],
+        [row.contestedA, BAR_COLORS[1]],
+        [row.contestedB, BAR_COLORS[2]],
+        [row.exclusiveB, BAR_COLORS[3]]
+    ];
+    const spans = segments
+        .filter(([value]) => value > 0)
+        .map(([value, color]) => `<span style="width:${((value / total) * 100).toFixed(3)}%;background:${color}"></span>`)
+        .join('');
+    return `<div class="red-mini-bar">${spans}</div>`;
+}
+
+async function renderRidership(a, b, seq) {
+    let allocMod;
+    let placesMod;
+    let odA;
+    let odB;
+    try {
+        allocMod = await loadAllocation();
+        placesMod = await loadPlaces();
+        if (seq !== _seq) return;
+        odA = allocMod.computeRouteOD(a.opKey, a.routeKey);
+        odB = allocMod.computeRouteOD(b.opKey, b.routeKey);
+    } catch (e) {
+        if (seq !== _seq) return;
+        clearPanel(t('ui.red.couldNotBuild', { reason: e?.message || e }));
+        return;
+    }
+    if (seq !== _seq) return;
+
+    const setA = placesServedByRoute(stopIdsForRoute(a.route), placesMod.placeOfStop);
+    const setB = placesServedByRoute(stopIdsForRoute(b.route), placesMod.placeOfStop);
+    const placeCmp = comparePlaceSets(setA, setB);
+    const cmp = sharedRidershipComparison(odA, odB, placeCmp.shared, placesMod.names);
+    const summary = t('ui.red.ridershipSummary', {
+        combined: fmtInt(cmp.combinedTotal),
+        contested: fmtInt(cmp.contestedTotal),
+        share: (cmp.contestedShare * 100).toFixed(1)
+    });
+
+    const seriesNames = [
+        t('ui.red.seriesExclusive', { route: a.label }),
+        t('ui.red.seriesContested', { route: a.label }),
+        t('ui.red.seriesContested', { route: b.label }),
+        t('ui.red.seriesExclusive', { route: b.label })
+    ];
+    const inst = resetAndInitChart(230);
+    if (inst) {
+        const total = cmp.combinedTotal;
+        const barSeries = (name, value, color) => ({
+            name, type: 'bar', stack: 'ridership', barWidth: 38,
+            data: [value], itemStyle: { color },
+            emphasis: { focus: 'series' }
+        });
+        inst.setOption({
+            tooltip: {
+                trigger: 'axis',
+                axisPointer: { type: 'shadow' },
+                formatter: (params) => {
+                    const rows = Array.isArray(params) ? params : [params];
+                    return rows.map((p) => {
+                        const share = total > 0 ? ` (${((Number(p.value) / total) * 100).toFixed(1)}%)` : '';
+                        return `${p.marker || ''}${escapeHtml(p.seriesName || '')}: ${fmtInt(p.value)}${share}`;
+                    }).join('<br>');
+                }
+            },
+            grid: { left: 20, right: 20, top: 20, bottom: 26, containLabel: false },
+            xAxis: {
+                type: 'value',
+                max: total > 0 ? total : null,
+                axisLabel: { formatter: (v) => fmtInt(v) },
+                splitLine: { show: true }
+            },
+            yAxis: {
+                type: 'category', data: [''],
+                axisTick: { show: false }, axisLine: { show: false }, axisLabel: { show: false }
+            },
+            series: [
+                barSeries(seriesNames[0], cmp.exclusiveA, BAR_COLORS[0]),
+                barSeries(seriesNames[1], cmp.contestedA, BAR_COLORS[1]),
+                barSeries(seriesNames[2], cmp.contestedB, BAR_COLORS[2]),
+                barSeries(seriesNames[3], cmp.exclusiveB, BAR_COLORS[3])
+            ]
+        });
+    }
+    setLegend(seriesNames.map((name, i) => ({ name, color: BAR_COLORS[i] })));
+    chartOrNote(summary, inst);
+
+    const tableRows = [
+        [t('ui.red.totalRidership'), fmtInt(cmp.totalA), fmtInt(cmp.totalB)],
+        [t('ui.red.exclusiveRidership'), fmtInt(cmp.exclusiveA), fmtInt(cmp.exclusiveB)],
+        [t('ui.red.contestedAllocated'), fmtInt(cmp.contestedA), fmtInt(cmp.contestedB)],
+        [t('ui.red.contestedShare'), pctText(cmp.routeA.contestedShare), pctText(cmp.routeB.contestedShare)]
+    ];
+    let html = `<div class="redundancy-table-scroll"><table class="answers-table redundancy-table redundancy-compare-table">`
+        + `<thead><tr><th>${escapeHtml(t('ui.red.metric'))}</th>`
+        + `<th class="num">${escapeHtml(a.label)}</th><th class="num">${escapeHtml(b.label)}</th></tr></thead><tbody>`
+        + tableRows.map(([metric, left, right]) => `<tr><td>${escapeHtml(metric)}</td><td class="num">${escapeHtml(left)}</td><td class="num">${escapeHtml(right)}</td></tr>`).join('')
+        + `</tbody></table></div>`;
+
+    html += `<h4 class="redundancy-section-title">${escapeHtml(t('ui.red.commonPlacesHeading'))}</h4>`;
+    if (!cmp.places.length) {
+        html += `<div class="hint small">${escapeHtml(t('ui.red.noCommonPlacesRidership'))}</div>`;
+    } else {
+        html += `<div class="hint small">${escapeHtml(t('ui.red.commonPlacesNote'))}</div>`;
+        const rows = cmp.places.map((row) => {
+            const total = row.combined;
+            const bar = total > 0 ? miniBar(row, total) : `<span class="hint small">—</span>`;
+            const title = t('ui.red.placeBarTitle', {
+                routeA: a.label, exA: fmtInt(row.exclusiveA), cA: fmtInt(row.contestedA),
+                routeB: b.label, exB: fmtInt(row.exclusiveB), cB: fmtInt(row.contestedB)
+            });
+            return `<tr><td>${escapeHtml(row.name)}</td>`
+                + `<td class="num">${fmtInt(row.totalA)}</td><td class="num">${fmtInt(row.totalB)}</td>`
+                + `<td class="red-bar-cell" title="${escapeHtml(title)}">${bar}</td>`
+                + `<td class="num">${total > 0 ? pctText(row.contestedShare) : '—'}</td></tr>`;
+        }).join('');
+        html += `<div class="redundancy-table-scroll"><table class="answers-table redundancy-table">`
+            + `<thead><tr><th>${escapeHtml(t('ui.placeWord'))}</th>`
+            + `<th class="num">${escapeHtml(a.label)}</th><th class="num">${escapeHtml(b.label)}</th>`
+            + `<th>${escapeHtml(t('ui.red.barColumn'))}</th>`
+            + `<th class="num">${escapeHtml(t('ui.red.shareColumn'))}</th></tr></thead>`
+            + `<tbody>${rows}</tbody></table></div>`;
+    }
+    setDetail(html);
+}
+
+async function renderNetwork(routes, seq) {
+    if (!routes.length) {
+        clearPanel(t('ui.red.noRoutes'));
+        return;
+    }
+    let allocMod;
+    let placesMod;
+    try {
+        allocMod = await loadAllocation();
+        placesMod = await loadPlaces();
+    } catch (e) {
+        if (seq !== _seq) return;
+        clearPanel(t('ui.red.couldNotBuild', { reason: e?.message || e }));
+        return;
+    }
+    if (seq !== _seq) return;
+
+    const entries = routes.map((r) => ({
+        id: r.key, label: r.label, color: r.color,
+        servedPlaces: placesServedByRoute(stopIdsForRoute(r.route), placesMod.placeOfStop),
+        od: allocMod.computeRouteOD(r.opKey, r.routeKey)
+    }));
+    const net = buildRouteNetwork(entries);
+    const host = document.getElementById('redundancyCanvas');
+    const width = Math.max(160, host?.clientWidth || 900);
+    const height = 540;
+    const layout = layoutNetworkGraph(net.nodes, net.edges, {
+        width, height, paddingX: 96, paddingY: 64
+    });
+    const maxTotal = net.nodes.reduce((max, node) => Math.max(max, Number(node.total) || 0), 0);
+    const nodes = net.nodes.map((node) => {
+        const position = layout.get(node.id) || { x: width / 2, y: height / 2 };
+        const ratio = maxTotal > 0 ? Math.sqrt(Math.max(0, Number(node.total) || 0) / maxTotal) : 0;
+        return {
+            id: node.id,
+            name: node.id,
+            x: position.x,
+            y: position.y,
+            symbolSize: 10 + 46 * ratio,
+            itemStyle: { color: node.color, borderColor: '#ffffff', borderWidth: 1.5, opacity: 0.92 },
+            meta: node
+        };
+    });
+    const links = net.edges.map((edge) => ({
+        source: edge.source,
+        target: edge.target,
+        lineStyle: {
+            width: 1 + 4 * edge.contestedShare,
+            opacity: 0.55,
+            color: edge.contestedShare > 0 ? '#495057' : '#adb5bd'
+        },
+        meta: edge
+    }));
+    // ECharts fits the node-centre bounding box (not circles or labels) to the viewport.
+    // Invisible corner anchors make that box the whole canvas, so the layout's own padding
+    // survives and extreme circles and labels are never clipped.
+    const anchors = [
+        { id: '__red_pad_tl', x: 0, y: 0 },
+        { id: '__red_pad_tr', x: width, y: 0 },
+        { id: '__red_pad_bl', x: 0, y: height },
+        { id: '__red_pad_br', x: width, y: height }
+    ].map((a) => ({
+        ...a, name: a.id, symbolSize: 0, silent: true, meta: null,
+        itemStyle: { opacity: 0 }, label: { show: false }, tooltip: { show: false }
+    }));
+    const byId = new Map(net.nodes.map((node) => [node.id, node]));
+    const inst = resetAndInitChart(height);
+    if (inst) {
+        inst.setOption({
+            tooltip: {
+                trigger: 'item',
+                formatter: (params) => {
+                    const meta = params.data && params.data.meta;
+                    if (!meta) return '';
+                    const isEdge = params.dataType === 'edge' || Object.prototype.hasOwnProperty.call(meta, 'source');
+                    if (isEdge) {
+                        const from = byId.get(meta.source);
+                        const to = byId.get(meta.target);
+                        return t('ui.red.networkTipEdge', {
+                            routeA: escapeHtml(from?.label || meta.source),
+                            routeB: escapeHtml(to?.label || meta.target),
+                            places: meta.sharedPlaces,
+                            contested: fmtInt(meta.contestedTotal),
+                            share: (meta.contestedShare * 100).toFixed(1)
+                        });
+                    }
+                    return t('ui.red.networkTipNode', {
+                        route: escapeHtml(meta.label),
+                        ridership: fmtInt(meta.total),
+                        places: meta.servedPlacesCount
+                    });
+                }
+            },
+            series: [{
+                type: 'graph',
+                layout: 'none',
+                left: 0, right: 0, top: 0, bottom: 0,
+                data: [...nodes, ...anchors],
+                links,
+                label: {
+                    show: net.nodes.length <= 70,
+                    position: 'bottom',
+                    distance: 4,
+                    fontSize: 10,
+                    color: '#212529',
+                    width: 150,
+                    overflow: 'truncate',
+                    formatter: (p) => (p.data && p.data.meta ? p.data.meta.label : '')
+                },
+                labelLayout: { hideOverlap: true },
+                emphasis: { focus: 'adjacency', label: { show: true } },
+                edgeLabel: {
+                    show: net.edges.length <= 40,
+                    fontSize: 9,
+                    color: '#495057',
+                    formatter: (p) => (p.data && p.data.meta ? pctText(p.data.meta.contestedShare) : '')
+                },
+                lineStyle: { color: '#adb5bd', curveness: 0.08 },
+                autoCurveness: true
+            }]
+        });
+    }
+    const summary = net.edges.length
+        ? t('ui.red.networkSummary', { routes: net.nodes.length, links: net.edges.length })
+        : t('ui.red.networkNoLinks', { routes: net.nodes.length });
+    setLegend([]);
+    chartOrNote(summary, inst);
+    setDetail(`<p class="hint small">${escapeHtml(t('ui.red.networkNote'))}</p>`);
+}
+
+async function renderRedundancy() {
+    const seq = ++_seq;
+    if (typeof document === 'undefined') return;
+    const host = document.getElementById('redundancyCanvas');
+    if (!host) return;
+    syncModeButtons();
+    const routes = listRoutes();
+    populateRouteSelectors(routes);
+    const controls = document.getElementById('redundancyRouteControls');
+    if (controls) controls.classList.toggle('is-hidden', _mode === 'network');
+
+    if (_mode === 'network') return renderNetwork(routes, seq);
+    if (routes.length < 2) {
+        clearPanel(t('ui.red.noRoutes'));
+        return;
+    }
+    const selA = document.getElementById('redundancyRouteA');
+    const selB = document.getElementById('redundancyRouteB');
+    const a = routes.find((route) => route.key === selA?.value) || null;
+    const b = routes.find((route) => route.key === selB?.value) || null;
+    if (!a || !b || a.key === b.key) {
+        clearPanel(t('ui.red.sameRoute'));
+        return;
+    }
+    if (_mode === 'catchments') return renderCatchments(a, b);
+    if (_mode === 'places') return renderPlaces(a, b, seq);
+    return renderRidership(a, b, seq);
+}
+
+function queueRender() {
+    renderRedundancy().catch(handleRenderError);
+}
+
+export function mountRedundancyTab() {
+    if (typeof document === 'undefined' || _mounted) return;
+    const panel = document.querySelector('#tabPanel-stats .subview-panel[data-subview="redundancy"]');
+    if (!panel) return;
+    _mounted = true;
+    panel.querySelectorAll('[data-redundancy-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const mode = btn.dataset.redundancyMode;
+            if (!MODES.includes(mode)) return;
+            _mode = mode;
+            syncModeButtons();
+            queueRender();
+        });
+    });
+    document.getElementById('redundancyRouteA')?.addEventListener('change', queueRender);
+    document.getElementById('redundancyRouteB')?.addEventListener('change', queueRender);
+    if (!_resizeWired && typeof window !== 'undefined') {
+        _resizeWired = true;
+        window.addEventListener('resize', () => {
+            try { _chart?.resize(); } catch (_) { /* hidden or disposed */ }
+        });
+    }
+    if (panel.classList.contains('is-active')) queueRender();
+}
+
+export function refreshRedundancyTab() {
+    mountRedundancyTab();
+    return renderRedundancy().catch(handleRenderError);
+}

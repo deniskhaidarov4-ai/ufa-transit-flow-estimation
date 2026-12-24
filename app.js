@@ -252,60 +252,6 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     window.startSegmentDraw(key);
 });
 
-// ── Overlap Modal ──
-window.openOverlapModal = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) return alert(t('ui.alert.selectRoute'));
-    const select = document.getElementById('overlapTargetSelect');
-    select.innerHTML = '';
-    let count = 0;
-    for (let op in state.operators) {
-        for (let rte in state.operators[op].routes) {
-            if (op === state.activeOperatorName && rte === state.activeRouteName) continue;
-            const opt = document.createElement('option');
-            opt.value = `${op}||${rte}`; opt.innerText = `${op} — ${rte}`;
-            select.appendChild(opt); count++;
-        }
-    }
-    if (count === 0) select.innerHTML = `<option value="">${t('ui.overlapNoRoutes')}</option>`;
-    const resultsEl = document.getElementById('overlapResults');
-    if (resultsEl) { resultsEl.style.display = 'none'; resultsEl.innerHTML = ''; }
-    document.getElementById('overlapModal').classList.add('show');
-};
-
-window.runOverlapAnalysis = function() {
-    const target = document.getElementById('overlapTargetSelect').value;
-    const resultsEl = document.getElementById('overlapResults');
-    if (!target) { resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlapNoTarget'); return; }
-    const [targetOp, targetRte] = target.split('||');
-    const activeRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
-    const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
-    const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    if (activeStops.length === 0 || targetStops.length === 0) {
-        resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlap.noValidStops'); return;
-    }
-    const dist = (lat1, lon1, lat2, lon2) => {
-        const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
-        const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
-        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    };
-    const overlaps = [];
-    for (const s1 of activeStops) {
-        for (const s2 of targetStops) {
-            const d = dist(s1.lat, s1.lon, s2.lat, s2.lon);
-            if (d <= 0.4) { overlaps.push({ active: s1.name, target: s2.name, dist: d }); break; }
-        }
-    }
-    const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">${t('ui.overlap.summary', { overlaps: overlaps.length, total: activeStops.length, pct, route: targetRte })}</div>`;
-    if (overlaps.length > 0) {
-        html += '<div style="max-height: 220px; overflow-y: auto;">';
-        overlaps.forEach(o => { html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">• <b>${o.active}</b> ↔ <b>${o.target}</b> <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} ${t('ui.metreShort')})</span></div>`; });
-        html += '</div>';
-    }
-    resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
-};
-
 // ── Global Calibration Modal ──
 let calibOpenB0 = null;
 let calibPreviewActive = false;
@@ -427,11 +373,6 @@ document.getElementById('openGeometryEditorBtn')?.addEventListener('click', () =
 document.getElementById('cancelNewRouteBtn')?.addEventListener('click', window.cancelNewRoute);
 document.getElementById('confirmNewRouteBtn')?.addEventListener('click', window.confirmNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
-document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
-document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
-    document.getElementById('overlapModal').classList.remove('show');
-});
-document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
 document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
