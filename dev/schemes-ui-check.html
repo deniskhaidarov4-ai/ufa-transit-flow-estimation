@@ -1264,6 +1264,118 @@ async function run() {
         }
     });
 
+    record('Missing stops shelf shows a stop missing from the anchor, accepts a drag, links its neighbours, and hides', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevStops = JSON.parse(JSON.stringify(state.stopDatabase));
+        const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+        const prevSubview = S.activeSubview;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.735, lon: 55.955, stopType: 'bus' };
+            state.operators.TestOp.routes.T2.stopRefs = [
+                { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+            ];
+            const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+            const cs1 = canonical.stopToCanonical.s1;
+            const cs2 = canonical.stopToCanonical.s2;
+            const cs3 = canonical.stopToCanonical.s3;
+            const ab = cs1 < cs2 ? [cs1, cs2] : [cs2, cs1];
+            const lib = normalizeSchemeLibrary({
+                version: 1,
+                master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+                items: [{
+                    id: 'sch_shelf', name: 'Shelf check', mode: 'metro',
+                    routeRefs: [
+                        { uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' },
+                        { uid: 'rt_test_t2', key: 'TestOp||T2', op: 'TestOp', name: 'Second route' },
+                    ],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    anchor: {
+                        nodes: { [cs1]: [55.95, 54.73], [cs2]: [55.98, 54.75] },
+                        edges: [{ id: 'e_ab', from: ab[0], to: ab[1], routes: ['rt_test_t1', 'rt_test_t2'] }],
+                    },
+                    edits: { markers: { [cs3]: { shape: 'square', markerSlots: { 'TestOp||T2': 2 } } } },
+                }],
+            });
+            state.schemes = lib;
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            S.activeSubview = 'build';
+            debug.mountSchemesTab();
+            debug.openSchemeById('sch_shelf');
+            debug.render();
+            const item = state.schemes.items[0];
+            // Open the Editor: the stored anchor has no node for cs3.
+            setSchemesSubview('editor');
+            assert(S.activeSubview === 'editor', 'the editor subview opens');
+            const shelf = document.getElementById('schemeMissingStopsShelf');
+            assert(shelf && shelf.hidden === false, 'the Missing stops shelf shows');
+            const entries = [...document.querySelectorAll('#schemeMissingStopsList .scheme-missing-entry')];
+            assert(entries.length === 1, 'the shelf has one entry for the missing stop');
+            const entry = entries[0];
+            assert(entry.getAttribute('data-missing-stop') === cs3, 'the entry names the missing stop');
+            assert(/Gamma/.test(entry.textContent), 'the entry shows the stop name');
+            assert(entry.querySelector('[data-missing-route="TestOp||T2"]'), 'the entry shows the scheme route that passes it');
+            assert(entry.getAttribute('data-marker-shape') === 'square', 'the entry shows the marker shape');
+            assert(entry.getAttribute('data-marker-slots').includes('TestOp||T2'), 'the entry shows the marker slots');
+            assert(entry.querySelector('svg.scheme-missing-preview rect'), 'the preview draws the square marker');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            assert(svg, 'the editor map is drawn');
+            const rect = svg.getBoundingClientRect();
+            const dt = new DataTransfer();
+            entry.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            assert(S.dragMissingStopId === cs3, 'dragstart picks up the missing stop');
+            assert(entry.classList.contains('is-dragging'), 'the dragged entry is marked');
+            const canvas = document.getElementById('schemeEditCanvas');
+            canvas.dispatchEvent(new DragEvent('dragover', {
+                bubbles: true, cancelable: true, dataTransfer: dt,
+                clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+            }));
+            canvas.dispatchEvent(new DragEvent('drop', {
+                bubbles: true, cancelable: true, dataTransfer: dt,
+                clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+            }));
+            assert(item.anchor.nodes[cs3], 'the dropped stop joins the anchor');
+            assert(Math.abs(item.anchor.nodes[cs3][0] - 55.965) < 1e-9 && Math.abs(item.anchor.nodes[cs3][1] - 54.74) < 1e-9, 'the stop sits on the link between its placed neighbours');
+            assert(item.anchor.edges.every((e) => !(e.from === ab[0] && e.to === ab[1] && e.routes.includes('rt_test_t2'))), 'the old direct edge drops the route that now passes the stop');
+            const shared = item.anchor.edges.find((e) => e.from === ab[0] && e.to === ab[1]);
+            assert(shared && shared.routes.includes('rt_test_t1'), 'the other route keeps the direct edge');
+            const pair = (a, b) => (a < b ? `${a}||${b}` : `${b}||${a}`);
+            assert(item.anchor.edges.some((e) => pair(e.from, e.to) === pair(cs1, cs3) && e.routes.includes('rt_test_t2')), 'an edge joins the previous placed stop');
+            assert(item.anchor.edges.some((e) => pair(e.from, e.to) === pair(cs2, cs3) && e.routes.includes('rt_test_t2')), 'an edge joins the next placed stop');
+            const point = S.metroGeojson.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === cs3);
+            assert(point && Math.abs(point.geometry.coordinates[0] - 55.965) < 1e-9 && Math.abs(point.geometry.coordinates[1] - 54.74) < 1e-9, 'the live layout paints the stop at its new place');
+            const lines = new Set();
+            for (const f of S.metroGeojson.features) for (const l of (f.properties.lines || [])) lines.add(l.id);
+            assert(lines.has('TestOp||T1') && lines.has('TestOp||T2'), 'both routes draw after the drop');
+            assert(S.metroKey === debug.currentMetroKey() && S.metroLoading === false, 'the layout stays anchored, not rebuilt');
+            assert(S.editedMarkers[cs3] && S.editedMarkers[cs3].shape === 'square', 'the marker shape edit stays on the placed stop');
+            assert(S.editedMarkers[cs3].markerSlots && S.editedMarkers[cs3].markerSlots['TestOp||T2'] === 2, 'the marker slot edit stays too');
+            assert(shelf.hidden === true, 'the shelf hides when no stop is missing');
+            assert(debug.missingStopEntries().length === 0, 'no missing stop remains');
+            // Master has no stored anchor, so the shelf stays empty.
+            debug.openSchemeById('master');
+            setSchemesSubview('editor');
+            debug.render();
+            assert(document.getElementById('schemeMissingStopsShelf').hidden === true, 'master shows no missing stops shelf');
+            return 'shelf shows on anchored reload; drop joins nearest neighbours; route edge split; shelf hides';
+        } finally {
+            state.stopDatabase = prevStops;
+            state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+            state.currentUserRole = prevRole;
+            S.activeSubview = prevSubview;
+            S.dragMissingStopId = null;
+            S.mode = 'geographic'; S.checked = new Set();
+            S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+            state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            debug.openSchemeById('master');
+            debug.render();
+        }
+    });
+
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;

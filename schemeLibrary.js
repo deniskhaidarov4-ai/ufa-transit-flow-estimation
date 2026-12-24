@@ -584,6 +584,68 @@ export function anchorRemoveRoute(rawAnchor, uid) {
     return sanitizeAnchor({ nodes: anchor.nodes, edges });
 }
 
+// D5: place one missing stop in an anchor. routes lists each route that
+// passes the stop with its nearest placed previous and next stop ids. An
+// existing edge between those neighbours loses only this route uid; the
+// stop links to each placed neighbour. With no placed neighbour the stop is
+// an isolated node at the drop position.
+export function anchorPlaceStop(rawAnchor, { stopId, point, routes } = {}) {
+    const anchor = sanitizeAnchor(rawAnchor);
+    const id = cleanText(stopId);
+    const nodePoint = anchorNodePoint(point);
+    if (!anchor || !id || !nodePoint) return anchor;
+    const nodes = {};
+    for (const [nid, pair] of Object.entries(anchor.nodes)) nodes[nid] = [pair[0], pair[1]];
+    if (!nodes[id]) nodes[id] = nodePoint;
+    const edges = anchor.edges.map((edge) => ({ ...edge, routes: [...edge.routes] }));
+    const byKey = new Map();
+    const reindex = () => {
+        byKey.clear();
+        for (const edge of edges) {
+            const a = edge.from < edge.to ? edge.from : edge.to;
+            const b = edge.from < edge.to ? edge.to : edge.from;
+            byKey.set(`${a}||${b}`, edge);
+        }
+    };
+    reindex();
+    const removeUid = (aId, bId, uid) => {
+        if (!nodes[aId] || !nodes[bId] || aId === bId) return;
+        const a = aId < bId ? aId : bId;
+        const b = aId < bId ? bId : aId;
+        const edge = byKey.get(`${a}||${b}`);
+        if (!edge) return;
+        edge.routes = edge.routes.filter((entry) => entry !== uid);
+        if (edge.routes.length) return;
+        const at = edges.indexOf(edge);
+        if (at >= 0) edges.splice(at, 1);
+        reindex();
+    };
+    const addUid = (aId, bId, uid) => {
+        if (!nodes[aId] || !nodes[bId] || aId === bId) return;
+        const a = aId < bId ? aId : bId;
+        const b = aId < bId ? bId : aId;
+        const key = `${a}||${b}`;
+        let edge = byKey.get(key);
+        if (!edge) {
+            edge = { id: `seg_${a}__${b}`, from: a, to: b, routes: [] };
+            byKey.set(key, edge);
+            edges.push(edge);
+        }
+        if (!edge.routes.includes(uid)) edge.routes.push(uid);
+    };
+    for (const entry of Array.isArray(routes) ? routes : []) {
+        if (!entry || typeof entry !== 'object') continue;
+        const uid = cleanUid(entry.uid);
+        if (!uid) continue;
+        const prev = cleanText(entry.prevId);
+        const next = cleanText(entry.nextId);
+        if (prev && next && nodes[prev] && nodes[next]) removeUid(prev, next, uid);
+        if (prev && nodes[prev]) addUid(prev, id, uid);
+        if (next && nodes[next]) addUid(id, next, uid);
+    }
+    return sanitizeAnchor({ nodes, edges });
+}
+
 // Rebuild a metro layout GeoJSON from a stored anchor. canonicalById maps a
 // canonical stop id to its stop record (label, members, direction metadata);
 // routesByUid maps a route uid to { key, label, color }. Edges with no live

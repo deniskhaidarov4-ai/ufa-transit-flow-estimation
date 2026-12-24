@@ -70,7 +70,7 @@ import {
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
-import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, metroGeojsonFromAnchor } from './schemeLibrary.js';
+import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, anchorPlaceStop, metroGeojsonFromAnchor } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -174,6 +174,7 @@ const S = {
     schemeSelectorOpen: false,
     addRoutePickerOpen: false,
     removeRoutePickerOpen: false,
+    dragMissingStopId: null,
 
     editHistory: { undo: [], redo: [] },
 
@@ -3230,6 +3231,53 @@ function wireEvents() {
             onBlankClick: () => selectSchemeStop(null),
         });
 
+        // D5: drag an entry from the Missing stops shelf onto the editor map.
+        const missingShelf = document.getElementById('schemeMissingStopsShelf');
+        if (missingShelf) {
+            missingShelf.addEventListener('dragstart', (e) => {
+                if (!canEditScheme()) { e.preventDefault(); return; }
+                const entry = e.target?.closest?.('.scheme-missing-entry');
+                const id = entry ? entry.getAttribute('data-missing-stop') : '';
+                if (!id) { e.preventDefault(); return; }
+                S.dragMissingStopId = id;
+                entry.classList.add('is-dragging');
+                if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move';
+                    try { e.dataTransfer.setData('text/plain', id); } catch (err) { /* synthetic */ }
+                }
+            });
+            missingShelf.addEventListener('dragend', (e) => {
+                const entry = e.target?.closest?.('.scheme-missing-entry');
+                if (entry) entry.classList.remove('is-dragging');
+                S.dragMissingStopId = null;
+                editorCanvas.classList.remove('is-drop-missing');
+            });
+        }
+        editorCanvas.addEventListener('dragover', (e) => {
+            if (!canEditScheme() || S.activeSubview !== 'editor') return;
+            if (!S.dragMissingStopId && !(e.dataTransfer && e.dataTransfer.types && [...e.dataTransfer.types].includes('text/plain'))) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            editorCanvas.classList.add('is-drop-missing');
+        });
+        editorCanvas.addEventListener('dragleave', (e) => {
+            if (e.relatedTarget && editorCanvas.contains(e.relatedTarget)) return;
+            editorCanvas.classList.remove('is-drop-missing');
+        });
+        editorCanvas.addEventListener('drop', (e) => {
+            if (!canEditScheme() || S.activeSubview !== 'editor') return;
+            let id = S.dragMissingStopId || '';
+            if (!id && e.dataTransfer) {
+                try { id = e.dataTransfer.getData('text/plain') || ''; } catch (err) { id = ''; }
+            }
+            if (!id) return;
+            e.preventDefault();
+            e.stopPropagation();
+            editorCanvas.classList.remove('is-drop-missing');
+            S.dragMissingStopId = null;
+            placeMissingStop(id, editorSheetPointFromClientEvent(e));
+        });
+
         editorCanvas.addEventListener('pointerdown', (e) => {
             if (!canEditScheme() || e.button !== 0) return;
             const linkEl = e.target.closest?.('.scheme-transfer-link');
@@ -4078,6 +4126,7 @@ function resetEditSessionState() {
     S.selectedStop = null;
     S.selectedRouteMarker = null;
     S.selectedTransferLink = null;
+    S.dragMissingStopId = null;
     S.activeChain = null;
     changeOrderState = { stamps: {}, seq: 0, top: '' };
     S.editHistory = { undo: [], redo: [] };
@@ -4719,6 +4768,195 @@ function removeSchemeRouteFromSelection(uidOrKey) {
     render();
     setStatus(t('ui.schemes.statusRouteRemoved', { name: displayName }));
     return true;
+}
+
+// D5: missing stops shelf. An anchored metro selection stores stop positions
+// in its anchor. Scheme stops that the anchor has no node for wait on the
+// shelf until the user drops them on the map.
+function anchoredSchemeItem() {
+    const item = openSchemeItem();
+    if (!item || !item.anchor) return null;
+    if (S.mode !== 'metro' || S.selMode !== 'routes') return null;
+    return item;
+}
+
+function missingStopEntries() {
+    const item = anchoredSchemeItem();
+    if (!item) return [];
+    const placed = new Set(Object.keys(item.anchor.nodes || {}));
+    const rows = allRouteRows().filter((row) => row && row.route && S.checked && S.checked.has(row.key));
+    if (!rows.length) return [];
+    let canonical = null;
+    try { canonical = buildCanonicalStops(metroPrepareWorkspace()); } catch (err) { canonical = null; }
+    const byId = new Map();
+    for (const row of rows) {
+        const seq = routeCanonicalStopSequence(row);
+        if (!seq.length) continue;
+        const ref = routeRefFor(row.op, row.name, row.route);
+        const routeInfo = {
+            key: row.key,
+            uid: ref.uid,
+            label: routeTitle(row.route, row.name),
+            color: normalizeRouteColor(row.color) || '0d6efd',
+        };
+        for (const stop of seq) {
+            if (placed.has(stop.id)) continue;
+            let entry = byId.get(stop.id);
+            if (!entry) {
+                const c = canonical && canonical.byId ? canonical.byId.get(stop.id) : null;
+                const names = c && Array.isArray(c.members)
+                    ? c.members.map((mid) => (state.stopDatabase || {})[mid]?.name).filter(Boolean)
+                    : [];
+                const label = (c && c.label) || names.join(' / ') || stop.id;
+                entry = { id: stop.id, label, routes: [] };
+                byId.set(stop.id, entry);
+            }
+            if (!entry.routes.some((route) => route.key === row.key)) entry.routes.push(routeInfo);
+        }
+    }
+    return [...byId.values()].sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+}
+
+function missingStopPreviewSvg(entry, edit) {
+    const routes = entry.routes;
+    const count = Math.max(1, routes.length);
+    const slotVals = routes.map((route, idx) => {
+        const parsed = Number(edit.markerSlots && edit.markerSlots[route.key]);
+        return Number.isFinite(parsed) ? parsed : idx;
+    });
+    const minSlot = slotVals.length ? Math.min(...slotVals) : 0;
+    const maxSlot = slotVals.length ? Math.max(...slotVals) : 0;
+    const center = (minSlot + maxSlot) / 2;
+    const rows = Number(edit.markerRows) > 1 ? Math.min(4, Math.round(Number(edit.markerRows))) : 1;
+    const gap = 8;
+    const marks = [];
+    routes.forEach((route, idx) => {
+        const x = (slotVals[idx] - center) * gap;
+        const y = rows > 1 ? ((idx % rows) - (rows - 1) / 2) * gap : 0;
+        const shape = (edit.markerShapes && edit.markerShapes[route.key]) || edit.shape || 'dot';
+        const color = `#${route.color || '0d6efd'}`;
+        if (shape === 'square') marks.push(`<rect x="${x - 3.5}" y="${y - 3.5}" width="7" height="7" rx="1" fill="${esc(color)}"/>`);
+        else if (shape === 'triangle') marks.push(`<polygon points="${x},${y - 4.5} ${x + 4},${y + 3.5} ${x - 4},${y + 3.5}" fill="${esc(color)}"/>`);
+        else marks.push(`<circle cx="${x}" cy="${y}" r="4" fill="${esc(color)}"/>`);
+    });
+    return `<svg class="scheme-missing-preview" viewBox="-18 -18 36 36" width="36" height="36" aria-hidden="true" data-preview-shape="${esc(edit.shape || 'dot')}" data-preview-rows="${rows}" data-preview-count="${count}">${marks.join('')}</svg>`;
+}
+
+function missingStopEntryHtml(entry) {
+    const edit = (S.editedMarkers || {})[entry.id] || {};
+    const shape = edit.shape || 'dot';
+    const rows = Number(edit.markerRows) > 1 ? Math.min(4, Math.round(Number(edit.markerRows))) : 1;
+    const slots = {};
+    entry.routes.forEach((route, idx) => {
+        const parsed = Number(edit.markerSlots && edit.markerSlots[route.key]);
+        slots[route.key] = Number.isFinite(parsed) ? parsed : idx;
+    });
+    const pills = entry.routes.map((route) => `<span class="scheme-missing-pill" data-missing-route="${esc(route.key)}"><span class="scheme-missing-dot" style="background:#${esc(route.color || '0d6efd')}"></span>${esc(route.label || route.key)}</span>`).join('');
+    return `<div class="scheme-missing-entry" draggable="true" data-missing-stop="${esc(entry.id)}" data-marker-shape="${esc(shape)}" data-marker-rows="${rows}" data-marker-slots="${esc(JSON.stringify(slots))}" aria-label="${esc(t('ui.schemes.missingStopEntryAria', { name: entry.label }))}" title="${esc(t('ui.schemes.missingStopsHint'))}">`
+        + missingStopPreviewSvg(entry, edit)
+        + `<div class="scheme-missing-body"><b class="scheme-missing-name">${esc(entry.label)}</b><span class="scheme-missing-routes">${pills}</span></div></div>`;
+}
+
+function renderMissingStopsShelf() {
+    const shelf = document.getElementById('schemeMissingStopsShelf');
+    const list = document.getElementById('schemeMissingStopsList');
+    if (!shelf || !list) return;
+    const show = S.activeSubview === 'editor' && !!anchoredSchemeItem();
+    const entries = show ? missingStopEntries() : [];
+    if (!entries.length) {
+        shelf.hidden = true;
+        list.innerHTML = '';
+        return;
+    }
+    shelf.hidden = false;
+    list.innerHTML = entries.map(missingStopEntryHtml).join('');
+}
+
+function placeMissingStop(stopId, point) {
+    if (!canEditScheme()) return false;
+    const item = anchoredSchemeItem();
+    if (!item) return false;
+    const id = String(stopId || '');
+    if (!id) return false;
+    const entry = missingStopEntries().find((itemEntry) => itemEntry.id === id);
+    if (!entry) return false;
+    const anchor = item.anchor;
+    const placed = new Set(Object.keys(anchor.nodes || {}));
+    const rowsByKey = new Map(allRouteRows().map((row) => [row.key, row]));
+    const plans = [];
+    let anchorPrev = '';
+    let anchorNext = '';
+    for (const routeInfo of entry.routes) {
+        const row = rowsByKey.get(routeInfo.key);
+        if (!row) continue;
+        const seq = routeCanonicalStopSequence(row).map((stop) => stop.id);
+        const at = seq.indexOf(id);
+        if (at < 0) continue;
+        let prev = '';
+        for (let i = at - 1; i >= 0; i--) { if (placed.has(seq[i])) { prev = seq[i]; break; } }
+        let next = '';
+        for (let i = at + 1; i < seq.length; i++) { if (placed.has(seq[i])) { next = seq[i]; break; } }
+        const ref = routeRefFor(row.op, row.name, row.route);
+        if (ref.uid) plans.push({ uid: ref.uid, prevId: prev, nextId: next });
+        if (!anchorPrev && prev) anchorPrev = prev;
+        if (!anchorNext && next) anchorNext = next;
+    }
+    let finalPoint = null;
+    if (anchorPrev && anchorNext && anchor.nodes[anchorPrev] && anchor.nodes[anchorNext]) {
+        const a = anchor.nodes[anchorPrev];
+        const b = anchor.nodes[anchorNext];
+        finalPoint = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    } else {
+        const unproject = typeof S.editorUnproject === 'function' ? S.editorUnproject : null;
+        const g = point && unproject ? unproject(point.x, point.y) : null;
+        if (!g || !Number.isFinite(g.lon) || !Number.isFinite(g.lat)) return false;
+        finalPoint = [g.lon, g.lat];
+    }
+    const nextAnchor = anchorPlaceStop(anchor, { stopId: id, point: finalPoint, routes: plans });
+    if (!nextAnchor) return false;
+    item.anchor = nextAnchor;
+    const geojson = anchoredGeojsonFromAnchor(nextAnchor);
+    if (geojson) {
+        S.metroGeojson = geojson;
+        S.metroKey = metroCurrentKey();
+        S.metroShownKey = metroRoutesKey();
+        S.metroError = null;
+        S.metroPendingKey = null;
+        S.metroBusy = false;
+        S.metroLoading = false;
+    }
+    saveCurrentEdits();
+    stampSchemeRecord(item);
+    S.schemeLibraryRef = state.schemes;
+    persistWorkspace();
+    S.selectedStop = id;
+    S.selectedNodeKey = id;
+    render();
+    setStatus(t('ui.schemes.statusMissingStopPlaced', { name: entry.label }));
+    return true;
+}
+
+function editorSheetPointFromClientEvent(e) {
+    const svg = document.querySelector('#schemeEditCanvas svg');
+    if (!svg || e.clientX == null || e.clientY == null) return null;
+    try {
+        const pt = svg.createSVGPoint();
+        pt.x = e.clientX; pt.y = e.clientY;
+        const ctm = svg.getScreenCTM();
+        if (ctm && typeof pt.matrixTransform === 'function') {
+            const q = pt.matrixTransform(ctm.inverse());
+            if (Number.isFinite(q.x) && Number.isFinite(q.y)) return { x: q.x, y: q.y };
+        }
+    } catch (err) { /* fall through */ }
+    const vb = (svg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+    const rect = svg.getBoundingClientRect();
+    if (vb.length === 4 && rect.width && rect.height) {
+        return {
+            x: vb[0] + (e.clientX - rect.left) / rect.width * vb[2],
+            y: vb[1] + (e.clientY - rect.top) / rect.height * vb[3],
+        };
+    }
+    return null;
 }
 
 function nextSchemeName(items) {
@@ -5691,6 +5929,11 @@ function finishEditorCanvas(root, bounds) {
 }
 
 function renderEditorCanvas() {
+    renderEditorCanvasBody();
+    renderMissingStopsShelf();
+}
+
+function renderEditorCanvasBody() {
     if (S.activeSubview !== 'editor') { syncEditUi(); return; }
     const host = document.getElementById('schemeEditCanvas');
     if (!host) return;
@@ -6097,7 +6340,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, removeSchemeRouteFromSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, renderRemoveRoutePicker, availableAddRouteRows, selectionRouteEntries };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, removeSchemeRouteFromSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, renderRemoveRoutePicker, availableAddRouteRows, selectionRouteEntries, missingStopEntries, renderMissingStopsShelf, placeMissingStop };
 
 }
 

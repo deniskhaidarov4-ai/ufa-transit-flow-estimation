@@ -34,7 +34,7 @@ const { hashString } = await import('../../hash.js');
 const {
     routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, newSchemeId,
     routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs,
-    anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, metroGeojsonFromAnchor,
+    anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, anchorPlaceStop, metroGeojsonFromAnchor,
 } = await import('../../schemeLibrary.js');
 const { state } = await import('../../state.js');
 await import('../../routes.js');
@@ -2967,6 +2967,37 @@ check('layout anchor: add route with keepAnchor restores a hidden stop node', ()
     assert.ok(next.edges.some((e) => e.from === 'cs_a' && e.to === 'cs_c' && e.routes.includes('rt_r2')), 'an edge joins the restored stop');
     assert.ok(next.edges.some((e) => e.from === 'cs_b' && e.to === 'cs_c' && e.routes.includes('rt_r2')), 'the next edge joins too');
     return 'kept nodes join add back before placed nodes';
+});
+
+check('layout anchor: place a missing stop splits its route edge and links both placed neighbours', () => {
+    const anchor = {
+        nodes: { cs_a: [55.95, 54.73], cs_b: [55.96, 54.74] },
+        edges: [{ id: 'e_ab', from: 'cs_a', to: 'cs_b', routes: ['rt_r1', 'rt_r2'] }],
+    };
+    const placed = anchorPlaceStop(anchor, {
+        stopId: 'cs_c',
+        point: [55.955, 54.735],
+        routes: [{ uid: 'rt_r2', prevId: 'cs_a', nextId: 'cs_b' }],
+    });
+    assert.deepEqual(placed.nodes.cs_c, [55.955, 54.735], 'the missing stop takes the drop or link point');
+    const ab = placed.edges.find((e) => e.from === 'cs_a' && e.to === 'cs_b');
+    assert.deepEqual(ab.routes, ['rt_r1'], 'a shared edge keeps only the routes that do not pass the new stop');
+    const ac = placed.edges.find((e) => e.from === 'cs_a' && e.to === 'cs_c');
+    const bc = placed.edges.find((e) => e.from === 'cs_b' && e.to === 'cs_c');
+    assert.ok(ac && ac.routes.includes('rt_r2'), 'the link from the previous stop joins');
+    assert.ok(bc && bc.routes.includes('rt_r2'), 'the link to the next stop joins');
+    const single = anchorPlaceStop({ nodes: { cs_a: [1, 1] }, edges: [] }, {
+        stopId: 'cs_d', point: [2, 2], routes: [{ uid: 'rt_r3', prevId: 'cs_a', nextId: '' }],
+    });
+    assert.deepEqual(single.nodes.cs_d, [2, 2]);
+    assert.equal(single.edges.length, 1, 'one placed neighbour makes one link');
+    const alone = anchorPlaceStop({ nodes: { cs_a: [1, 1] }, edges: [] }, {
+        stopId: 'cs_e', point: [3, 3], routes: [{ uid: 'rt_r4', prevId: '', nextId: '' }],
+    });
+    assert.deepEqual(alone.nodes.cs_e, [3, 3], 'no placed neighbour keeps the drop point');
+    assert.equal(alone.edges.length, 0, 'no neighbour adds no link');
+    assert.deepEqual(anchorPlaceStop(anchor, { stopId: '', point: [1, 2], routes: [] }), anchor, 'bad input leaves the anchor');
+    return 'shared edge split by uid; one or no neighbour links; bad input no change';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
