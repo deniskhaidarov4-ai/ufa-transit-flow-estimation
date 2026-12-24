@@ -63,12 +63,14 @@ state.operators = {
         visible: true,
         routes: {
             T1: {
+                uid: 'rt_test_t1',
                 number: 'T1', name: 'Check route', mode: 'tram', visible: true,
                 category: 'current', color: '0d6efd',
                 stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
                 annualRidership: 0,
             },
             T2: {
+                uid: 'rt_test_t2',
                 number: 'T2', name: 'Second route', mode: 'tram', visible: true,
                 category: 'current', color: 'e03131',
                 stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
@@ -80,6 +82,7 @@ state.operators = {
         visible: true,
         routes: {
             O1: {
+                uid: 'rt_test_o1',
                 number: 'O1', name: 'Other route', mode: 'tram', visible: true,
                 category: 'current', color: '2b8a3e',
                 stopRefs: [{ id: 's1', isEndStop: true }, { id: 's2', isEndStop: true }],
@@ -867,6 +870,85 @@ async function run() {
         return 'folded by default; create, rename, switch, missing-route label, delete; viewer cannot change schemes';
     });
 
+    record('Add route opens a picker of workspace routes not in the selection; layout and edits stay', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        state.currentUserRole = 'owner';
+        state.isViewingShared = false; state.isWorkspaceLocked = false;
+        const lib = normalizeSchemeLibrary({
+            version: 1,
+            master: { mode: 'geographic', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+            items: [{
+                id: 'sch_add', name: 'Add route check', mode: 'geographic',
+                routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                edits: { markers: { s1: { dx: 0.4, dy: 0.4 } } },
+            }],
+        });
+        state.schemes = lib;
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_add';
+        debug.mountSchemesTab();
+        debug.openSchemeById('sch_add');
+        debug.render();
+        const item = state.schemes.items[0];
+        const row = document.getElementById('schemeEditorRoutesRow');
+        assert(row && row.hidden === false, 'a selection shows the Add route action');
+        const svgBefore = document.getElementById('schemePreview').querySelector('svg').outerHTML;
+        document.getElementById('schemeEditorAddRouteBtn').click();
+        const picker = document.getElementById('schemeEditorAddRoutePicker');
+        assert(picker.hidden === false, 'Add route opens the picker');
+        const options = [...document.querySelectorAll('#schemeEditorAddRouteSelect option')]
+            .map((el) => el.value);
+        assert(options.includes('rt_test_t2') && options.includes('rt_test_o1'), 'the picker lists routes outside the selection');
+        assert(!options.includes('rt_test_t1'), 'the picker hides routes already in the selection');
+        const select = document.getElementById('schemeEditorAddRouteSelect');
+        select.value = 'rt_test_t2';
+        document.getElementById('schemeEditorAddRouteConfirm').click();
+        assert(picker.hidden === true, 'adding a route closes the picker');
+        assert(item.routeRefs.length === 2, 'the route ref joins the selection');
+        assert(item.routeRefs[1].uid === 'rt_test_t2' && item.routeRefs[1].key === 'TestOp||T2' && item.routeRefs[1].op === 'TestOp' && item.routeRefs[1].name === 'Second route', 'the new ref stores uid, key, op and name');
+        assert(S.checked.has('TestOp||T2'), 'the added route becomes part of the open scheme');
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.4) < 1e-9, 'the edits must stay after Add route');
+        assert(document.getElementById('schemePreview').querySelector('svg').outerHTML === svgBefore, 'Add route must not rebuild the current layout');
+        assert(!document.getElementById('schemeEditorAddRouteBtn').disabled, 'the editor stays editable');
+        // Save refreshes the op and name snapshot and keeps a missing ref.
+        state.operators.TestOp.routes.T2.name = 'Second route renamed';
+        debug.saveOpenSchemeSettings();
+        assert(item.routeRefs[1].name === 'Second route renamed', 'save refreshes the route name snapshot');
+        state.operators.TestOp.routes.T2.name = 'Second route';
+        item.routeRefs.push({ uid: 'rt_missing_add', key: 'Gone||X', op: 'Gone', name: 'Removed' });
+        debug.saveOpenSchemeSettings();
+        assert(item.routeRefs.some((ref) => ref.uid === 'rt_missing_add'), 'save keeps a missing route ref');
+        // Simulate reload: normalise the stored library and open the selection again.
+        state.schemes = normalizeSchemeLibrary(JSON.parse(JSON.stringify(state.schemes)));
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_add';
+        debug.mountSchemesTab();
+        debug.openSchemeById('sch_add');
+        debug.render();
+        assert([...S.checked].includes('TestOp||T2'), 'reload keeps the added route ref');
+        assert(Math.abs(S.editedMarkers.s1.dx - 0.4) < 1e-9, 'reload keeps the edits');
+        // Master has no Add route action.
+        debug.openSchemeById('master');
+        debug.render();
+        assert(document.getElementById('schemeEditorRoutesRow').hidden === true, 'master hides Add route');
+        assert(debug.addSchemeRouteToSelection('TestOp||T2') === false, 'master cannot add a route');
+        // Viewer cannot add a route.
+        debug.openSchemeById('sch_add');
+        debug.render();
+        state.currentUserRole = 'viewer';
+        debug.render();
+        assert(document.getElementById('schemeEditorAddRouteBtn').disabled === true, 'viewer cannot press Add route');
+        assert(debug.addSchemeRouteToSelection('TestOp||O1') === false, 'viewer add is ignored');
+        state.currentUserRole = prevRole;
+        S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+        state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+        debug.openSchemeById('master');
+        debug.render();
+        return 'picker lists only unused routes; adds ref; edits and layout stay; save refreshes names; master and viewer blocked';
+    });
+
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;
@@ -1052,6 +1134,7 @@ async function run() {
             fireClick(document.getElementById('schemeRenameBtn'));
             fireClick(document.getElementById('schemeDeleteBtn'));
             fireClick(document.getElementById('schemeCreateBtn'));
+            debug.addSchemeRouteToSelection('TestOp||T2');
             window.prompt = prevPrompt;
         };
         for (const role of ['viewer', 'guest']) {

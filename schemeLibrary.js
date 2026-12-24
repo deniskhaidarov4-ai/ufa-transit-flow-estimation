@@ -148,6 +148,49 @@ function sanitizeRouteRefs(raw) {
     return out;
 }
 
+// Build the stored ref for a live workspace route.
+export function routeRefFor(opKey, routeKey, route) {
+    const op = String(opKey == null ? '' : opKey);
+    const keyPart = String(routeKey == null ? '' : routeKey);
+    const uid = (route && cleanUid(route.uid)) || routeUidOf(op, keyPart);
+    const name = route && (route.name || route.number)
+        ? String(route.name || route.number)
+        : keyPart;
+    return { uid, key: `${op}||${keyPart}`, op, name };
+}
+
+// Add one route ref. A duplicate uid leaves the list unchanged.
+export function addSchemeRouteRef(refs, ref) {
+    const base = sanitizeRouteRefs(refs);
+    const next = sanitizeRouteRefs([ref])[0];
+    if (!next && !ref) return base;
+    if (!next) return base;
+    if (base.some((item) => item.uid === next.uid)) return base;
+    return [...base, next];
+}
+
+// Refresh the op and name snapshot from live routes. A missing route keeps
+// its stored ref as it was, so the selection can still mark it as removed.
+export function refreshSchemeRouteRefs(refs, liveRoutes) {
+    const base = sanitizeRouteRefs(refs);
+    const byUid = new Map();
+    for (const live of Array.isArray(liveRoutes) ? liveRoutes : []) {
+        if (!live || typeof live !== 'object' || Array.isArray(live)) continue;
+        const uid = cleanUid(live.uid);
+        if (!uid) continue;
+        byUid.set(uid, {
+            uid,
+            key: typeof live.key === 'string' ? live.key : '',
+            op: typeof live.op === 'string' ? live.op : '',
+            name: typeof live.name === 'string' ? live.name : '',
+        });
+    }
+    return base.map((ref) => {
+        const live = byUid.get(ref.uid);
+        return live ? { ...live } : ref;
+    });
+}
+
 function sanitizeView(raw) {
     const view = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
     const focal = cleanText(view.focalStopId);

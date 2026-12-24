@@ -772,6 +772,21 @@
                                 <details class="scheme-section scheme-editor-section" id="schemeEditorSectionLineStyles">
                                     <summary data-i18n="ui.schemes.sectionLineStyles">Line styles</summary>
                                     <div class="scheme-section-body">
+                                <div id="schemeEditorRoutesRow" class="scheme-field" hidden>
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.schemeRoutes">Scheme routes</span>
+                                    <div class="scheme-edit-row">
+                                        <button type="button" class="scenario-btn" id="schemeEditorAddRouteBtn" data-i18n="ui.schemes.addRoute">Add route</button>
+                                    </div>
+                                    <div id="schemeEditorAddRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
+                                        <label class="scheme-field-label" for="schemeEditorAddRouteSelect" data-i18n="ui.schemes.addRoutePick">Pick a route</label>
+                                        <select id="schemeEditorAddRouteSelect" aria-label="Pick a route" data-i18n-aria-label="ui.schemes.addRoutePick"></select>
+                                        <div class="scheme-edit-row">
+                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorAddRouteConfirm" data-i18n="ui.schemes.addRouteConfirm">Add selected route</button>
+                                            <button type="button" class="scenario-btn" id="schemeEditorAddRouteCancel" data-i18n="ui.schemes.cancel">Cancel add</button>
+                                        </div>
+                                        <div id="schemeEditorAddRouteEmpty" class="scheme-note" data-i18n="ui.schemes.addRouteEmpty" hidden>No routes left to add.</div>
+                                    </div>
+                                </div>
                                 <div id="schemeEditorLineStylesRow" class="scheme-field">
                                     <span class="scheme-field-label">Line style editor</span>
                                     <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span data-line-style-val="outlineWidth">1.5 px</span>

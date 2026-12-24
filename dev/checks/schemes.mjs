@@ -32,6 +32,7 @@ const {
 const { hashString } = await import('../../hash.js');
 const {
     routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, newSchemeId,
+    routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs,
 } = await import('../../schemeLibrary.js');
 const { state } = await import('../../state.js');
 await import('../../routes.js');
@@ -2619,6 +2620,31 @@ check('scheme library: normalizeSchemeLibrary sanitises edits', () => {
         assert.equal(edits.directionArrows[0].direction, 'reverse');
     }
     return 'marker, geometry, line style, link and arrow edits go through the editor sanitiser';
+});
+
+check('scheme library: add route ref and refresh the op/name snapshot while keeping missing routes', () => {
+    const t1 = routeRefFor('Op', 'T1', { uid: 'rt_t1', name: 'One' });
+    assert.deepEqual(t1, { uid: 'rt_t1', key: 'Op||T1', op: 'Op', name: 'One' });
+    const t2 = routeRefFor('Op', 'T2', { uid: 'rt_t2', number: '2' });
+    assert.deepEqual(t2, { uid: 'rt_t2', key: 'Op||T2', op: 'Op', name: '2' });
+    const generated = routeRefFor('Other', 'R', {});
+    assert.equal(generated.uid, routeUidOf('Other', 'R'), 'a missing uid uses the stable route uid');
+    const before = [{ uid: 'rt_t1', key: 'Op||T1', op: 'Op', name: 'One' }];
+    const added = addSchemeRouteRef(before, t2);
+    assert.equal(added.length, 2, 'a new route joins the selection');
+    assert.deepEqual(added[1], t2);
+    assert.equal(addSchemeRouteRef(added, t2).length, 2, 'a duplicate uid is not added twice');
+    assert.equal(addSchemeRouteRef(added, { uid: 'junk' }).length, 2, 'a bad ref is dropped');
+    const missing = { uid: 'rt_gone', key: 'Old||Gone', op: 'Old', name: 'Gone' };
+    const withMissing = addSchemeRouteRef(added, missing);
+    const refreshed = refreshSchemeRouteRefs(withMissing, [
+        { uid: 'rt_t1', key: 'NewOp||Renamed', op: 'NewOp', name: 'Renamed' },
+        { uid: 'rt_t2', key: 'Op||T2', op: 'Op', name: 'Two' },
+    ]);
+    assert.deepEqual(refreshed[0], { uid: 'rt_t1', key: 'NewOp||Renamed', op: 'NewOp', name: 'Renamed' }, 'live op and name refresh');
+    assert.deepEqual(refreshed[1], { uid: 'rt_t2', key: 'Op||T2', op: 'Op', name: 'Two' });
+    assert.deepEqual(refreshed[2], missing, 'a missing route keeps its stored ref');
+    return 'add dedupes by uid; refresh rewrites live refs and keeps missing ones';
 });
 
 check('scheme library: normalizeSchemeLibrary cleans the anchor', () => {

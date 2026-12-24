@@ -70,7 +70,7 @@ import {
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
-import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride } from './schemeLibrary.js';
+import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -171,6 +171,7 @@ const S = {
     editSchemeKey: null,
     openSchemeId: 'master',
     schemeSelectorOpen: false,
+    addRoutePickerOpen: false,
 
     editHistory: { undo: [], redo: [] },
 
@@ -2234,6 +2235,21 @@ function wireEvents() {
 
         else if (t.closest?.('#schemeEditorEditGroupsBtn')) openEditGroupsModal();
 
+        else if (t.id === 'schemeEditorAddRouteBtn') {
+            S.addRoutePickerOpen = true;
+            renderAddRoutePicker();
+            return;
+        }
+        else if (t.id === 'schemeEditorAddRouteCancel') {
+            S.addRoutePickerOpen = false;
+            renderAddRoutePicker();
+            return;
+        }
+        else if (t.id === 'schemeEditorAddRouteConfirm') {
+            const select = document.getElementById('schemeEditorAddRouteSelect');
+            addSchemeRouteToSelection(select ? select.value : '');
+            return;
+        }
         else if (t.id === 'schemeChainResetBtn') resetActiveChainOrder();
         else if (t.closest?.('#schemeChainSavedList [data-chain-key]')) {
             const btn = t.closest('[data-chain-key]');
@@ -3906,12 +3922,29 @@ function currentSchemeRouteRefs() {
     for (const key of keys) {
         const hit = routeBySchemeKey(key);
         if (!hit) continue;
-        const uid = hit.route.uid || routeUidOf(hit.op, hit.rte);
-        if (!uid || seen.has(uid)) continue;
-        seen.add(uid);
-        out.push({ uid, key, op: hit.op, name: String(hit.route.name || hit.route.number || hit.rte) });
+        const ref = routeRefFor(hit.op, hit.rte, hit.route);
+        if (!ref.uid || seen.has(ref.uid)) continue;
+        seen.add(ref.uid);
+        out.push(ref);
     }
     return out;
+}
+
+function allLiveSchemeRouteRefs() {
+    return allRouteRows().map((row) => routeRefFor(row.op, row.name, row.route));
+}
+
+// Refresh op and name snapshots on save. A missing route keeps its stored ref.
+function refreshedSchemeRouteRefs(existingRefs) {
+    const live = currentSchemeRouteRefs();
+    const liveUids = new Set(live.map((ref) => ref.uid));
+    const missing = [];
+    for (const ref of Array.isArray(existingRefs) ? existingRefs : []) {
+        if (!ref || !ref.uid || liveUids.has(ref.uid)) continue;
+        if (schemeRefExists(ref)) continue;
+        missing.push(ref);
+    }
+    return refreshSchemeRouteRefs([...live, ...missing], allLiveSchemeRouteRefs());
 }
 
 function routeKeyForSchemeRef(ref) {
@@ -4090,7 +4123,7 @@ function saveOpenSchemeSettings() {
     const item = openSchemeItem();
     if (item) {
         if (['metro', 'geographic', 'thermometer'].includes(S.mode)) item.mode = S.mode;
-        item.routeRefs = currentSchemeRouteRefs();
+        item.routeRefs = refreshedSchemeRouteRefs(item.routeRefs);
         item.view = currentSchemeViewSnapshot(settings);
         stampSchemeRecord(item);
     } else {
@@ -4143,6 +4176,7 @@ function saveCurrentEdits() {
     const full = sanitizeEditorWorkEdits(currentRawEditorWork());
     const item = openSchemeItem();
     if (item) {
+        item.routeRefs = refreshedSchemeRouteRefs(item.routeRefs);
         item.edits = editorWorkOverride(full, lib.master.edits);
         stampSchemeRecord(item);
     } else {
@@ -4291,6 +4325,85 @@ function renderSchemeSelector() {
         + `<button type="button" id="schemeRenameBtn" class="scenario-btn"${canRenameDelete ? '' : ' disabled'}>${esc(t('ui.schemes.renameScheme'))}</button>`
         + `<button type="button" id="schemeDeleteBtn" class="scenario-btn"${canRenameDelete ? '' : ' disabled'}>${esc(t('ui.schemes.deleteScheme'))}</button>`
         + '</div></div>';
+    renderAddRoutePicker();
+}
+
+function availableAddRouteRows() {
+    const item = openSchemeItem();
+    if (!item) return [];
+    const usedUids = new Set((item.routeRefs || []).map((ref) => String(ref && ref.uid || '')).filter(Boolean));
+    const usedKeys = new Set((item.routeRefs || []).map((ref) => String(ref && ref.key || '')).filter(Boolean));
+    return allRouteRows().filter((row) => {
+        const ref = routeRefFor(row.op, row.name, row.route);
+        return !usedUids.has(ref.uid) && !usedKeys.has(row.key);
+    });
+}
+
+function renderAddRoutePicker() {
+    const row = document.getElementById('schemeEditorRoutesRow');
+    if (!row) return;
+    const item = openSchemeItem();
+    const show = !!item && S.mode !== 'thermometer';
+    row.hidden = !show;
+    const picker = document.getElementById('schemeEditorAddRoutePicker');
+    if (!picker) return;
+    if (!show) {
+        picker.hidden = true;
+        S.addRoutePickerOpen = false;
+        return;
+    }
+    const open = S.addRoutePickerOpen === true;
+    picker.hidden = !open;
+    if (!open) return;
+    const choose = availableAddRouteRows();
+    const select = document.getElementById('schemeEditorAddRouteSelect');
+    const confirm = document.getElementById('schemeEditorAddRouteConfirm');
+    const empty = document.getElementById('schemeEditorAddRouteEmpty');
+    if (select) {
+        const prev = select.value;
+        select.innerHTML = choose.map((r) => {
+            const ref = routeRefFor(r.op, r.name, r.route);
+            return `<option value="${esc(ref.uid)}">${esc(r.op)} · ${esc(ref.name)}</option>`;
+        }).join('');
+        if (choose.some((r) => routeRefFor(r.op, r.name, r.route).uid === prev)) select.value = prev;
+        select.hidden = choose.length === 0;
+    }
+    if (confirm) confirm.disabled = choose.length === 0;
+    if (empty) empty.hidden = choose.length > 0;
+}
+
+// D1: add one route to an open selection only. The action refreshes the scheme
+// refs and edits, but does not call render, so the current layout stays.
+function addSchemeRouteToSelection(uidOrKey) {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item) return false;
+    const wanted = String(uidOrKey || '');
+    if (!wanted) return false;
+    const row = allRouteRows().find((r) => {
+        const ref = routeRefFor(r.op, r.name, r.route);
+        return ref.uid === wanted || r.key === wanted;
+    });
+    if (!row) return false;
+    const ref = routeRefFor(row.op, row.name, row.route);
+    saveOpenSchemeSettings();
+    saveCurrentEdits();
+    const current = openSchemeItem();
+    if (!current) return false;
+    current.routeRefs = addSchemeRouteRef(current.routeRefs, ref);
+    if (!current.routeRefs.some((entry) => entry.uid === ref.uid)) return false;
+    if (!S.checked) S.checked = new Set();
+    if (!S.checked.has(row.key)) S.checked.add(row.key);
+    stampSchemeRecord(current);
+    S.schemeLibraryRef = state.schemes;
+    persistWorkspace();
+    S.addRoutePickerOpen = false;
+    renderSchemeSelector();
+    renderRouteChecklists();
+    renderAddRoutePicker();
+    syncEditUi();
+    setStatus(t('ui.schemes.statusRouteAdded', { name: ref.name }));
+    return true;
 }
 
 function nextSchemeName(items) {
@@ -5655,7 +5768,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, renderAddRoutePicker, availableAddRouteRows };
 
 }
 
