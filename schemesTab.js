@@ -79,7 +79,7 @@ import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, snapRelativeAngle,
+    alignmentTargets, snapAxisAlignment, snapRelativeAngle, autoPlaceRouteStops,
 } from './schemeGeometry.js';
 
 
@@ -3686,6 +3686,7 @@ function wireEvents() {
             pushEditHistory();
             for (const g of sd.group) {
                 const cur = { ...((S.editedMarkers || {})[g.key] || {}) };
+                delete cur.autoPlaced;
                 const dx = offsetShareFromPx(g.prevDx + sd.moveDx, sd.sheetWidth);
                 const dy = offsetShareFromPx(g.prevDy + sd.moveDy, sd.sheetWidth);
                 if (dx || dy) { cur.dx = dx; cur.dy = dy; }
@@ -4372,6 +4373,66 @@ function renderAddRoutePicker() {
     if (empty) empty.hidden = choose.length > 0;
 }
 
+// D2: canonical stop sequence of one workspace route, in route order.
+function routeCanonicalStopSequence(row) {
+    const canonical = buildCanonicalStops(metroPrepareWorkspace());
+    const out = [];
+    let last = '';
+    const refs = (row && row.route && row.route.stopRefs) || [];
+    for (const rawRef of refs) {
+        const raw = typeof rawRef === 'string' ? rawRef : rawRef;
+        const rawId = raw && typeof raw === 'object' ? String(raw.id == null ? '' : raw.id) : String(raw == null ? '' : raw);
+        if (!rawId) continue;
+        if (raw && typeof raw === 'object' && raw.isWaypoint) continue;
+        const cid = canonical.stopToCanonical[rawId];
+        if (!cid || cid === last) continue;
+        const c = canonical.byId.get(cid);
+        if (!c || c.waypoint) continue;
+        last = cid;
+        out.push({ id: cid, lat: c.lat, lon: c.lon });
+    }
+    return out;
+}
+
+// D2: place the missing stops of one added route on the open metro canvas.
+// Each placed stop is marked auto-placed in the open editor session until the
+// user moves it.
+function autoPlaceNewRouteStops(rowOrKey) {
+    if (!canEditScheme()) return null;
+    if (S.mode !== 'metro' || S.selMode !== 'routes') return null;
+    const rows = allRouteRows();
+    const wanted = String(rowOrKey == null ? '' : (typeof rowOrKey === 'string' ? rowOrKey : rowOrKey.key || ''));
+    if (!wanted) return null;
+    const row = typeof rowOrKey === 'object' && rowOrKey ? rowOrKey : rows.find((r) => {
+        if (r.key === wanted) return true;
+        const ref = routeRefFor(r.op, r.name, r.route);
+        return ref.uid === wanted;
+    });
+    if (!row || !row.route) return null;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    const project = typeof S.editorProject === 'function' ? S.editorProject : null;
+    if (!root || !project) return null;
+    const seq = routeCanonicalStopSequence(row);
+    if (seq.length < 2) return null;
+    const placedPositions = {};
+    for (const c of markerCurrentPositions(root)) {
+        if (c && c.key) placedPositions[String(c.key)] = { x: c.x, y: c.y };
+    }
+    const mapPositions = {};
+    for (const stop of seq) {
+        const p = project(stop.lon, stop.lat);
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) mapPositions[stop.id] = { x: p.x, y: p.y };
+    }
+    const result = autoPlaceRouteStops({ routeStops: seq.map((s) => s.id), placedPositions, mapPositions });
+    if (!S.editedMarkers || typeof S.editedMarkers !== 'object') S.editedMarkers = {};
+    for (const id of Object.keys(result.placed)) {
+        const cur = S.editedMarkers[id] || {};
+        if (cur.dx || cur.dy) continue;
+        S.editedMarkers[id] = { ...cur, autoPlaced: true };
+    }
+    return result;
+}
+
 // D1: add one route to an open selection only. The action refreshes the scheme
 // refs and edits, but does not call render, so the current layout stays.
 function addSchemeRouteToSelection(uidOrKey) {
@@ -4394,6 +4455,8 @@ function addSchemeRouteToSelection(uidOrKey) {
     if (!current.routeRefs.some((entry) => entry.uid === ref.uid)) return false;
     if (!S.checked) S.checked = new Set();
     if (!S.checked.has(row.key)) S.checked.add(row.key);
+    autoPlaceNewRouteStops(row);
+    saveCurrentEdits();
     stampSchemeRecord(current);
     S.schemeLibraryRef = state.schemes;
     persistWorkspace();
@@ -4894,6 +4957,7 @@ function updateSelectedEdit(patch, options = {}) {
         if (v === null || v === undefined || v === '') delete cur[k];
         else cur[k] = v;
     }
+    if (patch && ('dx' in patch || 'dy' in patch)) delete cur.autoPlaced;
     if (Object.keys(cur).length) S.editedMarkers[key] = cur;
     else delete S.editedMarkers[key];
     saveCurrentEdits();
@@ -5324,6 +5388,7 @@ function applyOctilinearGeometry({ history = true, render = true } = {}) {
         const target = plan.positions[node.key];
         if (!target) continue;
         const cur = { ...(S.editedMarkers[node.key] || {}) };
+        delete cur.autoPlaced;
         const dxPx = Math.round((target.x - node.base.x) * 100) / 100;
         const dyPx = Math.round((target.y - node.base.y) * 100) / 100;
         const dx = Math.abs(dxPx) < 0.01 ? 0 : offsetShareFromPx(dxPx, sheetWidth);
@@ -5768,7 +5833,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, renderAddRoutePicker, availableAddRouteRows };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, autoPlaceNewRouteStops, renderAddRoutePicker, availableAddRouteRows };
 
 }
 

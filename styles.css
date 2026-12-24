@@ -116,6 +116,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 .metro-edge.chain-edge { filter: drop-shadow(0 0 2px rgba(13, 110, 253, 0.65)); }
 .metro-stop.chain-border { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }
 .scheme-preview .edit-selected { filter: drop-shadow(0 0 3px #1971c2) drop-shadow(0 0 1px #1971c2); }
+.scheme-preview .edit-auto-placed { filter: drop-shadow(0 0 3px #0ca678) drop-shadow(0 0 1px #0ca678); }
 .scheme-preview .edit-route-selected { filter: drop-shadow(0 0 2px #1971c2) drop-shadow(0 0 1px #1971c2); }
 .scheme-preview .edit-anchor { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }
 .scheme-preview .edit-selected.edit-anchor { filter: drop-shadow(0 0 4px #f08c00) drop-shadow(0 0 1px #e8590c); }

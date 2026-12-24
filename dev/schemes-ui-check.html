@@ -39,6 +39,7 @@ import { state } from '../state.js';
 import { registerSaveState } from '../persistence.js';
 import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 import { normalizeSchemeLibrary } from '../schemeLibrary.js';
+import { buildCanonicalStops } from '../metroAdapter.js';
 import { setLanguage } from '../i18n.js';
 
 const rows = document.getElementById('rows');
@@ -947,6 +948,77 @@ async function run() {
         debug.openSchemeById('master');
         debug.render();
         return 'picker lists only unused routes; adds ref; edits and layout stay; save refreshes names; master and viewer blocked';
+    });
+
+    record('Add route auto-places missing stops in metro mode by route link share and marks them', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevConfirm = window.confirm;
+        const prevStops = JSON.parse(JSON.stringify(state.stopDatabase));
+        const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+        const host = document.getElementById('schemeEditCanvas');
+        const prevHtml = host ? host.innerHTML : '';
+        const prevMode = S.mode; const prevSelMode = S.selMode; const prevProject = S.editorProject;
+        const prevChecked = new Set(S.checked);
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.735, lon: 55.955, stopType: 'bus' };
+            state.operators.TestOp.routes.T2.stopRefs = [
+                { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+            ];
+            const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+            const cs1 = canonical.stopToCanonical.s1;
+            const cs2 = canonical.stopToCanonical.s2;
+            const cs3 = canonical.stopToCanonical.s3;
+            const lib = normalizeSchemeLibrary({
+                version: 1,
+                master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+                items: [{
+                    id: 'sch_auto', name: 'Auto-place check', mode: 'metro',
+                    routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    edits: {},
+                }],
+            });
+            state.schemes = lib;
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'sch_auto';
+            S.mode = 'metro'; S.selMode = 'routes'; S.checked = new Set(['TestOp||T1', 'TestOp||T2']);
+            S.editedMarkers = {};
+            host.innerHTML = `<svg data-sheet-width="1000">`
+                + `<g class="metro-stop" data-stop-id="${cs1}" data-node-key="${cs1}" transform="translate(100 100)"></g>`
+                + `<g class="metro-stop" data-stop-id="${cs2}" data-node-key="${cs2}" transform="translate(300 100)"></g>`
+                + `</svg>`;
+            S.editorProject = (lon, lat) => ({ x: (lon - 55.95) * 10000 + 100, y: (lat - 54.73) * 10000 + 100 });
+            const placement = debug.autoPlaceNewRouteStops('TestOp||T2');
+            assert(placement && placement.how[cs3] === 'link', 'the missing stop sits on the route link');
+            assert(placement.placed[cs3].x === 200 && placement.placed[cs3].y === 100, `expected midpoint (200, 100), got ${JSON.stringify(placement.placed[cs3])}`);
+            assert(!placement.placed[cs1] && !placement.placed[cs2], 'known stops are not placed again');
+            assert(S.editedMarkers[cs3] && S.editedMarkers[cs3].autoPlaced === true, 'the missing stop is marked auto-placed');
+            assert(!S.editedMarkers[cs1], 'a known stop gets no marker edit');
+            S.mode = 'metro';
+            debug.addSchemeRouteToSelection('rt_test_t2');
+            const item = state.schemes.items[0];
+            assert(item.edits.markers[cs3] && item.edits.markers[cs3].autoPlaced === true, 'save stores the auto-placed mark');
+            assert(item.routeRefs.length === 2, 'the added route joins the selection');
+            const saved = normalizeSchemeLibrary(JSON.parse(JSON.stringify(state.schemes)));
+            assert(saved.items[0].edits.markers[cs3].autoPlaced === true, 'normalise keeps the auto-placed mark');
+        } finally {
+            state.stopDatabase = prevStops;
+            state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+            if (host) host.innerHTML = prevHtml;
+            S.mode = prevMode; S.selMode = prevSelMode; S.editorProject = prevProject;
+            S.checked = prevChecked;
+            state.currentUserRole = prevRole;
+            window.confirm = prevConfirm;
+        }
+        S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+        state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+        debug.openSchemeById('master');
+        debug.render();
+        return 'missing stop placed on link share, marked autoPlaced, kept on save and normalise';
     });
 
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {

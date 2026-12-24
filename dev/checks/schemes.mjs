@@ -25,6 +25,7 @@ const {
     alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
     segmentAngleFromHorizontalDeg,
     snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
+    autoPlaceRouteStops,
 } = await import('../../schemeGeometry.js');
 const {
     sanitizeLineStyleState, lineStyleFor, routeStyleFor, lineLayers, outlineWidths, haloWidths, segmentKey, usesOutlineMarkerStyle, DEFAULT_LINE_STYLE_OPTIONS,
@@ -2746,6 +2747,99 @@ check('scheme library: fork gets a new route uid and keeps its own stopRefs, and
         window.updateUI = saved.updateUI;
     }
     return 'new fork uid, separate stopRefs, rename keeps the uid';
+});
+
+check('auto-place: known stops keep their position and get no new marker', () => {
+    const out = autoPlaceRouteStops({
+        routeStops: ['A', 'B'],
+        placedPositions: { A: { x: 10, y: 20 }, B: { x: 30, y: 40 } },
+        mapPositions: { A: { x: 10, y: 20 }, B: { x: 30, y: 40 } },
+    });
+    assert.deepEqual(out.placed, {}, 'known stops are not placed again');
+    assert.deepEqual(out.skipped, []);
+    return 'known stops stay on the canvas';
+});
+
+check('auto-place: a missing stop between adjacent known stops sits on the link by route distance share', () => {
+    const map = { A: { x: 0, y: 0 }, K: { x: 10, y: 0 }, B: { x: 40, y: 0 } };
+    const out = autoPlaceRouteStops({
+        routeStops: ['A', 'K', 'B'],
+        placedPositions: { A: { x: 100, y: 100 }, B: { x: 300, y: 100 } },
+        mapPositions: map,
+    });
+    assert.equal(out.how.K, 'link');
+    const share = 10 / 40;
+    const wantX = Math.round((100 + 200 * share) * 100) / 100;
+    assert.equal(out.placed.K.x, wantX, `expected x ${wantX}, got ${out.placed.K.x}`);
+    assert.equal(out.placed.K.y, 100, 'horizontal link stays horizontal');
+    assert.equal(out.placed.K.y, out.placed.K.y);
+    return 'route distance share 10/40 puts K at 1/4 of the link';
+});
+
+check('auto-place: snapped position follows the nearest 45°/90° ray from the reference stop', () => {
+    const out = autoPlaceRouteStops({
+        routeStops: ['A', 'K', 'B'],
+        placedPositions: { A: { x: 0, y: 0 }, B: { x: 100, y: 30 } },
+        mapPositions: { A: { x: 0, y: 0 }, K: { x: 10, y: 0 }, B: { x: 20, y: 0 } },
+    });
+    assert.equal(out.how.K, 'link');
+    assert.equal(out.placed.K.y, 0, 'a shallow link snaps to the horizontal ray');
+    assert.equal(out.placed.K.x, 52.2, 'the length from A is kept');
+    return 'raw (50, 15) snaps to (52.2, 0)';
+});
+
+check('auto-place: missing stops whose known neighbours are not adjacent use their own map position', () => {
+    const out = autoPlaceRouteStops({
+        routeStops: ['A', 'X', 'Y', 'B'],
+        placedPositions: { A: { x: 0, y: 0 }, B: { x: 400, y: 0 } },
+        mapPositions: { A: { x: 0, y: 0 }, X: { x: 40, y: 40 }, Y: { x: 120, y: 40 }, B: { x: 200, y: 0 } },
+    });
+    assert.equal(out.how.X, 'map');
+    assert.equal(out.how.Y, 'map');
+    assert.deepEqual(out.placed.X, { x: 40, y: 40 }, 'X uses its map position on the 45° ray from A');
+    assert.equal(out.placed.Y.y, 0, 'Y snaps to the horizontal ray from A');
+    assert.equal(out.placed.Y.x, 126.49, 'Y keeps its distance from A');
+    return 'map position wins when the gap has more than one missing stop';
+});
+
+check('auto-place: a missing stop beyond an end starts at the nearest known stop along the route bearing', () => {
+    const out = autoPlaceRouteStops({
+        routeStops: ['M', 'A', 'B', 'N'],
+        placedPositions: { A: { x: 100, y: 100 }, B: { x: 200, y: 100 } },
+        mapPositions: { M: { x: 90, y: 80 }, A: { x: 100, y: 100 }, B: { x: 200, y: 100 }, N: { x: 220, y: 130 } },
+    });
+    assert.equal(out.how.M, 'end');
+    assert.equal(out.how.N, 'end');
+    assert.deepEqual(out.placed.M, { x: 84.19, y: 84.19 }, 'leading stop follows the route bearing on the 225° ray');
+    assert.deepEqual(out.placed.N, { x: 225.5, y: 125.5 }, 'trailing stop follows the route bearing on the 45° ray');
+    return 'end stops take the route bearing from the nearest known stop';
+});
+
+check('auto-place: a route with no known stops uses map positions; empty input is safe', () => {
+    const out = autoPlaceRouteStops({
+        routeStops: ['P', 'Q'],
+        placedPositions: {},
+        mapPositions: { P: { x: 10, y: 20 }, Q: { x: 30, y: 50 } },
+    });
+    assert.deepEqual(out.placed, { P: { x: 10, y: 20 }, Q: { x: 30, y: 50 } });
+    assert.equal(out.how.P, 'map');
+    const empty = autoPlaceRouteStops({});
+    assert.deepEqual(empty.placed, {});
+    return 'map positions place a route with no canvas anchor';
+});
+
+check('auto-place: autoPlaced marker flag survives sanitizeMarkerEdits and only true is kept', () => {
+    const clean = sanitizeMarkerEdits({
+        s1: { autoPlaced: true },
+        s2: { autoPlaced: false },
+        s3: { autoPlaced: true, dx: 0.1 },
+        s4: { autoPlaced: 'yes' },
+    });
+    assert.deepEqual(clean, {
+        s1: { autoPlaced: true },
+        s3: { autoPlaced: true, dx: 0.1 },
+    });
+    return 'auto-placed marks store with the marker edits';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

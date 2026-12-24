@@ -999,3 +999,126 @@ export function roundedRectUnionPath(rects, radius = 0) {
     }
     return parts.join(' ');
 }
+
+// D2: place the missing stops of a route added to the current canvas.
+// routeStops is the route's ordered canonical stop ids. placedPositions holds
+// the canvas positions of stops already on the canvas (stop id -> { x, y }).
+// mapPositions holds the route stops in the canvas map projection, used for
+// route distance shares, bearings and the stop's own map position.
+//
+// Rules (Phase 3 refinement.md, item 10):
+//  - a stop already placed keeps its position and gets no new marker;
+//  - a missing stop whose immediate route neighbours are both placed sits on
+//    the straight link by route distance share;
+//  - a missing stop whose nearest placed neighbours are not adjacent on the
+//    route uses its own map position;
+//  - a missing stop beyond an end starts at the nearest placed stop and follows
+//    the route's own bearing from the map geometry;
+//  - every new position snaps to the 45°/90° grid from its reference stop.
+function finitePoint(p) {
+    return !!p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y));
+}
+
+function round2(v) {
+    return Math.round(v * 100) / 100;
+}
+
+function snapToOctiRay(anchor, point) {
+    const dx = Number(point.x) - Number(anchor.x);
+    const dy = Number(point.y) - Number(anchor.y);
+    const len = Math.hypot(dx, dy);
+    if (!Number.isFinite(len) || len < 1e-9) {
+        return { x: round2(anchor.x), y: round2(anchor.y) };
+    }
+    const unit = octiUnit(octiIndex(dx, dy));
+    return {
+        x: round2(Number(anchor.x) + unit.x * len),
+        y: round2(Number(anchor.y) + unit.y * len),
+    };
+}
+
+export function autoPlaceRouteStops({ routeStops, placedPositions, mapPositions } = {}) {
+    const ids = [];
+    for (const entry of Array.isArray(routeStops) ? routeStops : []) {
+        const id = entry && typeof entry === 'object'
+            ? String(entry.id == null ? '' : entry.id)
+            : String(entry == null ? '' : entry);
+        if (id) ids.push(id);
+    }
+    const known = {};
+    for (const [id, p] of Object.entries(placedPositions || {})) {
+        if (id && finitePoint(p)) known[id] = { x: Number(p.x), y: Number(p.y) };
+    }
+    const map = {};
+    for (const [id, p] of Object.entries(mapPositions || {})) {
+        if (id && finitePoint(p)) map[id] = { x: Number(p.x), y: Number(p.y) };
+    }
+    const cumulative = [0];
+    for (let i = 1; i < ids.length; i++) {
+        const a = map[ids[i - 1]];
+        const b = map[ids[i]];
+        const step = a && b ? Math.hypot(b.x - a.x, b.y - a.y) : 0;
+        cumulative.push(cumulative[i - 1] + step);
+    }
+
+    const placed = {};
+    const how = {};
+    const skipped = [];
+    for (let i = 0; i < ids.length; i++) {
+        const id = ids[i];
+        if (known[id] || placed[id]) continue;
+        let prev = i - 1;
+        while (prev >= 0 && !known[ids[prev]]) prev -= 1;
+        let next = i + 1;
+        while (next < ids.length && !known[ids[next]]) next += 1;
+        const ownMap = map[id] || null;
+        let point = null;
+        let kind = '';
+        if (prev >= 0 && next < ids.length) {
+            const a = known[ids[prev]];
+            if (prev === i - 1 && next === i + 1) {
+                const b = known[ids[next]];
+                const total = cumulative[next] - cumulative[prev];
+                let share = total > 1e-9
+                    ? (cumulative[i] - cumulative[prev]) / total
+                    : (i - prev) / (next - prev);
+                share = Math.max(0, Math.min(1, share));
+                const raw = { x: a.x + (b.x - a.x) * share, y: a.y + (b.y - a.y) * share };
+                point = snapToOctiRay(a, raw);
+                kind = 'link';
+            } else if (ownMap) {
+                point = snapToOctiRay(a, ownMap);
+                kind = 'map';
+            } else {
+                skipped.push(id);
+                continue;
+            }
+        } else if (prev >= 0 || next < ids.length) {
+            const refId = prev >= 0 ? ids[prev] : ids[next];
+            const anchor = known[refId];
+            if (ownMap && map[refId]) {
+                const raw = {
+                    x: anchor.x + (ownMap.x - map[refId].x),
+                    y: anchor.y + (ownMap.y - map[refId].y),
+                };
+                point = snapToOctiRay(anchor, raw);
+                kind = 'end';
+            } else if (ownMap) {
+                point = snapToOctiRay(anchor, ownMap);
+                kind = 'end';
+            } else {
+                skipped.push(id);
+                continue;
+            }
+        } else if (ownMap) {
+            point = { x: round2(ownMap.x), y: round2(ownMap.y) };
+            kind = 'map';
+        } else {
+            skipped.push(id);
+            continue;
+        }
+        placed[id] = point;
+        how[id] = kind;
+    }
+    return { placed, how, skipped, known: Object.keys(known) };
+}

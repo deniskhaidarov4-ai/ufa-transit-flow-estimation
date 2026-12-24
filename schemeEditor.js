@@ -521,6 +521,7 @@ export function sanitizeMarkerEdits(raw) {
             }
             if (Object.keys(shapes).length) m.markerShapes = shapes;
         }
+        if (value.autoPlaced === true) m.autoPlaced = true;
         if (Object.keys(m).length) out[key] = m;
     }
     return out;
@@ -1178,6 +1179,10 @@ export function applyEditsToSvg(root, edits = {}, options = {}) {
     for (const [key, edit] of entries) {
         const el = findMarker(root, key);
         if (!el) continue;
+        if (el.classList) {
+            if (edit.autoPlaced) el.classList.add('edit-auto-placed');
+            else if (typeof el.classList.remove === 'function') el.classList.remove('edit-auto-placed');
+        }
         const dx = offsetPxFromShare(edit.dx, sheetWidth);
         const dy = offsetPxFromShare(edit.dy, sheetWidth);
         applyMarkerEdit(el, edit, sheetWidth);
