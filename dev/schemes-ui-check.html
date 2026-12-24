@@ -40,6 +40,8 @@ import { registerSaveState } from '../persistence.js';
 import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 import { normalizeSchemeLibrary } from '../schemeLibrary.js';
 import { buildCanonicalStops } from '../metroAdapter.js';
+import { renderMetro } from '../metroView.js';
+import { applyEditsToSvg } from '../schemeEditor.js';
 import { setLanguage } from '../i18n.js';
 
 const rows = document.getElementById('rows');
@@ -1751,6 +1753,79 @@ async function run() {
         debug.openSchemeById('master');
         debug.render();
         return 'viewer and guest events leave settings, edits and library unchanged';
+    });
+
+    record('Multi-row capsules keep one circular outline with connected rows for H-like and ring layouts', () => {
+        const host = document.createElement('div');
+        host.style.cssText = 'position:fixed;left:-4000px;top:0;width:900px;height:650px;';
+        document.body.appendChild(host);
+        const inspectLayout = (label, slots, routeCount) => {
+            const routes = Array.from({ length: routeCount }, (_, i) => `r${i + 1}`);
+            const colors = ['#e11d48', '#f97316', '#eab308', '#22c55e', '#06b6d4', '#3b82f6', '#8b5cf6', '#ec4899'];
+            const features = [{
+                type: 'Feature', geometry: { type: 'Point', coordinates: [55.95, 54.73] },
+                properties: { station_id: 'S', station_label: label, routeIds: routes },
+            }];
+            routes.forEach((rid, i) => {
+                const lon = 55.95 + 0.0002 * (i + 1);
+                features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, 54.73] }, properties: { station_id: `T${i}`, station_label: `T${i}`, routeIds: [rid] } });
+                features.push({
+                    type: 'Feature', geometry: { type: 'LineString', coordinates: [[55.95, 54.73], [lon, 54.73]] },
+                    properties: { id: `seg_S__T${i}`, from: 'S', to: `T${i}`, lines: [{ id: rid, label: rid, color: colors[i % colors.length] }] },
+                });
+            });
+            const container = document.createElement('div');
+            container.style.width = '900px';
+            container.style.height = '650px';
+            host.appendChild(container);
+            const out = renderMetro(container, { type: 'FeatureCollection', features }, {
+                width: 900, height: 650, markerRows: { S: 3 }, markerSlots: { S: slots }, lineSpacing: 100,
+            });
+            assert(out && out.svg, `${label}: renderer returns an SVG`);
+            applyEditsToSvg(out.svg, { S: { rotation: 45 } });
+            const glyph = [...out.svg.querySelectorAll('.metro-stop')]
+                .find((el) => (el.getAttribute('data-stop-id') || el.getAttribute('data-node-key')) === 'S');
+            assert(glyph, `${label}: capsule stop is drawn in the browser SVG`);
+            const outlines = glyph.querySelectorAll('.metro-stop-pill-group');
+            assert(outlines.length === 1, `${label}: one capsule outline element (got ${outlines.length})`);
+            assert(!glyph.querySelector('rect.metro-stop-pill'), `${label}: no separate row body rect`);
+            const outline = outlines[0];
+            const d = outline.getAttribute('d') || '';
+            assert((d.match(/M/g) || []).length === 1 && (d.match(/Z/g) || []).length === 1,
+                `${label}: outline is one closed loop (${(d.match(/M/g) || []).length} loops)`);
+            assert(!/A0 0/.test(d), `${label}: no collapsed corner arc`);
+            const arcs = [...d.matchAll(/A([\d.]+) ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+            assert(arcs.length >= 4, `${label}: outline keeps circular corner arcs`);
+            assert(arcs.every(([rx, ry]) => rx === ry), `${label}: every corner arc is circular`);
+            assert(new Set(arcs.map(([rx]) => rx)).size === 1, `${label}: corners share one circular radius`);
+            assert(outline.getAttribute('fill') === '#ffffff', `${label}: capsule body fills white`);
+            assert(outline.getAttribute('stroke') === '#212529' && outline.getAttribute('stroke-width') === '1.4', `${label}: one black outline stroke`);
+            const rects = (outline.getAttribute('data-pill-rects') || '').split(';')
+                .map((part) => part.split(',').map(Number))
+                .filter((nums) => nums.length === 4 && nums.every(Number.isFinite))
+                .map(([x, y, width, height]) => ({ x, y, width, height }));
+            assert(rects.length >= 2, `${label}: body keeps multiple row runs`);
+            const centers = [...new Set(rects.map((r) => Math.round((r.y + r.height / 2) * 1000) / 1000))].sort((a, b) => a - b);
+            assert(centers.length >= 2, `${label}: capsule keeps multiple rows`);
+            for (let i = 1; i < centers.length; i++) {
+                const prev = rects.filter((r) => Math.abs((r.y + r.height / 2) - centers[i - 1]) < 0.01);
+                const cur = rects.filter((r) => Math.abs((r.y + r.height / 2) - centers[i]) < 0.01);
+                const prevBottom = Math.max(...prev.map((r) => r.y + r.height));
+                const curTop = Math.min(...cur.map((r) => r.y));
+                assert(prevBottom - curTop > 0.5,
+                    `${label}: rows ${i - 1} and ${i} overlap after rotation (gap ${(prevBottom - curTop).toFixed(2)})`);
+            }
+            container.remove();
+        };
+        try {
+            // H-like: left and right marker bars; the middle bridge cell is empty white.
+            inspectLayout('H-like', { r1: 0, r2: 6, r3: 12, r4: 2, r5: 8, r6: 14 }, 6);
+            // Ring: markers around a 3x3 ring; the centre cell is an empty white hole.
+            inspectLayout('Ring', { r1: 0, r2: 1, r3: 2, r4: 8, r5: 10, r6: 16, r7: 17, r8: 18 }, 8);
+            return 'H-like and ring layouts keep one circular outline, no inner lines, and overlapping rows after 45° rotation';
+        } finally {
+            host.remove();
+        }
     });
 
     await recordAsync('Export work writes editor edits and Import work restores and saves them', async () => {

@@ -50,8 +50,9 @@ has run untagged builds since `d6ae36d`, so tagging is an owner decision that ha
   the authority for model behaviour, and it pins the golden accessor digests (including an overnight
   05:00-01:00 service day). Run it in a real browser before believing any count.
 - `devtests-departures.html` **35/35**, `devtests-animation-panel.html` **12/12**, `devtests-routes.html` **6/6**.
-- `dev/schemes-ui-check.html` **29/29** — scheme selector, saved edits, route colour, Sheet selects,
-  add/remove route, layout anchor, missing stops shelf, drag + Undo/Redo, transfer links, export/import.
+- `dev/schemes-ui-check.html` **30/30** — scheme selector, saved edits, route colour, Sheet selects,
+  add/remove route, layout anchor, missing stops shelf, drag + Undo/Redo, transfer links, export/import,
+  and H-like/ring multi-row capsule outlines after rotation.
 - `node dev/verify.mjs` **129/129 parsed · 118 linked · 11 browser-only · 0 broken** (this runs
   `dev/linkcheck.mjs` with the CDN stub and the VM modules flag; plain `node dev/linkcheck.mjs` cannot
   load the CDN imports or run its parse pass).
