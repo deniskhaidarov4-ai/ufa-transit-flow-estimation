@@ -59,6 +59,68 @@ function record(name, fn) {
 function assert(ok, message) { if (!ok) throw new Error(message); }
 const wait = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
+async function recordAsync(name, fn) {
+    try {
+        const note = await fn();
+        result.pass++;
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="pass">pass${note ? ' — ' + note : ''}</td></tr>`);
+    } catch (error) {
+        result.fail++;
+        result.failures.push(name + ': ' + (error && error.message ? error.message : String(error)));
+        rows.insertAdjacentHTML('beforeend', `<tr><td>${name}</td><td class="fail">fail — ${error && error.message ? error.message : error}</td></tr>`);
+    }
+}
+
+function setupAnchoredMetroEditor(debug, opts = {}) {
+    const S = debug.state;
+    const id = opts.id || 'sch_e1';
+    const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+    const cs1 = canonical.stopToCanonical.s1;
+    const cs2 = canonical.stopToCanonical.s2;
+    const ab = cs1 < cs2 ? [cs1, cs2] : [cs2, cs1];
+    const lib = normalizeSchemeLibrary({
+        version: 1,
+        master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+        items: [{
+            id, name: opts.name || 'E1 check', mode: 'metro',
+            routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+            view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+            anchor: {
+                nodes: { [cs1]: [55.95, 54.73], [cs2]: [55.96, 54.74] },
+                edges: [{ id: 'e_ab', from: ab[0], to: ab[1], routes: ['rt_test_t1'] }],
+            },
+            edits: opts.edits || {},
+        }],
+    });
+    state.schemes = lib;
+    S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master'; S.activeSubview = 'build';
+    debug.mountSchemesTab();
+    debug.openSchemeById(id);
+    debug.render();
+    const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+    const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+    if (buildPanel) buildPanel.classList.remove('is-active');
+    if (editorPanel) editorPanel.classList.add('is-active');
+    setSchemesSubview('editor');
+    return { item: state.schemes.items[0], cs1, cs2 };
+}
+
+function cleanupAnchoredMetroEditor(debug) {
+    const S = debug.state;
+    const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+    const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+    if (buildPanel) buildPanel.classList.add('is-active');
+    if (editorPanel) editorPanel.classList.remove('is-active');
+    S.activeSubview = 'build';
+    S.mode = 'geographic'; S.checked = new Set();
+    S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+    S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
+    S.directionArrows = []; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+    S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+    debug.render();
+}
+
 state.operators = {
     TestOp: {
         visible: true,
@@ -1376,6 +1438,114 @@ async function run() {
         }
     });
 
+    record('Editor drag moves a stop, saves its offset share, and Undo and Redo restore it', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevAlign = S.alignEnabled;
+        const prevGuides = S.showGuides;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            S.alignEnabled = false; S.showGuides = false;
+            const { item, cs1 } = setupAnchoredMetroEditor(debug, { id: 'sch_drag' });
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const marker = markerFor(cs1);
+            assert(marker, 'the anchored stop is drawn in the editor');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            assert(svg, 'the editor svg is drawn');
+            const rect = svg.getBoundingClientRect();
+            assert(rect.width > 0 && rect.height > 0, 'the editor canvas has a layout size');
+            const vb = (svg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+            const scaleX = vb.length === 4 && vb[2] > 0 ? rect.width / vb[2] : 1;
+            const markerRect = marker.getBoundingClientRect();
+            const startX = markerRect.left + markerRect.width / 2;
+            const startY = markerRect.top + markerRect.height / 2;
+            const pid = 71;
+            const canvas = document.getElementById('schemeEditCanvas');
+            marker.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: startX, clientY: startY }));
+            canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: startX + 16 * scaleX, clientY: startY }));
+            canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: startX + 16 * scaleX, clientY: startY }));
+            const moved = S.editedMarkers[cs1];
+            assert(moved && moved.dx > 0, 'the drag stores an x offset share');
+            assert(!moved.autoPlaced, 'a dragged stop is no longer auto-placed');
+            assert(item.edits.markers[cs1] && item.edits.markers[cs1].dx === moved.dx, 'the drag saves the edit on the selection');
+            const savedDx = moved.dx;
+            const savedDy = moved.dy || 0;
+            document.getElementById('schemeUndoBtn').click();
+            assert(!S.editedMarkers[cs1] || !S.editedMarkers[cs1].dx, 'Undo removes the drag');
+            assert(!item.edits.markers[cs1] || !item.edits.markers[cs1].dx, 'Undo updates the stored selection edits');
+            document.getElementById('schemeRedoBtn').click();
+            assert(S.editedMarkers[cs1] && Math.abs(S.editedMarkers[cs1].dx - savedDx) < 1e-12, 'Redo restores the drag x offset');
+            assert(Math.abs((S.editedMarkers[cs1].dy || 0) - savedDy) < 1e-12, 'Redo restores the drag y offset');
+            return 'drag stores a grid-snapped offset share and saves it; Undo removes it; Redo restores it';
+        } finally {
+            S.alignEnabled = prevAlign; S.showGuides = prevGuides;
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Transfer tool links two stops, saves the style, and Undo, Redo and reload restore it', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item, cs1, cs2 } = setupAnchoredMetroEditor(debug, { id: 'sch_transfer' });
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const m1 = markerFor(cs1);
+            const m2 = markerFor(cs2);
+            assert(m1 && m2, 'both anchored stops are drawn');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            const rect = svg.getBoundingClientRect();
+            const px = rect.left + rect.width / 2;
+            const py = rect.top + rect.height / 2;
+            const clickMarker = (el, pid) => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: px, clientY: py }));
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="transfer"]');
+            assert(tool && !tool.disabled, 'the transfer tool button is available');
+            tool.click();
+            assert(S.transferMode === true, 'the transfer tool turns on');
+            clickMarker(m1, 81);
+            assert(S.transferFrom === cs1, 'the first marker starts a transfer link');
+            clickMarker(m2, 82);
+            assert(S.transferLinks.length === 1, 'the second marker creates one transfer link');
+            assert(S.transferLinks[0].from === cs1 && S.transferLinks[0].to === cs2, 'the link joins the two clicked stops');
+            assert(S.transferLinks[0].style === 'connector', 'the link starts with the connector style');
+            assert(document.querySelector('#schemeEditCanvas .scheme-transfer-link'), 'the link is drawn on the editor canvas');
+            assert(item.edits.transferLinks && item.edits.transferLinks.length === 1, 'the link is saved in the selection edits');
+            const styleSel = document.getElementById('schemeTransferStyle');
+            assert(styleSel, 'the transfer style select exists');
+            styleSel.value = 'dotted';
+            styleSel.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(S.transferStyle === 'dotted', 'the style select sets the transfer style');
+            const m1b = markerFor(cs1);
+            const m2b = markerFor(cs2);
+            assert(m1b && m2b, 'both stops are still drawn after the link renders');
+            clickMarker(m1b, 83);
+            clickMarker(m2b, 84);
+            assert(S.transferLinks.length === 1 && S.transferLinks[0].style === 'dotted', 'clicking the same pair with a new style restyles the link');
+            document.getElementById('schemeUndoBtn').click();
+            assert(S.transferLinks.length === 1 && S.transferLinks[0].style === 'connector', 'Undo restores the previous link style');
+            document.getElementById('schemeRedoBtn').click();
+            assert(S.transferLinks.length === 1 && S.transferLinks[0].style === 'dotted', 'Redo restores the dotted link');
+            state.schemes = normalizeSchemeLibrary(JSON.parse(JSON.stringify(state.schemes)));
+            S.schemeLibraryRef = null; S.editSchemeKey = null;
+            S.openSchemeId = 'master';
+            debug.openSchemeById('sch_transfer');
+            setSchemesSubview('editor');
+            assert(S.transferLinks.length === 1 && S.transferLinks[0].style === 'dotted', 'reload keeps the saved transfer link');
+            assert(document.querySelector('#schemeEditCanvas .scheme-transfer-link'), 'reload draws the saved transfer link');
+            return 'two marker clicks create a link; new style restyles it; Undo and Redo restore styles; reload keeps it';
+        } finally {
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;
@@ -1581,6 +1751,81 @@ async function run() {
         debug.openSchemeById('master');
         debug.render();
         return 'viewer and guest events leave settings, edits and library unchanged';
+    });
+
+    await recordAsync('Export work writes editor edits and Import work restores and saves them', async () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevConfirm = window.confirm;
+        const prevCreate = URL.createObjectURL;
+        const prevRevoke = URL.revokeObjectURL;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item, cs1, cs2 } = setupAnchoredMetroEditor(debug, { id: 'sch_export' });
+            const linkId = cs1 < cs2 ? `${cs1}||${cs2}` : `${cs2}||${cs1}`;
+            S.editedMarkers = { [cs1]: { dx: 0.04, dy: 0.02, shape: 'triangle' } };
+            S.manual = { [cs1]: { tag: 'Hub', side: 'left', rotation: 45 } };
+            S.anchorStopId = cs2;
+            S.transferLinks = [{ id: linkId, from: cs1, to: cs2, style: 'connector' }];
+            debug.saveCurrentEdits();
+            debug.render();
+            let exportedBlob = null;
+            URL.createObjectURL = (blob) => { exportedBlob = blob; return 'about:blank'; };
+            URL.revokeObjectURL = () => {};
+            document.getElementById('schemeEditorExportWorkBtn').click();
+            assert(exportedBlob, 'Export work makes a JSON blob');
+            const text = await exportedBlob.text();
+            URL.createObjectURL = prevCreate;
+            URL.revokeObjectURL = prevRevoke;
+            const payload = JSON.parse(text);
+            assert(payload.format === 'scheme-editor-work' && payload.version === 1, 'the export has the work format and version');
+            assert(payload.scheme && payload.scheme.key === 'sch_export' && payload.scheme.mode === 'metro', 'the export names the open selection');
+            assert(Math.abs(payload.edits.markers[cs1].dx - 0.04) < 1e-9 && payload.edits.markers[cs1].shape === 'triangle', 'the export carries the marker edit');
+            assert(payload.edits.manual[cs1].tag === 'Hub' && payload.edits.manual[cs1].side === 'left', 'the export carries the stop mark');
+            assert(payload.edits.anchorStopId === cs2, 'the export carries the anchor stop');
+            assert(payload.edits.transferLinks.length === 1 && payload.edits.transferLinks[0].id === linkId, 'the export carries the transfer link');
+            // Change the current edits, then import the exported file through the file input.
+            S.editedMarkers = { [cs1]: { dx: 0.2 } };
+            S.manual = {};
+            S.transferLinks = [];
+            S.anchorStopId = null;
+            debug.render();
+            let confirmCalls = 0;
+            window.confirm = () => { confirmCalls++; return true; };
+            const input = document.getElementById('schemeEditorImportWorkInput');
+            assert(input, 'the import work file input exists');
+            const file = new File([text], 'exported-work.json', { type: 'application/json' });
+            const dt = new DataTransfer();
+            dt.items.add(file);
+            input.files = dt.files;
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+            for (let i = 0; i < 120; i++) {
+                if (S.editedMarkers[cs1] && Math.abs(S.editedMarkers[cs1].dx - 0.04) < 1e-9 && S.manual[cs1] && S.manual[cs1].tag === 'Hub' && S.transferLinks.length === 1) break;
+                await wait(10);
+            }
+            assert(S.editedMarkers[cs1] && Math.abs(S.editedMarkers[cs1].dx - 0.04) < 1e-9 && S.editedMarkers[cs1].shape === 'triangle', 'Import restores the marker edit');
+            assert(S.manual[cs1] && S.manual[cs1].tag === 'Hub' && S.manual[cs1].side === 'left', 'Import restores the stop mark');
+            assert(S.anchorStopId === cs2, 'Import restores the anchor stop');
+            assert(S.transferLinks.length === 1 && S.transferLinks[0].id === linkId, 'Import restores the transfer link');
+            assert(confirmCalls >= 1, 'Import asks before replacing existing changes');
+            assert(item.edits.markers[cs1] && Math.abs(item.edits.markers[cs1].dx - 0.04) < 1e-9, 'Import saves the restored edits on the selection');
+            // Reload: the imported edits persist in the library.
+            state.schemes = normalizeSchemeLibrary(JSON.parse(JSON.stringify(state.schemes)));
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            debug.openSchemeById('sch_export');
+            setSchemesSubview('editor');
+            assert(Math.abs(S.editedMarkers[cs1].dx - 0.04) < 1e-9 && S.manual[cs1].tag === 'Hub', 'the imported edits come back after reload');
+            return 'Export work writes edits to a JSON blob; Import work restores and saves them; reload keeps them';
+        } finally {
+            URL.createObjectURL = prevCreate; URL.revokeObjectURL = prevRevoke;
+            window.confirm = prevConfirm;
+            state.currentUserRole = prevRole;
+            const input = document.getElementById('schemeEditorImportWorkInput');
+            if (input) input.value = '';
+            cleanupAnchoredMetroEditor(debug);
+        }
     });
 
     result.mode = result.fail ? 'failed' : 'done';
