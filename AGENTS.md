@@ -30,25 +30,40 @@ the session records were moved to **`AGENTS_HISTORY.md`** (2026-12-02), with the
 intact (`§8` decision log, `§8b`, `§8c`, `§8e`, `§8f`, the pit stops), so older references still
 resolve. Where history and this file disagree, this file wins.
 
-## Current state (2026-12-13)
+## Current state (2026-12-24)
 
 | Where | Commit | Schema |
 |---|---|---|
-| Production Space | `124bf57` (via GitHub Actions from `main`) | 29 |
-| dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 29 |
-| GitHub `dev` / local `dev` | the latest `dev` push (Wave 13 history/restore, Wave 14 correspondence scatter, the Charts rebuild and the 2026-12-13 audit fixes — 17+ commits ahead of `main`, NOT promoted) | 29 |
-| GitHub `main` / local `main` | `124bf57` | 29 — production deployment with role/selector/orphan fixes (dev → main merge) |
+| Production Space | from GitHub `main` `7418681` | 40 |
+| dev Space (auto-deployed from GitHub `dev`) | the latest `dev` push — the Action redeploys it | 41 |
+| GitHub `dev` / local `dev` | the latest `dev` push (Phase 3 refinement: small fixes, track editor map handles, scheme store v41, add/remove route, layout anchor, missing stops shelf, browser checks — NOT promoted) | 41 |
+| GitHub `main` / local `main` | `7418681` | 40 — production deployment |
 
 `SCHEMA_VERSION` lives in `state.js`. The last release tag is **`v2.4.2`** at `82eb4a1`; production
 has run untagged builds since `d6ae36d`, so tagging is an owner decision that has not been taken.
 
-**Gates on this tree.** Last recorded runs, 2026-12-13 (dev-space audit — all re-run on this tree):
+**Gates on this tree.** Last recorded runs, 2026-12-24 (all re-run on this tree):
 
-- `devtests.html` **240/0** — the authority for model behaviour, and it pins the golden accessor
-  digests (including an overnight 05:00-01:00 service day). Run it in a real browser before believing any count.
-- `devtests-departures.html` **35/35**, `devtests-animation-panel.html` **11/11**.
-- `node dev/verify.mjs` **104/104 parsed · 93 linked · 11 browser-only · 0 broken**.
-- `node --import ./dev/register.mjs dev/checks.mjs` **17/17** model invariants.
+- `devtests.html` could not complete in this clone: **183 passed, 2 failed, harness stopped** at the
+  first grid baseline read. `ufa_osm_baseline.json` and `ufa_population.json` are Git LFS pointer
+  stubs here, not data. The last complete run on real data was 2026-12-13: **240/0**. This is still
+  the authority for model behaviour, and it pins the golden accessor digests (including an overnight
+  05:00-01:00 service day). Run it in a real browser before believing any count.
+- `devtests-departures.html` **35/35**, `devtests-animation-panel.html` **12/12**, `devtests-routes.html` **6/6**.
+- `dev/schemes-ui-check.html` **29/29** — scheme selector, saved edits, route colour, Sheet selects,
+  add/remove route, layout anchor, missing stops shelf, drag + Undo/Redo, transfer links, export/import.
+- `node dev/verify.mjs` **129/129 parsed · 118 linked · 11 browser-only · 0 broken** (this runs
+  `dev/linkcheck.mjs` with the CDN stub and the VM modules flag; plain `node dev/linkcheck.mjs` cannot
+  load the CDN imports or run its parse pass).
+- `node --import ./dev/register.mjs dev/checks.mjs` **21/21** model invariants.
+- `node --import ./dev/register.mjs dev/checks/modes.mjs` **10/10** route modes and schema v31–v33.
+- `node --import ./dev/register.mjs dev/checks/track.mjs` **42/42** track editor.
+- `node --import ./dev/register.mjs dev/checks/schemes.mjs` **94/94** scheme library, v41, offset shares,
+  auto-place, anchor build/remove/add/place and missing-stop placement.
+- `node --import ./dev/register.mjs dev/checks/metro.mjs` **40/40** Metro layout renderer and builder.
+- `node --import ./dev/register.mjs dev/checks/animation.mjs` **9/9**, `dev/checks/animationPanel.mjs` **17/17**.
+- `node --import ./dev/register.mjs dev/checks/i18n.mjs` **10/10** translation keys and phrases.
+- `node --import ./dev/register.mjs dev/checks/validation.mjs` **14/14** payload validation.
 - `node --import ./dev/register.mjs dev/checks/history.mjs` **5/5** — the Wave 13 history byte
   budget: retained envelopes share 200k chars, oldest loses its copy first, budget + shard
   threshold stays under `FIRESTORE_SAFE_BYTES`.
@@ -592,8 +607,13 @@ pasted back by hand. Two of them no longer fit, and are restated below.
 
 ## 3. Architecture (verified import graph)
 
-    state.js      Hub — imported by 13 files. SCHEMA_VERSION=29, POI_CATEGORIES,
+    state.js      Hub — imported by 13 files. SCHEMA_VERSION=41, POI_CATEGORIES,
                   getAttractionMass(stop), stopPoiCount, copyPoiFields, zeroPoiFields.
+                  v41 adds route `uid` and the optional workspace `schemes` block:
+                  `master` (mode, settings, edits) and `items` (`id`, `name`, `mode`,
+                  `routeRefs` [{uid, key, op, name}], `view`, optional `anchor`
+                  {nodes: {id: [lon, lat]}, edges: [{id, from, to, routes: [uid]}]}, `edits`).
+                  Old routes get a uid from operator and route key; absent `schemes` stays absent.
                   v6 also owns the per-category ghost/attraction scale: DEFAULT_GHOST_POP_SCALE,
                   defaultGhostPopScale(), normalizeGhostPopScale() (the only safe way to load
                   the field), ghostScaleFor(category) (the only safe way to read one divisor),
@@ -747,6 +767,9 @@ pasted back by hand. Two of them no longer fit, and are restated below.
                       diffs of top-level inputs, never a full workspace copy.
     scenarioZero.js   Baseline rate band: re-solves the plan at low/central/high rates,
                       read-only, rate restored in a finally block.
+    schemeLibrary.js  Pure scheme library and layout anchor helpers (C1/C4/D3–D5): route
+                      uid refs, item normalisation, editor-work merge/diff, anchor build,
+                      add/remove route, place missing stop, rebuild GeoJSON. No state/DOM.
     vehiclePositions.js  THE position engine (2.4.6): track = geometry + run schedule, a
                       minute is an index into it; no DOM/map/app import.
     simulationBuses.js   Where every bus of every shown route is at a given minute (pure).

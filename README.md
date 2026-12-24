@@ -52,16 +52,21 @@ origins to the browser, with separate module caches.
 ## Checking a change
 
 ```
-node dev/verify.mjs          # 100 modules parsed (89 linked), 15 model invariants
-node --import ./dev/register.mjs dev/checks.mjs          # 16 model invariants
+node dev/verify.mjs          # 129 modules parsed (118 linked), 0 broken; runs model, mode, track, schemes and metro checks
+node --import ./dev/register.mjs dev/checks.mjs          # 21 model invariants
 node --import ./dev/register.mjs dev/checks/duties.mjs   # the shift planner: rules, blocks, duties, and the real workspace at scale — no browser needed
 node --import ./dev/register.mjs dev/checks/feasibility.mjs   # the planner's one verdict: binding constraint and ranked escapes
 node --import ./dev/register.mjs dev/checks/timeline.mjs      # the planner's bar: run widths, leg colours, boundary-shortened runs, stand kinds, the draft lane and inserting a stand
+node --import ./dev/register.mjs dev/checks/schemes.mjs       # 94 scheme library, v41, anchor and missing-stop checks
+node --import ./dev/register.mjs dev/checks/i18n.mjs          # 10 translation checks
 ```
 
-and, in the browser, `http://localhost:8352/devtests.html` — the full suite (227 checks; last recorded run 227 passed, 0 failed),
+and, in the browser, `http://localhost:8352/devtests.html` — the full suite,
 which is the authority for model behaviour. It also pins the golden accessor digests, so an
-unintended change in how the grids are read fails loudly.
+unintended change in how the grids are read fails loudly. On a clone where the grid baseline JSON
+files are still Git LFS pointer stubs, that suite stops at the first grid baseline read; run it where
+the baseline data is present. The other browser harnesses are `devtests-departures.html`,
+`devtests-animation-panel.html`, `devtests-routes.html` and `dev/schemes-ui-check.html`.
 
 ## Documentation
 
