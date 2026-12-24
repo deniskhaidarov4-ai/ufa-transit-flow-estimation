@@ -34,7 +34,7 @@ const { hashString } = await import('../../hash.js');
 const {
     routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, newSchemeId,
     routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs,
-    anchorFromMetroGeojson, anchorAddRoute, metroGeojsonFromAnchor,
+    anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, metroGeojsonFromAnchor,
 } = await import('../../schemeLibrary.js');
 const { state } = await import('../../state.js');
 await import('../../routes.js');
@@ -2922,6 +2922,51 @@ check('layout anchor: metroGeojsonFromAnchor rebuilds points and lines and skips
     assert.deepEqual(pts.find((p) => p.properties.id === 'cs_a').properties.routeIds, ['Op||R1', 'Op||R2']);
     assert.equal(metroGeojsonFromAnchor(null, {}), null);
     return 'points, line lanes, live-route filter';
+});
+
+check('layout anchor: removing a route drops only its edges and keeps node positions for add back', () => {
+    const anchor = {
+        nodes: { cs_a: [55.95, 54.73], cs_b: [55.96, 54.74], cs_c: [55.955, 54.735] },
+        edges: [
+            { id: 'e_ab', from: 'cs_a', to: 'cs_b', routes: ['rt_r1', 'rt_r2'] },
+            { id: 'e_bc', from: 'cs_b', to: 'cs_c', routes: ['rt_r2'] },
+        ],
+    };
+    const after = anchorRemoveRoute(anchor, 'rt_r2');
+    assert.equal(after.edges.length, 1, 'an edge with only the removed route is dropped');
+    assert.deepEqual(after.edges[0].routes, ['rt_r1'], 'a shared edge keeps the other route');
+    assert.deepEqual(after.nodes.cs_c, [55.955, 54.735], 'the removed route stop keeps its node position');
+    assert.deepEqual(after.nodes.cs_a, [55.95, 54.73]);
+    assert.deepEqual(anchorRemoveRoute(anchor, 'rt_missing'), anchor, 'an unknown uid changes nothing');
+    const back = anchorAddRoute(after, {
+        routeStops: ['cs_a', 'cs_b', 'cs_c'],
+        uid: 'rt_r2',
+        placedNodes: { cs_c: [1, 2] },
+        keepAnchor: { nodes: { cs_c: [55.955, 54.735] }, edges: [] },
+    });
+    assert.deepEqual(back.nodes.cs_c, [55.955, 54.735], 'the stored node wins over a new placement');
+    const bc = back.edges.find((e) => e.from === 'cs_b' && e.to === 'cs_c');
+    assert.ok(bc && bc.routes.includes('rt_r2'), 'the added route rebuilds its edge at the old nodes');
+    assert.deepEqual(back.edges.find((e) => e.from === 'cs_a' && e.to === 'cs_b').routes, ['rt_r1', 'rt_r2']);
+    return 'only removed edges go; shared edges keep routes; nodes stay for add back';
+});
+
+check('layout anchor: add route with keepAnchor restores a hidden stop node', () => {
+    const current = {
+        nodes: { cs_a: [55.95, 54.73], cs_b: [55.96, 54.74] },
+        edges: [{ id: 'e_ab', from: 'cs_a', to: 'cs_b', routes: ['rt_r1'] }],
+    };
+    const stored = { nodes: { ...current.nodes, cs_c: [55.955, 54.735] }, edges: [] };
+    const next = anchorAddRoute(current, {
+        routeStops: ['cs_a', 'cs_c', 'cs_b'],
+        uid: 'rt_r2',
+        placedNodes: { cs_c: [1, 2] },
+        keepAnchor: stored,
+    });
+    assert.deepEqual(next.nodes.cs_c, [55.955, 54.735], 'the kept node position is used');
+    assert.ok(next.edges.some((e) => e.from === 'cs_a' && e.to === 'cs_c' && e.routes.includes('rt_r2')), 'an edge joins the restored stop');
+    assert.ok(next.edges.some((e) => e.from === 'cs_b' && e.to === 'cs_c' && e.routes.includes('rt_r2')), 'the next edge joins too');
+    return 'kept nodes join add back before placed nodes';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

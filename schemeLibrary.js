@@ -521,11 +521,15 @@ export function anchorFromMetroGeojson(geojson, routeUidByKey = {}) {
 // sequence; placedNodes holds [lon, lat] for stops missing from the anchor.
 // An existing edge between the same stop pair takes the same edge and gets
 // the route uid, so a shared pair keeps one line with several lanes.
-export function anchorAddRoute(rawAnchor, { routeStops, uid, placedNodes } = {}) {
+export function anchorAddRoute(rawAnchor, { routeStops, uid, placedNodes, keepAnchor } = {}) {
     const base = sanitizeAnchor(rawAnchor) || { nodes: {}, edges: [] };
     const routeUid = cleanUid(uid);
     const nodes = {};
     for (const [id, pair] of Object.entries(base.nodes)) nodes[id] = [pair[0], pair[1]];
+    const kept = sanitizeAnchor(keepAnchor);
+    if (kept) {
+        for (const [id, pair] of Object.entries(kept.nodes)) if (!nodes[id]) nodes[id] = [pair[0], pair[1]];
+    }
     for (const [rawId, pair] of Object.entries(placedNodes && typeof placedNodes === 'object' ? placedNodes : {})) {
         const id = cleanText(rawId);
         const p = anchorNodePoint(pair);
@@ -563,6 +567,21 @@ export function anchorAddRoute(rawAnchor, { routeStops, uid, placedNodes } = {})
         if (routeUid && !edge.routes.includes(routeUid)) edge.routes.push(routeUid);
     }
     return sanitizeAnchor({ nodes, edges });
+}
+
+// Remove one route uid from an anchor. Edges with no other route are dropped.
+// Node positions stay, so adding the route back keeps every stop in place.
+export function anchorRemoveRoute(rawAnchor, uid) {
+    const anchor = sanitizeAnchor(rawAnchor);
+    const routeUid = cleanUid(uid);
+    if (!anchor || !routeUid) return anchor;
+    const edges = [];
+    for (const edge of anchor.edges) {
+        const routes = edge.routes.filter((entry) => entry !== routeUid);
+        if (!routes.length) continue;
+        edges.push({ ...edge, routes });
+    }
+    return sanitizeAnchor({ nodes: anchor.nodes, edges });
 }
 
 // Rebuild a metro layout GeoJSON from a stored anchor. canonicalById maps a

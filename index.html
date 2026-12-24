@@ -776,6 +776,7 @@
                                     <span class="scheme-field-label" data-i18n="ui.schemes.schemeRoutes">Scheme routes</span>
                                     <div class="scheme-edit-row">
                                         <button type="button" class="scenario-btn" id="schemeEditorAddRouteBtn" data-i18n="ui.schemes.addRoute">Add route</button>
+                                        <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteBtn" data-i18n="ui.schemes.removeRoute">Remove route</button>
                                     </div>
                                     <div id="schemeEditorAddRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
                                         <label class="scheme-field-label" for="schemeEditorAddRouteSelect" data-i18n="ui.schemes.addRoutePick">Pick a route</label>
@@ -785,6 +786,16 @@
                                             <button type="button" class="scenario-btn" id="schemeEditorAddRouteCancel" data-i18n="ui.schemes.cancel">Cancel add</button>
                                         </div>
                                         <div id="schemeEditorAddRouteEmpty" class="scheme-note" data-i18n="ui.schemes.addRouteEmpty" hidden>No routes left to add.</div>
+                                    </div>
+                                    <div id="schemeEditorRemoveRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
+                                        <label class="scheme-field-label" for="schemeEditorRemoveRouteSelect" data-i18n="ui.schemes.removeRoutePick">Pick a route to remove</label>
+                                        <select id="schemeEditorRemoveRouteSelect" aria-label="Pick a route to remove" data-i18n-aria-label="ui.schemes.removeRoutePick"></select>
+                                        <div class="scheme-edit-row">
+                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorRemoveRouteConfirm" data-i18n="ui.schemes.removeRouteConfirm">Remove selected route</button>
+                                            <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteCancel" data-i18n="ui.schemes.removeRouteCancel">Cancel remove</button>
+                                        </div>
+                                        <div id="schemeEditorRemoveRouteWarn" class="scheme-osm-note" data-i18n="ui.schemes.removeMissingWarn" hidden>This route is missing from the workspace. Remove it from the scheme?</div>
+                                        <div id="schemeEditorRemoveRouteEmpty" class="scheme-note" data-i18n="ui.schemes.removeRouteEmpty" hidden>This scheme has no routes.</div>
                                     </div>
                                 </div>
                                 <div id="schemeEditorLineStylesRow" class="scheme-field">

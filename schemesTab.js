@@ -70,7 +70,7 @@ import {
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
-import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, metroGeojsonFromAnchor } from './schemeLibrary.js';
+import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, metroGeojsonFromAnchor } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -173,6 +173,7 @@ const S = {
     openSchemeId: 'master',
     schemeSelectorOpen: false,
     addRoutePickerOpen: false,
+    removeRoutePickerOpen: false,
 
     editHistory: { undo: [], redo: [] },
 
@@ -2238,7 +2239,26 @@ function wireEvents() {
 
         else if (t.id === 'schemeEditorAddRouteBtn') {
             S.addRoutePickerOpen = true;
+            S.removeRoutePickerOpen = false;
             renderAddRoutePicker();
+            renderRemoveRoutePicker();
+            return;
+        }
+        else if (t.id === 'schemeEditorRemoveRouteBtn') {
+            S.removeRoutePickerOpen = true;
+            S.addRoutePickerOpen = false;
+            renderAddRoutePicker();
+            renderRemoveRoutePicker();
+            return;
+        }
+        else if (t.id === 'schemeEditorRemoveRouteCancel') {
+            S.removeRoutePickerOpen = false;
+            renderRemoveRoutePicker();
+            return;
+        }
+        else if (t.id === 'schemeEditorRemoveRouteConfirm') {
+            const select = document.getElementById('schemeEditorRemoveRouteSelect');
+            removeSchemeRouteFromSelection(select ? select.value : '');
             return;
         }
         else if (t.id === 'schemeEditorAddRouteCancel') {
@@ -2275,6 +2295,7 @@ function wireEvents() {
         if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
         else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
         else if (t.dataset?.schemeSegmentStyle) setSegmentStyle(t.dataset.schemeSegmentStyle, t.dataset.segmentId, t.value);
+        else if (t.id === 'schemeEditorRemoveRouteSelect') { updateRemoveRouteWarning(); return; }
         else if (t.id === 'markerShapeSelect') updateSelectedEdit({ shape: t.value === 'default' ? null : t.value });
         else if (t.id === 'markerRowsSelect') {
             const rows = Number(t.value);
@@ -4329,6 +4350,7 @@ function renderSchemeSelector() {
         + `<button type="button" id="schemeDeleteBtn" class="scenario-btn"${canRenameDelete ? '' : ' disabled'}>${esc(t('ui.schemes.deleteScheme'))}</button>`
         + '</div></div>';
     renderAddRoutePicker();
+    renderRemoveRoutePicker();
 }
 
 function availableAddRouteRows() {
@@ -4373,6 +4395,74 @@ function renderAddRoutePicker() {
     }
     if (confirm) confirm.disabled = choose.length === 0;
     if (empty) empty.hidden = choose.length > 0;
+}
+
+// D4: routes in the open selection, with a flag for refs whose workspace
+// route is gone.
+function selectionRouteEntries() {
+    const item = openSchemeItem();
+    if (!item) return [];
+    const rows = allRouteRows();
+    const out = [];
+    const seen = new Set();
+    for (const ref of Array.isArray(item.routeRefs) ? item.routeRefs : []) {
+        if (!ref || !ref.uid || seen.has(ref.uid)) continue;
+        seen.add(ref.uid);
+        const key = routeKeyForSchemeRef(ref);
+        const row = key ? rows.find((r) => r.key === key) : null;
+        out.push({
+            uid: ref.uid,
+            key: key || ref.key || '',
+            name: row ? row.name : (ref.name || ref.key || ref.uid),
+            op: row ? row.op : (ref.op || ''),
+            missing: !row,
+        });
+    }
+    return out;
+}
+
+function updateRemoveRouteWarning() {
+    const select = document.getElementById('schemeEditorRemoveRouteSelect');
+    const warn = document.getElementById('schemeEditorRemoveRouteWarn');
+    if (!select || !warn) return;
+    const entry = selectionRouteEntries().find((item) => item.uid === select.value);
+    warn.hidden = !(entry && entry.missing);
+}
+
+function renderRemoveRoutePicker() {
+    const row = document.getElementById('schemeEditorRoutesRow');
+    if (!row) return;
+    const item = openSchemeItem();
+    const show = !!item && S.mode !== 'thermometer';
+    if (!show) row.hidden = true;
+    const picker = document.getElementById('schemeEditorRemoveRoutePicker');
+    if (!picker) return;
+    if (!show) {
+        picker.hidden = true;
+        S.removeRoutePickerOpen = false;
+        return;
+    }
+    const open = S.removeRoutePickerOpen === true;
+    picker.hidden = !open;
+    if (!open) return;
+    const entries = selectionRouteEntries();
+    const select = document.getElementById('schemeEditorRemoveRouteSelect');
+    const confirm = document.getElementById('schemeEditorRemoveRouteConfirm');
+    const empty = document.getElementById('schemeEditorRemoveRouteEmpty');
+    if (select) {
+        const prev = select.value;
+        select.innerHTML = entries.map((entry) => {
+            const label = entry.missing
+                ? t('ui.schemes.missingRouteOption', { name: entry.name })
+                : `${entry.op ? `${entry.op} · ` : ''}${entry.name}`;
+            return `<option value="${esc(entry.uid)}">${esc(label)}</option>`;
+        }).join('');
+        if (entries.some((entry) => entry.uid === prev)) select.value = prev;
+        select.hidden = entries.length === 0;
+    }
+    if (confirm) confirm.disabled = entries.length === 0;
+    if (empty) empty.hidden = entries.length > 0;
+    updateRemoveRouteWarning();
 }
 
 // D2: canonical stop sequence of one workspace route, in route order.
@@ -4538,6 +4628,7 @@ function addSchemeRouteToSelection(uidOrKey) {
             routeStops,
             uid: ref.uid,
             placedNodes: placement && placement.placedGeo ? placement.placedGeo : null,
+            keepAnchor: current.anchor || null,
         });
         if (anchor) {
             current.anchor = anchor;
@@ -4559,12 +4650,74 @@ function addSchemeRouteToSelection(uidOrKey) {
     S.schemeLibraryRef = state.schemes;
     persistWorkspace();
     S.addRoutePickerOpen = false;
+    S.removeRoutePickerOpen = false;
     renderSchemeSelector();
     renderRouteChecklists();
     renderAddRoutePicker();
+    renderRemoveRoutePicker();
     syncEditUi();
     if (anchored) render();
     setStatus(t('ui.schemes.statusRouteAdded', { name: ref.name }));
+    return true;
+}
+
+// D4: take one route ref out of an open selection only. The workspace route
+// stays. Edits stay stored. In a metro selection the anchor drops the route
+// uid and edges that only this route used; node positions stay for add back.
+function removeSchemeRouteFromSelection(uidOrKey) {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item) return false;
+    const wanted = String(uidOrKey || '');
+    if (!wanted) return false;
+    const findRef = (list) => (Array.isArray(list) ? list : []).find((ref) => ref && (ref.uid === wanted || ref.key === wanted));
+    const first = findRef(item.routeRefs);
+    if (!first) return false;
+    const missing = !schemeRefExists(first);
+    const liveKey0 = routeKeyForSchemeRef(first);
+    const liveRow0 = liveKey0 ? allRouteRows().find((r) => r.key === liveKey0) : null;
+    const displayName = liveRow0 ? liveRow0.name : (first.name || first.key || first.uid);
+    if (missing && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        if (!window.confirm(t('ui.schemes.removeMissingWarn'))) return false;
+    }
+    saveOpenSchemeSettings();
+    saveCurrentEdits();
+    const current = openSchemeItem();
+    if (!current) return false;
+    const ref = findRef(current.routeRefs);
+    if (!ref) return false;
+    const before = current.routeRefs.length;
+    current.routeRefs = current.routeRefs.filter((entry) => !entry || entry.uid !== ref.uid);
+    if (current.routeRefs.length === before) return false;
+    const liveKey = routeKeyForSchemeRef(ref);
+    if (liveKey) S.checked.delete(liveKey);
+    if (S.mode === 'metro' && S.selMode === 'routes' && current.anchor) {
+        const nextAnchor = anchorRemoveRoute(current.anchor, ref.uid);
+        if (nextAnchor) {
+            current.anchor = nextAnchor;
+            const geojson = anchoredGeojsonFromAnchor(nextAnchor);
+            S.metroGeojson = geojson;
+            S.metroKey = geojson ? metroCurrentKey() : null;
+            S.metroShownKey = geojson ? metroRoutesKey() : null;
+            S.metroError = null;
+            S.metroPendingKey = null;
+            S.metroBusy = false;
+            S.metroLoading = false;
+        }
+    }
+    saveCurrentEdits();
+    stampSchemeRecord(current);
+    S.schemeLibraryRef = state.schemes;
+    persistWorkspace();
+    S.addRoutePickerOpen = false;
+    S.removeRoutePickerOpen = false;
+    renderSchemeSelector();
+    renderRouteChecklists();
+    renderAddRoutePicker();
+    renderRemoveRoutePicker();
+    syncEditUi();
+    render();
+    setStatus(t('ui.schemes.statusRouteRemoved', { name: displayName }));
     return true;
 }
 
@@ -5944,7 +6097,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, availableAddRouteRows };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, removeSchemeRouteFromSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, renderRemoveRoutePicker, availableAddRouteRows, selectionRouteEntries };
 
 }
 

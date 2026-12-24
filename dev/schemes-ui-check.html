@@ -1124,6 +1124,146 @@ async function run() {
         return 'anchor stored on add; reload opens from the anchor; stops and edits stay; builder not called';
     });
 
+    record('Remove route takes the ref out of a selection only, warns on a missing route, and add back keeps edits', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevConfirm = window.confirm;
+        const prevStops = JSON.parse(JSON.stringify(state.stopDatabase));
+        const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.735, lon: 55.955, stopType: 'bus' };
+            state.operators.TestOp.routes.T2.stopRefs = [
+                { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+            ];
+            const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+            const cs1 = canonical.stopToCanonical.s1;
+            const cs2 = canonical.stopToCanonical.s2;
+            const cs3 = canonical.stopToCanonical.s3;
+            const pair = (a, b) => (a < b ? [a, b] : [b, a]);
+            const ab = pair(cs1, cs2);
+            const ac = pair(cs1, cs3);
+            const bc = pair(cs2, cs3);
+            const anchor = {
+                nodes: { [cs1]: [55.95, 54.73], [cs2]: [55.96, 54.74], [cs3]: [55.955, 54.735] },
+                edges: [
+                    { id: 'e_ab', from: ab[0], to: ab[1], routes: ['rt_test_t1'] },
+                    { id: 'e_ac', from: ac[0], to: ac[1], routes: ['rt_test_t2'] },
+                    { id: 'e_bc', from: bc[0], to: bc[1], routes: ['rt_test_t2'] },
+                ],
+            };
+            const lib = normalizeSchemeLibrary({
+                version: 1,
+                master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+                items: [{
+                    id: 'sch_remove', name: 'Remove check', mode: 'metro',
+                    routeRefs: [
+                        { uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' },
+                        { uid: 'rt_test_t2', key: 'TestOp||T2', op: 'TestOp', name: 'Second route' },
+                    ],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    anchor,
+                    edits: { markers: { [cs1]: { dx: 0.4, dy: 0.4 }, [cs3]: { dx: 0.6, dy: -0.2 } } },
+                }],
+            });
+            state.schemes = lib;
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            S.activeSubview = 'build';
+            debug.mountSchemesTab();
+            debug.openSchemeById('sch_remove');
+            debug.render();
+            const item = state.schemes.items[0];
+            const lineIds = () => {
+                const ids = new Set();
+                for (const f of S.metroGeojson.features) for (const l of (f.properties.lines || [])) ids.add(l.id);
+                return ids;
+            };
+            assert(Math.abs(S.editedMarkers[cs3].dx - 0.6) < 1e-9 && Math.abs(S.editedMarkers[cs3].dy + 0.2) < 1e-9, 'the stop edits load before remove');
+            assert(lineIds().has('TestOp||T1') && lineIds().has('TestOp||T2'), 'both routes draw before remove');
+            // Remove T2 from the selection.
+            document.getElementById('schemeEditorRemoveRouteBtn').click();
+            const picker = document.getElementById('schemeEditorRemoveRoutePicker');
+            assert(picker.hidden === false, 'Remove route opens the picker');
+            const select = document.getElementById('schemeEditorRemoveRouteSelect');
+            const opts = [...select.options].map((o) => o.value);
+            assert(opts.includes('rt_test_t1') && opts.includes('rt_test_t2'), 'the picker lists the selection routes');
+            assert(!opts.includes('rt_test_o1'), 'the picker hides routes outside the selection');
+            select.value = 'rt_test_t2';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(document.getElementById('schemeEditorRemoveRouteWarn').hidden === true, 'a live route needs no missing warning');
+            document.getElementById('schemeEditorRemoveRouteConfirm').click();
+            assert(picker.hidden === true, 'removing a route closes the picker');
+            assert(item.routeRefs.length === 1 && item.routeRefs[0].uid === 'rt_test_t1', 'the ref leaves the selection only');
+            assert(S.checked.has('TestOp||T1') && !S.checked.has('TestOp||T2'), 'the removed route leaves the open scheme');
+            assert(state.operators.TestOp.routes.T2 && state.operators.TestOp.routes.T2.stopRefs.length === 3, 'the workspace route stays');
+            assert(item.anchor.edges.every((e) => !e.routes.includes('rt_test_t2')), 'anchor edges drop the removed route uid');
+            assert(item.anchor.nodes[cs3] && item.anchor.nodes[cs3][0] === 55.955 && item.anchor.nodes[cs3][1] === 54.735, 'the removed route stop keeps its anchor node');
+            assert(lineIds().has('TestOp||T1') && !lineIds().has('TestOp||T2'), 'the removed route paints nothing');
+            assert(!S.metroGeojson.features.some((f) => f.geometry.type === 'Point' && f.properties.station_id === cs3), 'the removed route stop hides');
+            assert(item.edits.markers[cs3] && item.edits.markers[cs3].dx === 0.6, 'the route stop edits stay stored');
+            // Add T2 back: anchor keeps the hidden stop node and the edits return.
+            document.getElementById('schemeEditorAddRouteBtn').click();
+            const addSelect = document.getElementById('schemeEditorAddRouteSelect');
+            assert([...addSelect.options].some((o) => o.value === 'rt_test_t2'), 'the removed route is offered by Add route');
+            addSelect.value = 'rt_test_t2';
+            document.getElementById('schemeEditorAddRouteConfirm').click();
+            assert(item.routeRefs.length === 2 && item.routeRefs.some((r) => r.uid === 'rt_test_t2'), 'the route ref joins again');
+            assert(S.checked.has('TestOp||T2'), 'the route returns to the open scheme');
+            assert(lineIds().has('TestOp||T1') && lineIds().has('TestOp||T2'), 'both routes draw again');
+            const backPoint = S.metroGeojson.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === cs3);
+            assert(backPoint && backPoint.geometry.coordinates[0] === 55.955 && backPoint.geometry.coordinates[1] === 54.735, 'the stop returns at its stored anchor position');
+            assert(S.editedMarkers[cs3] && Math.abs(S.editedMarkers[cs3].dx - 0.6) < 1e-9 && Math.abs(S.editedMarkers[cs3].dy + 0.2) < 1e-9, 'the stop edits are still there');
+            assert(Math.abs(S.editedMarkers[cs1].dx - 0.4) < 1e-9, 'the other stop edits stay too');
+            assert(item.edits.markers[cs3] && item.edits.markers[cs3].dx === 0.6, 'the stored scheme edits still hold the moved stop');
+            // Missing route: the picker labels it, shows a warning, and removal asks first.
+            item.routeRefs.push({ uid: 'rt_gone_remove', key: 'Gone||X', op: 'Gone', name: 'Removed route' });
+            debug.saveOpenSchemeSettings();
+            debug.renderSchemeSelector();
+            document.getElementById('schemeEditorRemoveRouteBtn').click();
+            const select2 = document.getElementById('schemeEditorRemoveRouteSelect');
+            assert([...select2.options].some((o) => o.value === 'rt_gone_remove' && /missing/.test(o.textContent)), 'the picker labels a missing route');
+            select2.value = 'rt_gone_remove';
+            select2.dispatchEvent(new Event('change', { bubbles: true }));
+            const warn = document.getElementById('schemeEditorRemoveRouteWarn');
+            assert(warn.hidden === false, 'the missing route shows a warning');
+            let asked = 0;
+            let askedText = '';
+            window.confirm = (text) => { asked++; askedText = String(text || ''); return false; };
+            assert(debug.removeSchemeRouteFromSelection('rt_gone_remove') === false, 'cancel keeps the missing route');
+            assert(item.routeRefs.some((r) => r.uid === 'rt_gone_remove'), 'the missing ref stays after cancel');
+            window.confirm = (text) => { asked++; askedText = String(text || ''); return true; };
+            assert(debug.removeSchemeRouteFromSelection('rt_gone_remove') === true, 'a missing route can be removed');
+            assert(asked >= 1 && /missing/i.test(askedText), 'removal warns that the route is missing');
+            assert(!item.routeRefs.some((r) => r.uid === 'rt_gone_remove'), 'the missing ref leaves the selection');
+            // Master and viewer cannot remove routes.
+            debug.openSchemeById('master');
+            debug.render();
+            assert(document.getElementById('schemeEditorRoutesRow').hidden === true, 'master hides Remove route');
+            assert(debug.removeSchemeRouteFromSelection('rt_test_t1') === false, 'master cannot remove a route');
+            debug.openSchemeById('sch_remove');
+            debug.render();
+            state.currentUserRole = 'viewer';
+            debug.render();
+            assert(document.getElementById('schemeEditorRemoveRouteBtn').disabled === true, 'viewer cannot press Remove route');
+            assert(debug.removeSchemeRouteFromSelection('rt_test_t1') === false, 'viewer remove is ignored');
+            return 'remove keeps workspace route and edits; add back restores the stop and edits; missing route warns; master and viewer blocked';
+        } finally {
+            state.stopDatabase = prevStops;
+            state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+            window.confirm = prevConfirm;
+            state.currentUserRole = prevRole;
+            S.addRoutePickerOpen = false; S.removeRoutePickerOpen = false;
+            S.mode = 'geographic'; S.checked = new Set();
+            S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+            state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            debug.openSchemeById('master');
+            debug.render();
+        }
+    });
+
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;
