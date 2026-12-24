@@ -70,6 +70,105 @@ export function catchmentOverlap(stopsA, stopsB, radiusKm = 0.4) {
     };
 }
 
+/**
+ * Split every distinct stop of two routes into five disjoint categories:
+ *   both     — the same stop is used by both routes (0 m);
+ *   near400  — another stop on the other route is within `radiusKm` (0–400 m);
+ *   share800 — another stop on the other route is within 2 × `radiusKm` (400–800 m);
+ *   uniqueA  — no stop of route B is within 800 m;
+ *   uniqueB  — no stop of route A is within 800 m.
+ * A stop that is not shared is classified by its nearest stop on the other route.
+ * Counts sum to the union of distinct stops; route totals count distinct stops per route.
+ */
+export function catchmentCategories(stopsA, stopsB, radiusKm = 0.4) {
+    const radius = Number.isFinite(Number(radiusKm)) && Number(radiusKm) >= 0 ? Number(radiusKm) : 0.4;
+    const wide = radius * 2;
+    const dedupe = (list, prefix) => {
+        const seen = new Set();
+        const out = [];
+        const arr = Array.isArray(list) ? list : [];
+        for (let i = 0; i < arr.length; i++) {
+            const stop = arr[i];
+            if (!stop) continue;
+            const rawId = stop.id != null ? String(stop.id) : '';
+            const id = rawId || `${prefix}${i}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            out.push({ id, name: stop.name || rawId || '?', lat: stop.lat, lon: stop.lon });
+        }
+        return out;
+    };
+    const aStops = dedupe(stopsA, 'a');
+    const bStops = dedupe(stopsB, 'b');
+    const aIds = new Set(aStops.map((s) => s.id));
+    const bIds = new Set(bStops.map((s) => s.id));
+
+    const nearestOn = (stop, others) => {
+        let best = null;
+        for (const other of others) {
+            const distKm = haversineKm(stop.lat, stop.lon, other.lat, other.lon);
+            if (!best || distKm < best.distKm) best = { stop: other, distKm };
+        }
+        return best;
+    };
+
+    const rows = [];
+    const addStop = (stop, inA, inB) => {
+        if (inA && inB) {
+            rows.push({
+                id: stop.id, name: stop.name, inA: true, inB: true, route: 'both',
+                category: 'both', nearestId: stop.id, nearestName: stop.name, distanceKm: 0
+            });
+            return;
+        }
+        const nearest = nearestOn(stop, inA ? bStops : aStops);
+        let category;
+        if (nearest && nearest.distKm <= radius + 1e-12) category = 'near400';
+        else if (nearest && nearest.distKm <= wide + 1e-12) category = 'share800';
+        else category = inA ? 'uniqueA' : 'uniqueB';
+        rows.push({
+            id: stop.id, name: stop.name, inA, inB, route: inA ? 'a' : 'b', category,
+            nearestId: nearest ? nearest.stop.id : null,
+            nearestName: nearest ? nearest.stop.name : '',
+            distanceKm: nearest ? nearest.distKm : null
+        });
+    };
+    for (const stop of aStops) addStop(stop, true, bIds.has(stop.id));
+    for (const stop of bStops) if (!aIds.has(stop.id)) addStop(stop, false, true);
+
+    const rank = { both: 0, near400: 1, share800: 2, uniqueA: 3, uniqueB: 4 };
+    rows.sort((x, y) => rank[x.category] - rank[y.category]
+        || (x.distanceKm == null ? Infinity : x.distanceKm) - (y.distanceKm == null ? Infinity : y.distanceKm)
+        || x.name.localeCompare(y.name, undefined, { numeric: true }));
+
+    const counts = { uniqueA: 0, near400: 0, share800: 0, both: 0, uniqueB: 0 };
+    for (const row of rows) counts[row.category] += 1;
+    const near400A = counts.both + rows.filter((r) => r.inA && r.category === 'near400').length;
+    const near400B = counts.both + rows.filter((r) => r.inB && r.category === 'near400').length;
+    const within400A = near400A;
+    const within400B = near400B;
+    const within800A = near400A + rows.filter((r) => r.inA && r.category === 'share800').length;
+    const within800B = near400B + rows.filter((r) => r.inB && r.category === 'share800').length;
+
+    return {
+        radiusKm: radius,
+        totalA: aStops.length,
+        totalB: bStops.length,
+        union: rows.length,
+        counts,
+        ...counts,
+        within400A,
+        within400B,
+        within800A,
+        within800B,
+        share400A: aStops.length ? within400A / aStops.length : null,
+        share400B: bStops.length ? within400B / bStops.length : null,
+        share800A: aStops.length ? within800A / aStops.length : null,
+        share800B: bStops.length ? within800B / bStops.length : null,
+        rows
+    };
+}
+
 /** Places a route calls at: its stop ids mapped through the model's place clusters. */
 export function placesServedByRoute(stopIds, placeOfStop) {
     const out = new Set();
@@ -227,13 +326,15 @@ export function sharedRidershipComparison(odA, odB, commonPlaceIds = [], placeNa
             total: totalA,
             exclusive: exclusiveA,
             contested: contestedA,
-            contestedShare: totalA > 0 ? contestedA / totalA : 0
+            contestedShare: totalA > 0 ? contestedA / totalA : 0,
+            contestedPoolShare: contestedTotal > 0 ? contestedA / contestedTotal : 0
         },
         routeB: {
             total: totalB,
             exclusive: exclusiveB,
             contested: contestedB,
-            contestedShare: totalB > 0 ? contestedB / totalB : 0
+            contestedShare: totalB > 0 ? contestedB / totalB : 0,
+            contestedPoolShare: contestedTotal > 0 ? contestedB / contestedTotal : 0
         },
         exclusiveA,
         contestedA,
@@ -245,6 +346,125 @@ export function sharedRidershipComparison(odA, odB, commonPlaceIds = [], placeNa
         contestedTotal,
         contestedShare: combinedTotal > 0 ? contestedTotal / combinedTotal : 0,
         places
+    };
+}
+
+// Per origin STOP allocated flows, keeping the place-pair key so the same contested rule applies.
+function allocatedOriginsByStop(od) {
+    const alloc = od && od.allocFloat && typeof od.allocFloat === 'object' ? od.allocFloat : {};
+    const placeOfStop = od && od.placeOfStop && typeof od.placeOfStop === 'object' ? od.placeOfStop : {};
+    const byStop = new Map();
+    for (const so in alloc) {
+        const row = alloc[so];
+        if (!row || typeof row !== 'object') continue;
+        const originId = String(so);
+        const oPlace = placeOfStop[originId];
+        for (const sd in row) {
+            const flow = Number(row[sd]) || 0;
+            if (!(flow > 0)) continue;
+            const dPlace = placeOfStop[sd];
+            if (!oPlace || !dPlace || oPlace === dPlace) continue;
+            const pk = `${oPlace}||${dPlace}`;
+            if (!byStop.has(originId)) byStop.set(originId, new Map());
+            const pairs = byStop.get(originId);
+            pairs.set(pk, (pairs.get(pk) || 0) + flow);
+        }
+    }
+    return byStop;
+}
+
+/**
+ * Shared-ridership comparison at the STOP level: rows are the stops both routes call at, and a
+ * row counts trips that START at that stop. The contested rule is the same place-pair rule the
+ * total bar uses, so the parts add up to the Place-level figures.
+ */
+export function sharedRidershipByStop(odA, odB, commonStopIds = [], stopNames = {}) {
+    const originsA = allocatedOriginsByStop(odA);
+    const originsB = allocatedOriginsByStop(odB);
+    const servedA = servedPairSet(odA);
+    const servedB = servedPairSet(odB);
+    const rowsByStop = new Map();
+    for (const raw of commonStopIds || []) {
+        const id = String(raw == null ? '' : raw);
+        if (!id || rowsByStop.has(id)) continue;
+        rowsByStop.set(id, {
+            stopId: id,
+            name: placeNameOf(stopNames, id),
+            exclusiveA: 0, contestedA: 0, contestedB: 0, exclusiveB: 0
+        });
+    }
+    let exclusiveA = 0;
+    let contestedA = 0;
+    let exclusiveB = 0;
+    let contestedB = 0;
+    for (const [stopId, pairs] of originsA) {
+        const row = rowsByStop.get(stopId);
+        for (const [pk, flow] of pairs) {
+            if (servedB.has(pk)) {
+                contestedA += flow;
+                if (row) row.contestedA += flow;
+            } else {
+                exclusiveA += flow;
+                if (row) row.exclusiveA += flow;
+            }
+        }
+    }
+    for (const [stopId, pairs] of originsB) {
+        const row = rowsByStop.get(stopId);
+        for (const [pk, flow] of pairs) {
+            if (servedA.has(pk)) {
+                contestedB += flow;
+                if (row) row.contestedB += flow;
+            } else {
+                exclusiveB += flow;
+                if (row) row.exclusiveB += flow;
+            }
+        }
+    }
+    const totalA = exclusiveA + contestedA;
+    const totalB = exclusiveB + contestedB;
+    const combinedTotal = totalA + totalB;
+    const contestedTotal = contestedA + contestedB;
+    const rows = [...rowsByStop.values()].map((row) => {
+        const rowTotalA = row.exclusiveA + row.contestedA;
+        const rowTotalB = row.exclusiveB + row.contestedB;
+        const combined = rowTotalA + rowTotalB;
+        const contested = row.contestedA + row.contestedB;
+        return {
+            ...row,
+            totalA: rowTotalA,
+            totalB: rowTotalB,
+            combined,
+            contestedTotal: contested,
+            contestedShare: combined > 0 ? contested / combined : 0
+        };
+    }).sort((a, b) => (b.combined - a.combined)
+        || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+    return {
+        routeA: {
+            total: totalA,
+            exclusive: exclusiveA,
+            contested: contestedA,
+            contestedShare: totalA > 0 ? contestedA / totalA : 0,
+            contestedPoolShare: contestedTotal > 0 ? contestedA / contestedTotal : 0
+        },
+        routeB: {
+            total: totalB,
+            exclusive: exclusiveB,
+            contested: contestedB,
+            contestedShare: totalB > 0 ? contestedB / totalB : 0,
+            contestedPoolShare: contestedTotal > 0 ? contestedB / contestedTotal : 0
+        },
+        exclusiveA,
+        contestedA,
+        contestedB,
+        exclusiveB,
+        totalA,
+        totalB,
+        combinedTotal,
+        contestedTotal,
+        contestedShare: combinedTotal > 0 ? contestedTotal / combinedTotal : 0,
+        rows
     };
 }
 

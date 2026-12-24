@@ -101,7 +101,12 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     const bottom = 34;
     const ticks = Array.isArray(diagram.ticks) ? diagram.ticks : [];
     const gapCount = Math.max(1, ticks.length - 1);
-    const plotW = Math.max(520, Math.min(656, gapCount * 52));
+    // A schedule graph passes the host's pixel width so the time axis fills the pane instead of
+    // stopping at a fixed cap. The other charts keep their compact width.
+    const fitWidth = Number(options.fitWidth) > 0 ? Number(options.fitWidth) : 0;
+    const plotW = fitWidth > 0
+        ? Math.max(320, fitWidth - left - right)
+        : Math.max(520, Math.min(656, gapCount * 52));
     const rowGap = n > 22 ? 20 : (n > 12 ? 24 : 28);
     const plotH = Math.max(170, n * rowGap);
     const W = left + plotW + right;
@@ -169,7 +174,8 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
         const colour = run.colour || '#198754';
         const dashed = run.dashed != null ? run.dashed === true : options.dashed === true;
         const title = run.title || run.label || '';
-        parts.push(`<g><title>${escapeHtml(title)}</title>`);
+        const dutyId = run.dutyId != null ? String(run.dutyId) : '';
+        parts.push(`<g class="ts-run"${dutyId ? ` data-duty-id="${escapeHtml(dutyId)}"` : ''}><title>${escapeHtml(title)}</title>`);
         if (hitArea) {
             parts.push(`<polyline points="${pts}" fill="none" stroke="transparent" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>`);
         }
@@ -194,6 +200,7 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     // nothing already placed; if every place collides, it takes the least crowded one. A label near
     // the plot's edge is clamped inside the grid so it never covers the stop names or the clock.
     const placed = [];
+    const interactiveDuties = options.interactiveDuties === true;
     const fractions = [0.5, 0.34, 0.66, 0.22, 0.78, 0.42, 0.58, 0.14, 0.86];
     const renderLabels = [];
     for (const item of labelItems) {
@@ -224,8 +231,13 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
         if (!best) continue;
         placed.push(best);
         if (isPill) {
+            const dutyId = item.run.dutyId != null ? String(item.run.dutyId) : item.text;
+            const clickable = interactiveDuties && dutyId;
+            const pillAttrs = clickable
+                ? ` class="ts-pill" data-duty-id="${escapeHtml(dutyId)}" data-graph-duty="${escapeHtml(dutyId)}" role="button" tabindex="0"`
+                : '';
             renderLabels.push(
-                `<g><title>${escapeHtml(item.run.title || '')}</title>`
+                `<g${pillAttrs}><title>${escapeHtml(item.run.title || '')}</title>`
                 + `<rect x="${r1(best.x1)}" y="${r1(best.y1)}" width="${r2(width)}" height="${height}" rx="${height / 2}" `
                 + `fill="${escapeHtml(item.run.colour || '#157347')}" stroke="#ffffff" stroke-width="1.4"/>`
                 + `<text x="${r1(best.cx)}" y="${r1(best.cy + 3.2)}" text-anchor="middle" font-size="8.8" font-weight="700" fill="#ffffff">${escapeHtml(item.text)}</text></g>`
@@ -239,6 +251,7 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     }
     parts.push(renderLabels.join(''));
 
+    const svgWidth = fitWidth > 0 ? 'width:100%;max-width:100%;' : `width:${W}px;max-width:${W}px;`;
     return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${escapeHtml(options.ariaLabel || 'Time–stop diagram')}" `
-        + `style="display:block;width:${W}px;max-width:${W}px;height:auto;font-family:${FONT};">${parts.join('')}</svg>`;
+        + `style="display:block;${svgWidth}height:auto;font-family:${FONT};">${parts.join('')}</svg>`;
 }

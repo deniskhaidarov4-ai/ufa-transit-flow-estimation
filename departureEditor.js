@@ -1030,13 +1030,16 @@ export function openServiceView(options = {}) {
     if (!host) return null;
     host.innerHTML = '';
     const rulesHost = document.createElement('div');
+    const graphHost = document.createElement('div');
     const tableHost = document.createElement('div');
     rulesHost.className = 'service-rules-host';
+    graphHost.className = 'service-graph-host';
     tableHost.className = 'service-departures-host';
     host.appendChild(rulesHost);
+    host.appendChild(graphHost);
     host.appendChild(tableHost);
     const remount = () => openServiceView(options);
-    const rules = openScheduleEditor(options.preselect || null, { host: rulesHost, onCancel: remount, onSaved: remount });
+    const rules = openScheduleEditor(options.preselect || null, { host: rulesHost, graphHost, onCancel: remount, onSaved: remount });
     const table = openDepartureEditor(options.preselect || null, { host: tableHost, onCancel: remount, onSaved: remount });
     return {
         overlay: host,

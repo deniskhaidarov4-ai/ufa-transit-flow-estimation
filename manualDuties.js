@@ -380,6 +380,7 @@ function timelineHtml(geometry, nameOf, choices) {
     };
     const diagram = buildManualTimeStopDiagram(geometry, {
         stops: choices && choices.usable && Array.isArray(choices.stopIds) ? choices.stopIds : [],
+        endStopIds: choices && Array.isArray(choices.endStopIds) ? choices.endStopIds : [],
         firstId,
         lastId,
         stopName: nameOf,

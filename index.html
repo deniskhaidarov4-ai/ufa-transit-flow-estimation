@@ -1067,7 +1067,7 @@
                          shared ridership, or draw the whole route network by common Places. -->
                     <div class="subview-panel" data-subview="redundancy" role="tabpanel" aria-label="Redundancy analysis" aria-hidden="true">
                         <header class="view-head" style="margin-top:0;">
-                            <div id="redundancyMeta" class="view-note" data-i18n="ui.red.meta">Compare two routes by catchment overlap, shared Places, or shared ridership. The network graph uses every route in the workspace.</div>
+                            <div id="redundancyMeta" class="view-note" data-i18n="ui.red.meta">Compare two routes by catchment overlap, shared Places, or shared ridership. The network graph draws only current routes (proposed routes have no ridership) and lets you choose which ones to show.</div>
                         </header>
                         <div class="redundancy-mode-buttons" id="redundancyModeButtons" role="group" aria-label="Redundancy analysis mode" data-i18n-aria-label="ui.red.modeAria">
                             <button type="button" class="mini-btn active" data-redundancy-mode="catchments" aria-pressed="true" data-i18n="ui.red.modeCatchments">Catchment overlap</button>
@@ -1076,8 +1076,19 @@
                             <button type="button" class="mini-btn" data-redundancy-mode="network" aria-pressed="false" data-i18n="ui.red.modeNetwork">Network graph</button>
                         </div>
                         <div class="charts-controls redundancy-route-controls" id="redundancyRouteControls">
-                            <label><span data-i18n="ui.red.route1">Route 1</span><select id="redundancyRouteA"></select></label>
-                            <label><span data-i18n="ui.red.route2">Route 2</span><select id="redundancyRouteB"></select></label>
+                            <label><span data-i18n="ui.red.route1">Target route</span><select id="redundancyRouteA"></select></label>
+                            <label><span data-i18n="ui.red.route2">Comparison route</span><select id="redundancyRouteB"></select></label>
+                        </div>
+                        <div class="redundancy-network-controls is-hidden" id="redundancyNetworkControls">
+                            <details class="red-network-routes">
+                                <summary id="redundancyNetworkSummary">Routes on the graph</summary>
+                                <div class="hint small" data-i18n="ui.red.networkProposedNote">Proposed routes are left out: they carry no ridership.</div>
+                                <div class="red-network-actions">
+                                    <button type="button" class="mini-btn" data-red-net="all" data-i18n="ui.red.networkRoutesAll">Select all</button>
+                                    <button type="button" class="mini-btn" data-red-net="none" data-i18n="ui.red.networkRoutesNone">Clear all</button>
+                                </div>
+                                <div class="red-network-route-list" id="redundancyNetworkList"></div>
+                            </details>
                         </div>
                         <div class="chart-output-head">
                             <div id="redundancyStatus" class="view-note" role="status"></div>

@@ -28,7 +28,7 @@ import { routeTitle } from './routeIdentity.js';
 import { buildScheduleDiagram } from './dutyTimeline.js';
 import { timeStopChartSvg } from './timeStopChart.js';
 import { segmentRows, applySegmentTime, routesSharingLink } from './routeProfile.js';
-import { openEditor, editorHostHint } from './editorShell.js';
+import { openEditor, editorHostHint, resolveEditorHost } from './editorShell.js';
 import { escapeHtml } from './utils.js';
 import { saveWorkspace } from './persistence.js';
 import { openBusPreview } from './busPreview.js';
@@ -182,17 +182,19 @@ function preciseFromService(svc, cycleMinutes, rules = null, route = null) {
 }
 
 // `preselect` is a {opKey, routeKey} route or nothing; the options form (used by the Routes tab's
-// Route service view) is {host, onCancel, onSaved, preselect}.
+// Route service view) is {host, graphHost, onCancel, onSaved, preselect}.
 export function openScheduleEditor(preselect = null, options = {}) {
     let host = options.host || null;
+    let graphHost = options.graphHost || null;
     let onCancel = options.onCancel || null;
     let onSaved = options.onSaved || null;
     let initialSaveScope = options.saveScope === 'all' ? 'all' : 'day';
     if (preselect && typeof preselect === 'object' && !preselect.opKey) {
-        ({ host = null, onCancel = null, onSaved = null } = preselect);
+        ({ host = null, graphHost = null, onCancel = null, onSaved = null } = preselect);
         if (preselect.saveScope === 'all') initialSaveScope = 'all';
         preselect = preselect.preselect || null;
     }
+    graphHost = resolveEditorHost(graphHost) || null;
     const routes = routeEntries();
     if (!routes.length) {
         if (!editorHostHint(host, 'There are no routes yet. Draw a route on the map first, then give it a service.')) {
@@ -205,7 +207,13 @@ export function openScheduleEditor(preselect = null, options = {}) {
         : (routes.find(r => r.opKey === state.activeOperatorName && r.routeKey === state.activeRouteName) || routes[0]);
 
     // day = write only the active day's spec; all = write the base every day falls back to.
-    const draft = { routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {}, saveScope: initialSaveScope };
+    // graphHost is the element BETWEEN the rules editor and the departure table in Route service.
+    // graphFocus / graphOpen remember the highlighted duty and whether the graph is unfolded, so a
+    // live refresh of the editor repaints the same graph state.
+    const draft = {
+        routes, selectedKey: `${initial.opKey}||${initial.routeKey}`, routeState: {}, saveScope: initialSaveScope,
+        graphHost, graphFocus: null, graphOpen: false
+    };
     for (const entry of routes) {
         const key = `${entry.opKey}||${entry.routeKey}`;
         const resolved = resolveService(entry.route, state.activeDayTypeId);
@@ -336,6 +344,33 @@ export function openScheduleEditor(preselect = null, options = {}) {
         }
     });
 
+    // The complete schedule graph lives in its own host between the rules editor and the departure
+    // table. Clicking a duty pill or a legend chip highlights that duty's runs and fades the rest;
+    // clicking the same duty again shows all duties. The folded state survives refreshes.
+    if (graphHost) {
+        const toggleDuty = (node) => {
+            const dutyId = node && node.dataset ? node.dataset.graphDuty : '';
+            if (!dutyId) return;
+            draft.graphFocus = draft.graphFocus === dutyId ? null : dutyId;
+            applyGraphFocus(graphHost, draft.graphFocus);
+        };
+        graphHost.addEventListener('click', (event) => {
+            const chip = event.target && event.target.closest ? event.target.closest('[data-graph-duty]') : null;
+            if (chip) toggleDuty(chip);
+        });
+        graphHost.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const chip = event.target && event.target.closest ? event.target.closest('[data-graph-duty]') : null;
+            if (!chip) return;
+            event.preventDefault();
+            toggleDuty(chip);
+        });
+        graphHost.addEventListener('toggle', () => {
+            const details = graphHost.querySelector('details');
+            if (details) draft.graphOpen = details.open;
+        }, true);
+    }
+
     ui.body.addEventListener('click', (event) => {
         const target = event.target.closest('[data-act]');
         if (!target) return;
@@ -349,6 +384,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
 
         if (act === 'select-route') {
             draft.selectedKey = target.dataset.key;
+            draft.graphFocus = null;
             // The app's ONE active route follows the picker, so the map and the other views do too.
             selectActiveRoute(target.dataset.key);
             ui.refresh();
@@ -580,6 +616,7 @@ export function openScheduleEditor(preselect = null, options = {}) {
         const key = activeRouteKey(draft);
         if (!key || key === draft.selectedKey) return false;
         draft.selectedKey = key;
+        draft.graphFocus = null;
         ui.refresh();
         return true;
     };
@@ -786,6 +823,33 @@ function selectActiveRoute(key) {
         console.error('Selecting the service route failed:', e);
     }
     return false;
+}
+
+// Highlight one duty in a painted schedule graph: its runs and pills stay solid, the rest fade.
+// The legend chips follow the same state, and a null duty shows every line again.
+function applyGraphFocus(host, dutyId) {
+    if (!host) return '';
+    let focus = dutyId ? String(dutyId) : '';
+    const graph = host.querySelector('.ts-graph');
+    // A refresh can change the duty list (for example, a smaller fleet). Drop a focus that no
+    // longer exists so the whole graph never fades to the background.
+    if (focus) {
+        const pills = graph ? Array.from(graph.querySelectorAll('.ts-pill')) : [];
+        if (!pills.some((node) => node.dataset.dutyId === focus)) focus = '';
+    }
+    if (graph) {
+        if (focus) graph.dataset.graphFocus = focus;
+        else delete graph.dataset.graphFocus;
+        graph.querySelectorAll('.ts-run, .ts-pill').forEach((node) => {
+            node.classList.toggle('is-focused', Boolean(focus) && node.dataset.dutyId === focus);
+        });
+    }
+    host.querySelectorAll('.graph-duty-chip').forEach((chip) => {
+        const active = Boolean(focus) && chip.dataset.graphDuty === focus;
+        chip.classList.toggle('is-active', active);
+        chip.classList.toggle('is-dim', Boolean(focus) && !active);
+    });
+    return focus;
 }
 
 function renderSchedule(draft) {
@@ -1007,10 +1071,12 @@ function renderSchedule(draft) {
     const sharing = profile.links.map(l => routesSharingLink(l.fromStopId, l.toStopId, draft.selectedKey, entry.route && entry.route.mode));
     const sharedLinks = sharing.filter(list => list.length).length;
     // COMPLETE SCHEDULE GRAPH: every duty's runs on one time–stop chart, time across and stops down
-    // in route order. Each line belongs to a duty and carries a small pill with that duty's id, so
+    // in travel order. Each line belongs to a duty and carries a small pill with that duty's id, so
     // the whole day can be read at once. It reads the same shiftReport the Shifts tab shows, built
-    // from the service draft in this view, so the graph follows the schedule being edited.
+    // from the service draft in this view, so the graph follows the schedule being edited. It is
+    // painted into graphHost (between the rules editor and the departure table) and starts folded.
     const graphStopName = (id) => (state.stopDatabase && state.stopDatabase[id] && state.stopDatabase[id].name) || id || '?';
+    const graphHost = draft.graphHost || null;
     const scheduleGraphHtml = (() => {
         if (noService || !shiftReport || !Array.isArray(shiftReport.runs) || !shiftReport.runs.length
             || !Array.isArray(shiftReport.duties) || !shiftReport.duties.length) return '';
@@ -1027,6 +1093,9 @@ function renderSchedule(draft) {
             })
         });
         const graphRouteLabel = routeTitle(entry.route, entry.routeKey);
+        const graphWidth = graphHost
+            ? Math.round(graphHost.clientWidth || (graphHost.parentElement && graphHost.parentElement.clientWidth) || 0)
+            : 0;
         const chart = timeStopChartSvg(diagram, diagram.lanes.schedule, {
             ariaLabel: t('ui.sch.scheduleGraph') + ' — ' + graphRouteLabel,
             emptyText: t('ui.duty.tsNoRuns'),
@@ -1034,12 +1103,23 @@ function renderSchedule(draft) {
             showHolds: false,
             showPoints: false,
             hitArea: false,
-            lineWidth: 2.2
+            lineWidth: 2.2,
+            interactiveDuties: true,
+            fitWidth: graphWidth || undefined
         });
-        return `<div class="editor-col-title" style="margin-top:2px;">${escapeHtml(t('ui.sch.scheduleGraph'))} — <span class="dim">${escapeHtml(graphRouteLabel)}</span></div>
+        const legend = (diagram.duties || []).map(duty => `<button type="button" class="graph-duty-chip" data-graph-duty="${escapeHtml(duty.id)}" `
+            + `style="background:${escapeHtml(duty.colour)}" title="${escapeHtml(duty.id)}">${escapeHtml(duty.id)}</button>`).join('');
+        return `<details class="fold-block schedule-graph-fold"${draft.graphOpen ? ' open' : ''}>
+            <summary>${escapeHtml(t('ui.sch.scheduleGraph'))} — <span class="dim">${escapeHtml(graphRouteLabel)}</span></summary>
             <div class="hint small">${escapeHtml(t('ui.sch.scheduleGraphHint'))}</div>
-            <div style="overflow-x:auto;border:1px solid #dee2e6;border-radius:4px;background:#fff;margin:4px 0 10px;">${chart}</div>`;
+            ${legend ? `<div class="schedule-graph-legend">${legend}</div>` : ''}
+            <div class="ts-graph" style="overflow-x:auto;border:1px solid #dee2e6;border-radius:4px;background:#fff;">${chart}</div>
+        </details>`;
     })();
+    if (graphHost) {
+        graphHost.innerHTML = scheduleGraphHtml;
+        draft.graphFocus = applyGraphFocus(graphHost, draft.graphFocus) || null;
+    }
 
     const routeList = draft.routes.map(r => {
         const key = `${r.opKey}||${r.routeKey}`;
@@ -1076,7 +1156,6 @@ function renderSchedule(draft) {
         </tr>`).join('');
 
     return `
-    ${scheduleGraphHtml}
     <div class="editor-cols">
         <aside class="editor-col-left">
             <div class="editor-col-title">Routes</div>
