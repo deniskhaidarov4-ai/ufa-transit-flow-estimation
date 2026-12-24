@@ -1239,6 +1239,18 @@ check('scheme editor: multi-row capsule outline keeps inter-row steps straight',
     assert.ok(joinedArcs.length >= 8, 'H-like body keeps an arc on every outer corner');
     assert.ok(joinedArcs.every(([rx, ry]) => rx === ry), 'every capsule corner arc is circular');
     assert.equal(new Set(joinedArcs.map(([rx]) => rx)).size, 1, 'all outer corners share one radius');
+
+    // A ring of markers encloses empty cells. The capsule draws one outer
+    // outline only; the enclosed cells stay white with no inner black lines.
+    const ring = roundedRectUnionPath([
+        { x: -5.1, y: -5.1, width: 26.2, height: 10.2 },
+        { x: -5.1, y: 2.9, width: 10.2, height: 10.2 },
+        { x: 10.9, y: 2.9, width: 10.2, height: 10.2 },
+        { x: -5.1, y: 10.9, width: 26.2, height: 10.2 },
+    ], 5.1);
+    assert.equal((ring.match(/M/g) || []).length, 1, 'enclosed empty cells add no inner outline');
+    assert.ok(!ring.includes('M10.9'), 'the hole outline is left out of the capsule path');
+    assert.ok((ring.match(/A5.1 5.1/g) || []).length === 4, 'the ring keeps its four circular outer corners');
 });
 
 check('scheme editor: tilted capsules spread their markers and pill by the trig factor', () => {

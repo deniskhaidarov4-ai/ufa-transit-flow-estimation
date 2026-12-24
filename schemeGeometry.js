@@ -946,7 +946,10 @@ export function roundedRectUnionPath(rects, radius = 0) {
             const q = pts[(i + 1) % n];
             return sum + p[0] * q[1] - q[0] * p[1];
         }, 0);
-        const outer = area2 > 0;
+        // A hole is an inner loop. Leave it out of the path: the outer loop
+        // fills it white, so empty cells stay white with no black inner lines.
+        if (area2 <= 0) continue;
+        const outer = true;
         const turns = [];
         const convex = [];
         const lens = [];
