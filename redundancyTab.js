@@ -356,7 +356,11 @@ async function renderRidership(a, b, seq) {
     const summary = t('ui.red.ridershipSummary', {
         combined: fmtInt(cmp.combinedTotal),
         contested: fmtInt(cmp.contestedTotal),
-        share: (cmp.contestedShare * 100).toFixed(1)
+        share: (cmp.contestedShare * 100).toFixed(1),
+        routeA: a.label,
+        shareA: (cmp.routeA.contestedShare * 100).toFixed(1),
+        routeB: b.label,
+        shareB: (cmp.routeB.contestedShare * 100).toFixed(1)
     });
 
     const seriesNames = [
@@ -365,6 +369,13 @@ async function renderRidership(a, b, seq) {
         t('ui.red.seriesContested', { route: b.label }),
         t('ui.red.seriesExclusive', { route: b.label })
     ];
+    const legendItems = [
+        { name: seriesNames[0], color: BAR_COLORS[0] },
+        { name: t('ui.red.contestedLegend', { name: seriesNames[1], pct: (cmp.routeA.contestedShare * 100).toFixed(1) }), color: BAR_COLORS[1] },
+        { name: t('ui.red.contestedLegend', { name: seriesNames[2], pct: (cmp.routeB.contestedShare * 100).toFixed(1) }), color: BAR_COLORS[2] },
+        { name: seriesNames[3], color: BAR_COLORS[3] }
+    ];
+    const contestedRoutes = [null, { label: a.label, share: cmp.routeA.contestedShare }, { label: b.label, share: cmp.routeB.contestedShare }, null];
     const inst = resetAndInitChart(230);
     if (inst) {
         const total = cmp.combinedTotal;
@@ -380,8 +391,17 @@ async function renderRidership(a, b, seq) {
                 formatter: (params) => {
                     const rows = Array.isArray(params) ? params : [params];
                     return rows.map((p) => {
-                        const share = total > 0 ? ` (${((Number(p.value) / total) * 100).toFixed(1)}%)` : '';
-                        return `${p.marker || ''}${escapeHtml(p.seriesName || '')}: ${fmtInt(p.value)}${share}`;
+                        const value = Number(p.value) || 0;
+                        const share = total > 0 ? ((value / total) * 100).toFixed(1) : null;
+                        const amount = share != null
+                            ? t('ui.red.tipTotalShare', { value: fmtInt(value), pct: share })
+                            : fmtInt(value);
+                        let line = `${p.marker || ''}${escapeHtml(p.seriesName || '')}: ${amount}`;
+                        const route = contestedRoutes[Number(p.seriesIndex)];
+                        if (route) {
+                            line += ` · ${escapeHtml(t('ui.red.tipContestedRoute', { pct: (route.share * 100).toFixed(1), route: route.label }))}`;
+                        }
+                        return line;
                     }).join('<br>');
                 }
             },
@@ -404,7 +424,7 @@ async function renderRidership(a, b, seq) {
             ]
         });
     }
-    setLegend(seriesNames.map((name, i) => ({ name, color: BAR_COLORS[i] })));
+    setLegend(legendItems);
     chartOrNote(summary, inst);
 
     const tableRows = [
