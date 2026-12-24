@@ -405,3 +405,247 @@ export function normalizeSchemeLibrary(raw) {
     }
     return { version: SCHEME_LIBRARY_VERSION, master, items };
 }
+
+// D3: layout anchor for a metro selection.
+//
+// The anchor is a compact snapshot of the scheme canvas: node positions and
+// edge ends only, never road polylines. Nodes are canonical stop ids and
+// layout junction points; edges carry the route uids that use them.
+
+function anchorNodePoint(pair) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const x = Number(pair[0]);
+    const y = Number(pair[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return [x, y];
+}
+
+// Build an anchor from the current metro layout GeoJSON. Point features become
+// nodes. LineString features become edges between node ids; interior bend
+// vertices become junction nodes so the shape is kept without storing a road
+// polyline. Route line ids are mapped to route uids through routeUidByKey.
+export function anchorFromMetroGeojson(geojson, routeUidByKey = {}) {
+    const features = Array.isArray(geojson && geojson.features) ? geojson.features : [];
+    const nodes = {};
+    const edges = [];
+    const byKey = new Map();
+    const uidFor = (rawId) => {
+        const key = String(rawId == null ? '' : rawId);
+        if (!key) return '';
+        if (routeUidByKey && typeof routeUidByKey === 'object') {
+            const hit = routeUidByKey[key];
+            const uid = cleanUid(hit);
+            if (uid) return uid;
+        }
+        if (typeof routeUidByKey === 'function') {
+            const uid = cleanUid(routeUidByKey(key));
+            if (uid) return uid;
+        }
+        const sep = key.indexOf('||');
+        if (sep > 0) return routeUidOf(key.slice(0, sep), key.slice(sep + 2));
+        return '';
+    };
+    const nodeIdOfPoint = (f) => {
+        const p = (f && f.properties) || {};
+        return String(p.station_id || p.id || '');
+    };
+    const setNode = (id, point) => {
+        const nodeId = cleanText(id);
+        const p = anchorNodePoint(point);
+        if (!nodeId || !p) return false;
+        if (!nodes[nodeId]) nodes[nodeId] = p;
+        return true;
+    };
+    for (const f of features) {
+        if (!f || !f.geometry || f.geometry.type !== 'Point') continue;
+        const id = nodeIdOfPoint(f);
+        const c = f.geometry.coordinates;
+        if (id && Array.isArray(c) && c.length >= 2) setNode(id, [c[0], c[1]]);
+    }
+    const addEdge = (id, fromId, toId, uids) => {
+        const from = cleanText(fromId);
+        const to = cleanText(toId);
+        if (!from || !to || from === to) return;
+        const a = from < to ? from : to;
+        const b = from < to ? to : from;
+        const key = `${a}||${b}`;
+        let edge = byKey.get(key);
+        if (!edge) {
+            edge = {
+                id: cleanText(id) || `seg_${a}__${b}`,
+                from: a,
+                to: b,
+                routes: [],
+            };
+            byKey.set(key, edge);
+            edges.push(edge);
+        }
+        for (const raw of Array.isArray(uids) ? uids : []) {
+            const uid = cleanUid(raw);
+            if (uid && !edge.routes.includes(uid)) edge.routes.push(uid);
+        }
+    };
+    for (const f of features) {
+        if (!f || !f.geometry || f.geometry.type !== 'LineString') continue;
+        const p = f.properties || {};
+        const from = String(p.from || '');
+        const to = String(p.to || '');
+        const coords = Array.isArray(f.geometry.coordinates) ? f.geometry.coordinates : [];
+        if (!from || !to || coords.length < 2) continue;
+        setNode(from, coords[0]);
+        setNode(to, coords[coords.length - 1]);
+        const uids = (Array.isArray(p.lines) ? p.lines : [])
+            .map((line) => uidFor(line && line.id))
+            .filter(Boolean);
+        const baseId = cleanText(p.id) || `seg_${from}__${to}`;
+        if (coords.length === 2) {
+            addEdge(baseId, from, to, uids);
+            continue;
+        }
+        let prev = from;
+        for (let i = 1; i < coords.length; i++) {
+            const isLast = i === coords.length - 1;
+            let nodeId = to;
+            if (!isLast) {
+                nodeId = `jn:${baseId}:${i}`;
+                setNode(nodeId, coords[i]);
+            }
+            if (prev) addEdge(i === 1 ? baseId : `${baseId}:e${i - 1}`, prev, nodeId, uids);
+            prev = nodeId;
+        }
+    }
+    return sanitizeAnchor({ nodes, edges });
+}
+
+// Add one route to an anchor: routeStops is the ordered canonical stop id
+// sequence; placedNodes holds [lon, lat] for stops missing from the anchor.
+// An existing edge between the same stop pair takes the same edge and gets
+// the route uid, so a shared pair keeps one line with several lanes.
+export function anchorAddRoute(rawAnchor, { routeStops, uid, placedNodes } = {}) {
+    const base = sanitizeAnchor(rawAnchor) || { nodes: {}, edges: [] };
+    const routeUid = cleanUid(uid);
+    const nodes = {};
+    for (const [id, pair] of Object.entries(base.nodes)) nodes[id] = [pair[0], pair[1]];
+    for (const [rawId, pair] of Object.entries(placedNodes && typeof placedNodes === 'object' ? placedNodes : {})) {
+        const id = cleanText(rawId);
+        const p = anchorNodePoint(pair);
+        if (id && p && !nodes[id]) nodes[id] = p;
+    }
+    const edges = base.edges.map((edge) => ({ ...edge, routes: [...edge.routes] }));
+    const byKey = new Map();
+    for (const edge of edges) {
+        const a = edge.from < edge.to ? edge.from : edge.to;
+        const b = edge.from < edge.to ? edge.to : edge.from;
+        byKey.set(`${a}||${b}`, edge);
+    }
+    const ids = [];
+    let last = '';
+    for (const entry of Array.isArray(routeStops) ? routeStops : []) {
+        const id = cleanText(entry && typeof entry === 'object' ? entry.id : entry);
+        if (!id || id === last) continue;
+        last = id;
+        ids.push(id);
+    }
+    for (let i = 1; i < ids.length; i++) {
+        const aId = ids[i - 1];
+        const bId = ids[i];
+        if (!aId || !bId || aId === bId) continue;
+        if (!nodes[aId] || !nodes[bId]) continue;
+        const a = aId < bId ? aId : bId;
+        const b = aId < bId ? bId : aId;
+        const key = `${a}||${b}`;
+        let edge = byKey.get(key);
+        if (!edge) {
+            edge = { id: `seg_${a}__${b}`, from: a, to: b, routes: [] };
+            byKey.set(key, edge);
+            edges.push(edge);
+        }
+        if (routeUid && !edge.routes.includes(routeUid)) edge.routes.push(routeUid);
+    }
+    return sanitizeAnchor({ nodes, edges });
+}
+
+// Rebuild a metro layout GeoJSON from a stored anchor. canonicalById maps a
+// canonical stop id to its stop record (label, members, direction metadata);
+// routesByUid maps a route uid to { key, label, color }. Edges with no live
+// route are dropped; an edge keeps its straight node-to-node shape.
+export function metroGeojsonFromAnchor(rawAnchor, context = {}) {
+    const anchor = sanitizeAnchor(rawAnchor);
+    if (!anchor) return null;
+    const canonicalById = context && context.canonicalById ? context.canonicalById : {};
+    const routesByUid = context && context.routesByUid ? context.routesByUid : {};
+    const lookupStop = (id) => {
+        if (!canonicalById || typeof canonicalById !== 'object') return null;
+        if (typeof canonicalById.get === 'function') return canonicalById.get(id) || null;
+        return canonicalById[id] || null;
+    };
+    const lines = [];
+    const incident = {};
+    for (const edge of anchor.edges) {
+        const a = anchor.nodes[edge.from];
+        const b = anchor.nodes[edge.to];
+        if (!a || !b) continue;
+        const edgeLines = [];
+        const seen = new Set();
+        for (const uid of edge.routes) {
+            const info = routesByUid && typeof routesByUid === 'object' ? routesByUid[uid] : null;
+            if (!info || !info.key) continue;
+            const id = String(info.key);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            edgeLines.push({
+                id,
+                label: String(info.label || id),
+                color: String(info.color || '0d6efd').replace(/^#/, ''),
+            });
+        }
+        if (!edgeLines.length) continue;
+        edgeLines.sort((x, y) => x.id.localeCompare(y.id));
+        for (const nodeId of [edge.from, edge.to]) {
+            if (!incident[nodeId]) incident[nodeId] = new Set();
+            for (const line of edgeLines) incident[nodeId].add(line.id);
+        }
+        lines.push({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: [a, b] },
+            properties: {
+                id: edge.id || `seg_${edge.from}__${edge.to}`,
+                from: edge.from,
+                to: edge.to,
+                lines: edgeLines,
+            },
+        });
+    }
+    const points = [];
+    for (const [id, pair] of Object.entries(anchor.nodes)) {
+        const stop = lookupStop(id);
+        if (!stop) continue;
+        const routes = incident[id] ? [...incident[id]] : (Array.isArray(stop.routeIds) ? stop.routeIds.map(String) : []);
+        if (!routes.length && !stop) continue;
+        points.push({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [pair[0], pair[1]] },
+            properties: {
+                id,
+                station_id: id,
+                station_label: stop.label || id,
+                label: stop.label || id,
+                waypoint: false,
+                explicitGroup: !!stop.explicitGroup,
+                members: Array.isArray(stop.members) ? [...stop.members] : [],
+                bidirectional: !!stop.bidirectional,
+                oneWay: !!stop.oneWay,
+                terminal: !!stop.terminal,
+                isEnd: !!stop.terminal,
+                throughService: !!stop.throughService,
+                routeIds: routes,
+                oneWayByRoute: { ...(stop.oneWayByRoute || {}) },
+                nextStopByRoute: { ...(stop.nextStopByRoute || {}) },
+                endByRoute: { ...(stop.endByRoute || {}) },
+                stopType: stop.stopType || 'bus',
+            },
+        });
+    }
+    if (!points.length) return null;
+    return { type: 'FeatureCollection', properties: {}, features: [...points, ...lines] };
+}

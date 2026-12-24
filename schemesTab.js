@@ -70,7 +70,7 @@ import {
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
-import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs } from './schemeLibrary.js';
+import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, metroGeojsonFromAnchor } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, nodeRouteIds, mergeNodeOrder, applyNodeOrdersToGeojson,
@@ -160,6 +160,7 @@ const S = {
     geometryEdits: emptyGeometryEdits(),
     editorGeometryMeta: null,
     editorProject: null,
+    editorUnproject: null,
     waypointAddMode: false,
     segmentMoveMode: false,
     reorderMarkersMode: false,
@@ -4044,6 +4045,7 @@ function resetEditSessionState() {
     S.transferFrom = null;
     S.editorGeometryMeta = null;
     S.editorProject = null;
+    S.editorUnproject = null;
     S.waypointAddMode = false;
     S.segmentMoveMode = false;
     S.reorderMarkersMode = false;
@@ -4424,6 +4426,14 @@ function autoPlaceNewRouteStops(rowOrKey) {
         if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) mapPositions[stop.id] = { x: p.x, y: p.y };
     }
     const result = autoPlaceRouteStops({ routeStops: seq.map((s) => s.id), placedPositions, mapPositions });
+    const unproject = typeof S.editorUnproject === 'function' ? S.editorUnproject : null;
+    if (unproject) {
+        result.placedGeo = {};
+        for (const [id, p] of Object.entries(result.placed)) {
+            const g = unproject(p.x, p.y);
+            if (g && Number.isFinite(g.lon) && Number.isFinite(g.lat)) result.placedGeo[id] = [g.lon, g.lat];
+        }
+    }
     if (!S.editedMarkers || typeof S.editedMarkers !== 'object') S.editedMarkers = {};
     for (const id of Object.keys(result.placed)) {
         const cur = S.editedMarkers[id] || {};
@@ -4433,12 +4443,76 @@ function autoPlaceNewRouteStops(rowOrKey) {
     return result;
 }
 
+// D3: layout anchor helpers for a metro selection.
+function schemeRouteUidMap() {
+    const map = {};
+    for (const [opKey, operator] of Object.entries(state.operators || {})) {
+        for (const [routeKey, route] of Object.entries((operator && operator.routes) || {})) {
+            if (!route) continue;
+            const ref = routeRefFor(opKey, routeKey, route);
+            if (ref.uid) map[`${opKey}||${routeKey}`] = ref.uid;
+        }
+    }
+    return map;
+}
+
+function anchorCanonicalContext() {
+    const canonical = buildCanonicalStops(metroPrepareWorkspace());
+    const context = {};
+    for (const c of canonical.stops || []) {
+        if (!c || c.waypoint || !c.id) continue;
+        context[c.id] = c;
+    }
+    return context;
+}
+
+function anchorRouteContext() {
+    const out = {};
+    for (const row of allRouteRows()) {
+        const ref = routeRefFor(row.op, row.name, row.route);
+        if (!ref.uid) continue;
+        out[ref.uid] = {
+            key: row.key,
+            label: routeTitle(row.route, row.name),
+            color: row.color,
+        };
+    }
+    return out;
+}
+
+function anchoredGeojsonFromAnchor(anchor) {
+    if (!anchor) return null;
+    return metroGeojsonFromAnchor(anchor, {
+        canonicalById: anchorCanonicalContext(),
+        routesByUid: anchorRouteContext(),
+    });
+}
+
+// Open a metro selection from its stored layout anchor. The layout builder is
+// not called.
+function applyAnchoredSchemeLayout(item) {
+    if (!item || !item.anchor) return false;
+    if (S.mode !== 'metro' || S.selMode !== 'routes') return false;
+    const geojson = anchoredGeojsonFromAnchor(item.anchor);
+    if (!geojson) return false;
+    S.metroGeojson = geojson;
+    S.metroKey = metroCurrentKey();
+    S.metroShownKey = metroRoutesKey();
+    S.metroError = null;
+    S.metroPendingKey = null;
+    S.metroBusy = false;
+    S.metroLoading = false;
+    return true;
+}
+
 // D1: add one route to an open selection only. The action refreshes the scheme
-// refs and edits, but does not call render, so the current layout stays.
+// refs and edits. In metro mode it also stores the layout anchor and redraws
+// from it, so the current stop positions and edits stay.
 function addSchemeRouteToSelection(uidOrKey) {
     if (!canEditScheme()) return false;
     const item = openSchemeItem();
     if (!item) return false;
+    const oldMetroKey = metroCurrentKey();
     const wanted = String(uidOrKey || '');
     if (!wanted) return false;
     const row = allRouteRows().find((r) => {
@@ -4455,7 +4529,31 @@ function addSchemeRouteToSelection(uidOrKey) {
     if (!current.routeRefs.some((entry) => entry.uid === ref.uid)) return false;
     if (!S.checked) S.checked = new Set();
     if (!S.checked.has(row.key)) S.checked.add(row.key);
-    autoPlaceNewRouteStops(row);
+    const placement = autoPlaceNewRouteStops(row);
+    let anchored = false;
+    if (S.mode === 'metro' && S.selMode === 'routes' && S.metroGeojson && S.metroKey === oldMetroKey) {
+        const routeStops = routeCanonicalStopSequence(row).map((s) => s.id);
+        let anchor = anchorFromMetroGeojson(S.metroGeojson, schemeRouteUidMap());
+        anchor = anchorAddRoute(anchor, {
+            routeStops,
+            uid: ref.uid,
+            placedNodes: placement && placement.placedGeo ? placement.placedGeo : null,
+        });
+        if (anchor) {
+            current.anchor = anchor;
+            const geojson = anchoredGeojsonFromAnchor(anchor);
+            if (geojson) {
+                S.metroGeojson = geojson;
+                S.metroKey = metroCurrentKey();
+                S.metroShownKey = metroRoutesKey();
+                S.metroError = null;
+                S.metroPendingKey = null;
+                S.metroBusy = false;
+                S.metroLoading = false;
+                anchored = true;
+            }
+        }
+    }
     saveCurrentEdits();
     stampSchemeRecord(current);
     S.schemeLibraryRef = state.schemes;
@@ -4465,6 +4563,7 @@ function addSchemeRouteToSelection(uidOrKey) {
     renderRouteChecklists();
     renderAddRoutePicker();
     syncEditUi();
+    if (anchored) render();
     setStatus(t('ui.schemes.statusRouteAdded', { name: ref.name }));
     return true;
 }
@@ -4492,6 +4591,17 @@ function showSchemeState(id) {
     loadEditorWorkIntoState(mergedOpenSchemeEdits());
     S.editSchemeKey = wanted;
     S.view = null;
+    S.metroGeojson = null;
+    S.metroKey = null;
+    S.metroError = null;
+    S.metroPendingKey = null;
+    S.metroShownKey = null;
+    S.metroBusy = false;
+    S.metroLoading = false;
+    if (wanted !== MASTER_SCHEME_ID) {
+        const anchorItem = openSchemeItem();
+        if (anchorItem && anchorItem.anchor) applyAnchoredSchemeLayout(anchorItem);
+    }
     if (S.mounted) {
         syncVisibility();
         render();
@@ -5451,6 +5561,7 @@ function renderEditorCanvas() {
             }));
             if (rr) {
                 S.editorProject = typeof rr.project === 'function' ? rr.project : null;
+                S.editorUnproject = typeof rr.unproject === 'function' ? rr.unproject : null;
                 finishEditorCanvas(rr.svg, { width: rr.width, height: rr.height });
                 syncEditUi();
                 return;
@@ -5833,7 +5944,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
-    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, autoPlaceNewRouteStops, renderAddRoutePicker, availableAddRouteRows };
+    window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, availableAddRouteRows };
 
 }
 

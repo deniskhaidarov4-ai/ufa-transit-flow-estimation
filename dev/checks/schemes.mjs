@@ -34,6 +34,7 @@ const { hashString } = await import('../../hash.js');
 const {
     routeUidOf, newRouteUid, normalizeRouteUids, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, newSchemeId,
     routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs,
+    anchorFromMetroGeojson, anchorAddRoute, metroGeojsonFromAnchor,
 } = await import('../../schemeLibrary.js');
 const { state } = await import('../../state.js');
 await import('../../routes.js');
@@ -2840,6 +2841,87 @@ check('auto-place: autoPlaced marker flag survives sanitizeMarkerEdits and only 
         s3: { autoPlaced: true, dx: 0.1 },
     });
     return 'auto-placed marks store with the marker edits';
+});
+
+check('layout anchor: builds nodes and edges from metro geojson, splits bends into junction nodes, cleans idempotently', () => {
+    const geo = {
+        type: 'FeatureCollection',
+        features: [
+            { type: 'Feature', geometry: { type: 'Point', coordinates: [55.95, 54.73] }, properties: { id: 'cs_a', station_id: 'cs_a' } },
+            { type: 'Feature', geometry: { type: 'Point', coordinates: [55.96, 54.74] }, properties: { id: 'cs_b', station_id: 'cs_b' } },
+            {
+                type: 'Feature',
+                geometry: { type: 'LineString', coordinates: [[55.95, 54.73], [55.955, 54.735], [55.96, 54.74]] },
+                properties: { id: '0xedge', from: 'cs_a', to: 'cs_b', lines: [{ id: 'Op||R1', label: '1', color: 'e11a2a' }] },
+            },
+        ],
+    };
+    const anchor = anchorFromMetroGeojson(geo, { 'Op||R1': 'rt_r1' });
+    assert.deepEqual(anchor.nodes.cs_a, [55.95, 54.73]);
+    assert.deepEqual(anchor.nodes.cs_b, [55.96, 54.74]);
+    assert.deepEqual(anchor.nodes['jn:0xedge:1'], [55.955, 54.735], 'bend becomes a junction node');
+    assert.equal(anchor.edges.length, 2, 'a bent edge splits into two end pairs');
+    assert.deepEqual(anchor.edges[0].routes, ['rt_r1']);
+    assert.equal('coords' in anchor.edges[0], false, 'the anchor stores no road polyline');
+    const ids = anchor.edges.map((e) => e.id).sort();
+    assert.deepEqual(ids, ['0xedge', '0xedge:e1']);
+    const lib1 = normalizeSchemeLibrary({ master: { mode: 'metro', edits: {} }, items: [{ id: 'sch_a', name: 'A', mode: 'metro', anchor }] });
+    const lib2 = normalizeSchemeLibrary(JSON.parse(JSON.stringify(lib1)));
+    assert.deepEqual(lib2, lib1, 'anchor cleaning is idempotent');
+    return 'nodes, junction split, route uids, no road polyline, idempotent';
+});
+
+check('layout anchor: adding a route shares an existing edge and adds missing stop nodes', () => {
+    const base = {
+        nodes: { cs_a: [55.95, 54.73], cs_b: [55.96, 54.74] },
+        edges: [{ id: 'e_ab', from: 'cs_a', to: 'cs_b', routes: ['rt_r1'] }],
+    };
+    const next = anchorAddRoute(base, {
+        routeStops: ['cs_a', 'cs_b', 'cs_c'],
+        uid: 'rt_r2',
+        placedNodes: { cs_c: [55.955, 54.735] },
+    });
+    assert.deepEqual(next.nodes.cs_c, [55.955, 54.735], 'missing stop joins the anchor nodes');
+    assert.equal(next.edges.length, 2, 'the shared pair keeps one edge and one new pair joins');
+    const ab = next.edges.find((e) => e.from === 'cs_a' && e.to === 'cs_b');
+    assert.ok(ab, 'shared edge is still there');
+    assert.deepEqual(ab.routes, ['rt_r1', 'rt_r2'], 'shared edge carries both route uids');
+    const bc = next.edges.find((e) => e.from === 'cs_b' && e.to === 'cs_c');
+    assert.ok(bc && bc.routes.includes('rt_r2'), 'new pair takes the added route');
+    const again = anchorAddRoute(next, { routeStops: ['cs_a', 'cs_b'], uid: 'rt_r2' });
+    assert.deepEqual(again.edges.find((e) => e.from === 'cs_a' && e.to === 'cs_b').routes, ['rt_r1', 'rt_r2'], 'uid is not duplicated');
+    return 'one edge per stop pair; route uid added once';
+});
+
+check('layout anchor: metroGeojsonFromAnchor rebuilds points and lines and skips missing routes', () => {
+    const anchor = {
+        nodes: { cs_a: [55.95, 54.73], cs_b: [55.96, 54.74], cs_c: [55.955, 54.735] },
+        edges: [
+            { id: 'e1', from: 'cs_a', to: 'cs_b', routes: ['rt_r1', 'rt_r2'] },
+            { id: 'e2', from: 'cs_b', to: 'cs_c', routes: ['rt_gone'] },
+        ],
+    };
+    const geo = metroGeojsonFromAnchor(anchor, {
+        canonicalById: {
+            cs_a: { id: 'cs_a', label: 'Alpha', members: ['s1'], routeIds: ['Op||R1'], terminal: true },
+            cs_b: { id: 'cs_b', label: 'Beta', members: ['s2'], routeIds: ['Op||R1'] },
+            cs_c: { id: 'cs_c', label: 'Gamma', members: ['s3'], routeIds: ['Op||R2'] },
+        },
+        routesByUid: {
+            rt_r1: { key: 'Op||R1', label: '1', color: 'e11a2a' },
+            rt_r2: { key: 'Op||R2', label: '2', color: '0d6efd' },
+        },
+    });
+    const pts = geo.features.filter((f) => f.geometry.type === 'Point');
+    const lines = geo.features.filter((f) => f.geometry.type === 'LineString');
+    assert.deepEqual(pts.map((p) => p.properties.id).sort(), ['cs_a', 'cs_b', 'cs_c']);
+    assert.deepEqual(pts.find((p) => p.properties.id === 'cs_a').geometry.coordinates, [55.95, 54.73]);
+    assert.equal(lines.length, 1, 'an edge whose only route is missing is dropped');
+    assert.equal(lines[0].properties.id, 'e1');
+    assert.deepEqual(lines[0].properties.lines.map((l) => l.id), ['Op||R1', 'Op||R2']);
+    assert.deepEqual(pts.find((p) => p.properties.id === 'cs_a').properties.routeIds, ['Op||R1', 'Op||R2']);
+    assert.equal(metroGeojsonFromAnchor(null, {}), null);
+    return 'points, line lanes, live-route filter';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

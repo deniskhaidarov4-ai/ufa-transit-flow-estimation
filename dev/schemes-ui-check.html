@@ -1021,6 +1021,109 @@ async function run() {
         return 'missing stop placed on link share, marked autoPlaced, kept on save and normalise';
     });
 
+    record('Layout anchor stores node positions and edges on add, then opens the scheme without the layout builder', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevStops = JSON.parse(JSON.stringify(state.stopDatabase));
+        const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+        const host = document.getElementById('schemeEditCanvas');
+        const prevHtml = host ? host.innerHTML : '';
+        const prev = {
+            mode: S.mode, selMode: S.selMode, project: S.editorProject, unproject: S.editorUnproject,
+            checked: new Set(S.checked), activeSubview: S.activeSubview,
+            geojson: S.metroGeojson, key: S.metroKey, error: S.metroError, pending: S.metroPendingKey,
+            busy: S.metroBusy, loading: S.metroLoading, rev: S.metroRevision,
+        };
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.735, lon: 55.955, stopType: 'bus' };
+            state.operators.TestOp.routes.T2.stopRefs = [
+                { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+            ];
+            const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+            const cs1 = canonical.stopToCanonical.s1;
+            const cs2 = canonical.stopToCanonical.s2;
+            const cs3 = canonical.stopToCanonical.s3;
+            const lib = normalizeSchemeLibrary({
+                version: 1,
+                master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+                items: [{
+                    id: 'sch_anchor', name: 'Anchor check', mode: 'metro',
+                    routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    anchor: null,
+                    edits: { markers: { [cs1]: { dx: 0.4, dy: 0.4 } } },
+                }],
+            });
+            state.schemes = lib;
+            S.schemeLibraryRef = null; S.editSchemeKey = 'sch_anchor'; S.openSchemeId = 'sch_anchor';
+            S.mode = 'metro'; S.selMode = 'routes'; S.activeSubview = 'build';
+            S.checked = new Set(['TestOp||T1']);
+            S.editedMarkers = { [cs1]: { dx: 0.4, dy: 0.4 } };
+            S.metroRevision = 0; S.metroError = null; S.metroPendingKey = null; S.metroBusy = false; S.metroLoading = false;
+            const ab = cs1 < cs2 ? [cs1, cs2] : [cs2, cs1];
+            S.metroGeojson = {
+                type: 'FeatureCollection', properties: {},
+                features: [
+                    { type: 'Feature', geometry: { type: 'Point', coordinates: [55.95, 54.73] }, properties: { id: cs1, station_id: cs1, station_label: 'Alpha', members: ['s1'], routeIds: ['TestOp||T1'] } },
+                    { type: 'Feature', geometry: { type: 'Point', coordinates: [55.96, 54.74] }, properties: { id: cs2, station_id: cs2, station_label: 'Beta', members: ['s2'], routeIds: ['TestOp||T1'] } },
+                    { type: 'Feature', geometry: { type: 'LineString', coordinates: [[55.95, 54.73], [55.96, 54.74]] }, properties: { id: 'seg_t1', from: ab[0], to: ab[1], lines: [{ id: 'TestOp||T1', label: 'T1', color: '0d6efd' }] } },
+                ],
+            };
+            S.metroKey = debug.currentMetroKey();
+            host.innerHTML = `<svg data-sheet-width="1000">`
+                + `<g class="metro-stop" data-stop-id="${cs1}" data-node-key="${cs1}" transform="translate(100 100)"></g>`
+                + `<g class="metro-stop" data-stop-id="${cs2}" data-node-key="${cs2}" transform="translate(300 100)"></g>`
+                + `</svg>`;
+            S.editorProject = (lon, lat) => ({ x: (lon - 55.95) * 10000 + 100, y: (lat - 54.73) * 10000 + 100 });
+            S.editorUnproject = (x, y) => ({ lon: (x - 100) / 10000 + 55.95, lat: (y - 100) / 10000 + 54.73 });
+            debug.addSchemeRouteToSelection('rt_test_t2');
+            const item = state.schemes.items[0];
+            assert(item.anchor && item.anchor.nodes && item.anchor.edges, 'the selection stores a layout anchor');
+            assert(Array.isArray(item.anchor.nodes[cs3]) && item.anchor.nodes[cs3].every(Number.isFinite), 'the auto-placed stop joins the anchor nodes');
+            assert(item.anchor.edges.some((e) => e.routes.includes('rt_test_t1')), 'anchor edges carry the original route uid');
+            assert(item.anchor.edges.some((e) => e.routes.includes('rt_test_t2')), 'anchor edges carry the added route uid');
+            assert(!JSON.stringify(item.anchor).includes('coordinates'), 'anchor stores no road polyline');
+            assert(item.edits.markers[cs3] && item.edits.markers[cs3].autoPlaced === true, 'the auto-placed mark is saved');
+            const liveLines = new Set();
+            for (const f of S.metroGeojson.features) for (const l of (f.properties.lines || [])) liveLines.add(l.id);
+            assert(liveLines.has('TestOp||T1') && liveLines.has('TestOp||T2'), 'the live layout is rebuilt from the anchor with both routes');
+            // Simulate reload: normalise the stored library and open the selection again.
+            state.schemes = normalizeSchemeLibrary(JSON.parse(JSON.stringify(state.schemes)));
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            S.metroGeojson = null; S.metroKey = null; S.metroError = null; S.metroPendingKey = null; S.metroBusy = false; S.metroLoading = false;
+            debug.openSchemeById('sch_anchor');
+            const reopened = state.schemes.items[0];
+            assert(S.openSchemeId === 'sch_anchor', 'the anchored selection opens');
+            assert(S.metroGeojson && S.metroKey === debug.currentMetroKey(), 'the layout comes from the anchor, not the builder');
+            assert(!S.metroLoading && !S.metroPendingKey && !S.metroError, 'no layout build starts for an anchored scheme');
+            const reopenedPoint = S.metroGeojson.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === cs3);
+            assert(reopenedPoint && reopenedPoint.geometry.coordinates[0] === reopened.anchor.nodes[cs3][0] && reopenedPoint.geometry.coordinates[1] === reopened.anchor.nodes[cs3][1], 'every stop stays at its stored anchor position');
+            assert(Math.abs(S.editedMarkers[cs1].dx - 0.4) < 1e-9, 'the stop edits load on top of the anchor');
+            assert(S.editedMarkers[cs3] && S.editedMarkers[cs3].autoPlaced === true, 'the auto-placed mark comes back');
+            const reopenedLines = new Set();
+            for (const f of S.metroGeojson.features) for (const l of (f.properties.lines || [])) reopenedLines.add(l.id);
+            assert(reopenedLines.has('TestOp||T1') && reopenedLines.has('TestOp||T2'), 'both routes draw from the anchor');
+        } finally {
+            state.stopDatabase = prevStops;
+            state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+            if (host) host.innerHTML = prevHtml;
+            S.mode = prev.mode; S.selMode = prev.selMode; S.editorProject = prev.project; S.editorUnproject = prev.unproject;
+            S.checked = prev.checked; S.activeSubview = prev.activeSubview;
+            S.metroGeojson = prev.geojson; S.metroKey = prev.key; S.metroError = prev.error; S.metroPendingKey = prev.pending;
+            S.metroBusy = prev.busy; S.metroLoading = prev.loading; S.metroRevision = prev.rev;
+            state.currentUserRole = prevRole;
+        }
+        S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+        state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+        S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+        debug.openSchemeById('master');
+        debug.render();
+        return 'anchor stored on add; reload opens from the anchor; stops and edits stay; builder not called';
+    });
+
     record('Reset all on a selection clears only its overrides and shows master edits at once', () => {
         const debug = window.__schemesDebug;
         const S = debug.state;

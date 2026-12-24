@@ -160,6 +160,10 @@ export function renderMetro(container, geojson, options = {}) {
     x: width / 2 + (lon * kx - cx) * scale,
     y: height / 2 - (lat - cy) * scale,
   });
+  const unproject = (x, y) => ({
+    lon: (((x - width / 2) / scale) + cx) / kx,
+    lat: cy - ((y - height / 2) / scale),
+  });
 
   const root = document.createElement('div');
   root.className = 'metro-svg-wrap';
@@ -1196,7 +1200,7 @@ export function renderMetro(container, geojson, options = {}) {
   });
 
   container.appendChild(root);
-  return { root, svg, tooltip, width, height, project };
+  return { root, svg, tooltip, width, height, project, unproject };
 }
 
 function stopLabel(points, id) {
