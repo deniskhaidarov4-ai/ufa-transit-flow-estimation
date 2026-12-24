@@ -6,7 +6,7 @@
 
 import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
 import { capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
-import { capsuleMarkerGrid } from './routeOrder.js';
+import { capsuleConnectedCells, capsuleMarkerGrid } from './routeOrder.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Capsule and waypoint groups use the same 15° turn steps as the editor's
@@ -731,8 +731,13 @@ export function renderMetro(container, geojson, options = {}) {
     const isEndCapsule = ((p.isEnd || p.terminal) || routeEnd) && !!marks.ends;
     if (!(isTopoNode(items, id) || isEndCapsule)) continue;
     const dotR = 2.3, pad = 2.8;
-    const th = 2 * (pad + dotR);
-    const hh = th / 2;
+    // A capsule cell footprint follows the marker pitch so tilted capsules stay
+    // connected. A constant overlap keeps neighbouring cells fused at every
+    // spacing factor; at the base 8 px pitch this equals the old 10.2 px body.
+    const cellOverlap = (pad + dotR) - slotSpacingPx / 2;
+    const bodyHalf = Math.max(pad + dotR, spacing / 2 + cellOverlap);
+    const th = 2 * bodyHalf;
+    const hh = bodyHalf;
     // A capsule is square-ended when at least one route marker inside it is
     // an end-stop square. With no end marker it stays a regular capsule.
     const endShape = routeEnd;
@@ -760,28 +765,31 @@ export function renderMetro(container, geojson, options = {}) {
     const rx = endShape ? 2.2 : hh;
     let bodyRects = null;
     if (gridInfo && gridCells) {
-      // Draw capsule bodies only around cells that hold a marker. Contiguous
-      // cells in one row share a rect; an empty gap gets no body.
+      // Markers keep their cells. Empty cells between them become white bridge
+      // cells so an H-like or sparse grid still has one capsule body.
+      const occupied = items.map((it) => gridCells.get(it.rid))
+        .filter(Boolean)
+        .map((cell) => ({ row: cell.row, col: cell.col }));
+      const bodyCells = capsuleConnectedCells(occupied);
       const byRow = new Map();
-      items.forEach((it, i) => {
-        const cell = gridCells.get(it.rid);
-        if (!cell) return;
-        if (!byRow.has(cell.row)) byRow.set(cell.row, []);
-        byRow.get(cell.row).push({ col: cell.col, x: xs[i] });
-      });
+      for (const cell of bodyCells) {
+        if (!byRow.has(cell.row)) byRow.set(cell.row, new Set());
+        byRow.get(cell.row).add(cell.col);
+      }
+      const cols = gridInfo.cols || 1;
       const defs = [];
-      for (const [row, arr] of [...byRow.entries()].sort((a, b) => a[0] - b[0])) {
-        arr.sort((a, b) => a.col - b.col);
+      for (const [row, colSet] of [...byRow.entries()].sort((a, b) => a[0] - b[0])) {
+        const colsInRow = [...colSet].sort((a, b) => a - b);
         let runStart = 0;
-        for (let j = 1; j <= arr.length; j++) {
-          if (j < arr.length && arr[j].col === arr[j - 1].col + 1) continue;
-          const run = arr.slice(runStart, j);
-          const rmin = Math.min(...run.map((v) => v.x));
-          const rmax = Math.max(...run.map((v) => v.x));
+        for (let j = 1; j <= colsInRow.length; j++) {
+          if (j < colsInRow.length && colsInRow[j] === colsInRow[j - 1] + 1) continue;
+          const run = colsInRow.slice(runStart, j);
+          const rmin = (run[0] - (cols - 1) / 2) * spacing;
+          const rmax = (run[run.length - 1] - (cols - 1) / 2) * spacing;
           const cy = row * spacing;
           defs.push({
-            x: rmin - (dotR + pad), y: cy - hh,
-            width: Math.max(th, rmax - rmin + 2 * (dotR + pad)), height: th, cy, row,
+            x: rmin - hh, y: cy - hh,
+            width: Math.max(th, rmax - rmin + 2 * hh), height: th, cy, row,
           });
           runStart = j;
         }
@@ -882,10 +890,14 @@ export function renderMetro(container, geojson, options = {}) {
         if (p.bidirectional) glyph.classList.add('is-bidirectional');
         glyph.setAttribute('data-marker-rows', String(capsule.rows || 1));
         if (bodyRects && bodyRects.length > 1) {
-          // Multi-row capsule: one outline around the occupied row runs. The
-          // union removes inner seams; only outer corners are rounded, so the
-          // steps between rows stay straight.
-          const radius = endShape ? 2.2 : hh;
+          // Multi-row capsule: one connected outline around the marker body.
+          // The radius follows the full body so round ends stay circular
+          // instead of turning into flat or squished corners.
+          const minX = Math.min(...bodyRects.map((rd) => rd.x));
+          const minY = Math.min(...bodyRects.map((rd) => rd.y));
+          const maxX = Math.max(...bodyRects.map((rd) => rd.x + rd.width));
+          const maxY = Math.max(...bodyRects.map((rd) => rd.y + rd.height));
+          const radius = endShape ? 2.2 : Math.min(maxX - minX, maxY - minY) / 2;
           const pillGroup = document.createElementNS(SVG_NS, 'path');
           pillGroup.classList.add('metro-stop-pill-group');
           pillGroup.setAttribute('d', roundedRectUnionPath(bodyRects, radius));
@@ -896,17 +908,18 @@ export function renderMetro(container, geojson, options = {}) {
           pillGroup.setAttribute('stroke-linejoin', 'round');
           pillGroup.setAttribute('data-pill-radius', radius.toFixed(2));
           pillGroup.setAttribute('data-pill-rects', bodyRects
-            .map((rd) => [rd.x, rd.y, rd.width, rd.height].map((v) => Number(v).toFixed(3)).join(','))
+            .map((rd) => [rd.x, rd.y, rd.width, rd.height].map((v) => Number(v).toFixed(6)).join(','))
             .join(';'));
           glyph.appendChild(pillGroup);
         } else {
           const rd = bodyRects && bodyRects.length === 1 ? bodyRects[0] : null;
           const body = document.createElementNS(SVG_NS, 'rect');
+          const bodyWidth = rd ? rd.width : len;
           body.setAttribute('x', (rd ? rd.x : centerX - len / 2).toFixed(2));
           body.setAttribute('y', (rd ? rd.y : -hh).toFixed(2));
-          body.setAttribute('width', (rd ? rd.width : len).toFixed(2));
+          body.setAttribute('width', bodyWidth.toFixed(2));
           body.setAttribute('height', th.toFixed(2));
-          body.setAttribute('rx', (endShape ? 2.2 : hh).toFixed(2));
+          body.setAttribute('rx', (endShape ? 2.2 : Math.min(bodyWidth, th) / 2).toFixed(2));
           body.setAttribute('fill', '#ffffff');
           body.setAttribute('stroke', '#212529');
           body.setAttribute('stroke-width', '1.4');

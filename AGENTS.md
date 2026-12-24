@@ -58,9 +58,10 @@ has run untagged builds since `d6ae36d`, so tagging is an owner decision that ha
 - `node --import ./dev/register.mjs dev/checks.mjs` **21/21** model invariants.
 - `node --import ./dev/register.mjs dev/checks/modes.mjs` **10/10** route modes and schema v31–v33.
 - `node --import ./dev/register.mjs dev/checks/track.mjs` **42/42** track editor.
-- `node --import ./dev/register.mjs dev/checks/schemes.mjs` **94/94** scheme library, v41, offset shares,
-  auto-place, anchor build/remove/add/place and missing-stop placement.
-- `node --import ./dev/register.mjs dev/checks/metro.mjs` **40/40** Metro layout renderer and builder.
+- `node --import ./dev/register.mjs dev/checks/schemes.mjs` **95/95** scheme library, v41, offset shares,
+  auto-place, anchor build/remove/add/place and missing-stop placement, connected capsule body
+  and circular multi-row outline.
+- `node --import ./dev/register.mjs dev/checks/metro.mjs` **41/41** Metro layout renderer and builder, including the connected multi-row capsule outline.
 - `node --import ./dev/register.mjs dev/checks/animation.mjs` **9/9**, `dev/checks/animationPanel.mjs` **17/17**.
 - `node --import ./dev/register.mjs dev/checks/i18n.mjs` **10/10** translation keys and phrases.
 - `node --import ./dev/register.mjs dev/checks/validation.mjs` **14/14** payload validation.

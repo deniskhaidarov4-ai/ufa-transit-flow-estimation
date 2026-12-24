@@ -851,8 +851,18 @@ function applyPillOutline(el, rects, radius) {
     el.setAttribute('d', roundedRectUnionPath(rects, radius));
     el.setAttribute('data-pill-radius', Number(radius).toFixed(2));
     el.setAttribute('data-pill-rects', rects
-        .map((r) => [r.x, r.y, r.width, r.height].map((v) => Number(v).toFixed(3)).join(','))
+        .map((r) => [r.x, r.y, r.width, r.height].map((v) => Number(v).toFixed(6)).join(','))
         .join(';'));
+}
+
+function pillOutlineRadius(rects, hasSquare) {
+    if (hasSquare) return 2.2;
+    if (!rects.length) return 0;
+    const minX = Math.min(...rects.map((r) => r.x));
+    const minY = Math.min(...rects.map((r) => r.y));
+    const maxX = Math.max(...rects.map((r) => r.x + r.width));
+    const maxY = Math.max(...rects.map((r) => r.y + r.height));
+    return Math.min(maxX - minX, maxY - minY) / 2;
 }
 
 // A capsule takes its shape from the markers inside it: square-ended when at
@@ -879,8 +889,7 @@ export function syncCapsuleShapes(root) {
         if (pill.classList && pill.classList.contains('metro-stop-pill-group')) {
             const rects = parsePillRects(typeof pill.getAttribute === 'function' ? pill.getAttribute('data-pill-rects') : null);
             if (rects.length) {
-                const height = Math.max(...rects.map((r) => r.height));
-                applyPillOutline(pill, rects, hasSquare ? 2.2 : height / 2);
+                applyPillOutline(pill, rects, pillOutlineRadius(rects, hasSquare));
             } else if (typeof pill.querySelectorAll === 'function') {
                 for (const row of pill.querySelectorAll('.metro-stop-pill-row')) {
                     const height = num(row.getAttribute('height'));
@@ -963,15 +972,18 @@ function applyMetroSpacingEdit(el, editRot) {
     if (pillGroup && shapes.length) {
         const rects = parsePillRects(typeof pillGroup.getAttribute === 'function' ? pillGroup.getAttribute('data-pill-rects') : null);
         if (rects.length) {
+            // Scale the capsule body on both axes with the marker grid, so rows
+            // stay fused and round ends keep their circular shape when tilted.
             const scaled = rects.map((r) => ({
                 x: r.x * ratio,
-                y: (r.y + r.height / 2) * ratio - r.height / 2,
+                y: r.y * ratio,
                 width: r.width * ratio,
-                height: r.height,
+                height: r.height * ratio,
             }));
             const storedRadius = Number(pillGroup.getAttribute('data-pill-radius'));
-            const height = Math.max(...rects.map((r) => r.height));
-            const radius = Number.isFinite(storedRadius) && storedRadius > 0 ? storedRadius : height / 2;
+            const radius = Number.isFinite(storedRadius) && storedRadius > 0
+                ? storedRadius * ratio
+                : pillOutlineRadius(scaled, false);
             applyPillOutline(pillGroup, scaled, radius);
         } else if (typeof pillGroup.querySelectorAll === 'function') {
             for (const row of pillGroup.querySelectorAll('.metro-stop-pill-row')) {
@@ -981,7 +993,8 @@ function applyMetroSpacingEdit(el, editRot) {
                 const cy = (num(row.getAttribute('y')) + h / 2) * ratio;
                 row.setAttribute('x', fmt(cx - (w * ratio) / 2));
                 row.setAttribute('width', fmt(w * ratio));
-                row.setAttribute('y', fmt(cy - h / 2));
+                row.setAttribute('y', fmt(cy - (h * ratio) / 2));
+                row.setAttribute('height', fmt(h * ratio));
             }
         }
         return;

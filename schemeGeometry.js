@@ -858,6 +858,10 @@ export function canRemoveWaypoint(geojson, waypointId) {
 // straight. Only convex corners of an outer loop get an arc; concave steps and
 // hole corners stay sharp, and short edges clamp the corner radius.
 export function roundedRectUnionPath(rects, radius = 0) {
+    // Row runs and scaled columns can differ by tiny float remainders. Snap
+    // edges before the sweep so those slivers never split one body into
+    // disconnected outlines.
+    const snap = (v) => Math.round(v * 1e4) / 1e4;
     const list = (Array.isArray(rects) ? rects : [])
         .map((r) => {
             const x = Number(r && r.x);
@@ -865,13 +869,16 @@ export function roundedRectUnionPath(rects, radius = 0) {
             const w = Number(r && (r.width != null ? r.width : r.w));
             const h = Number(r && (r.height != null ? r.height : r.h));
             if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
-            return { x, y, w, h };
+            const x1 = snap(x), y1 = snap(y);
+            const x2 = snap(x + w), y2 = snap(y + h);
+            if (x2 - x1 <= 1e-6 || y2 - y1 <= 1e-6) return null;
+            return { x: x1, y: y1, x2, y2, w: x2 - x1, h: y2 - y1 };
         })
         .filter(Boolean);
     if (!list.length) return '';
     const charge = Math.max(0, Number(radius) || 0);
-    const xs = [...new Set(list.flatMap((r) => [r.x, r.x + r.w]))].sort((a, b) => a - b);
-    const ys = [...new Set(list.flatMap((r) => [r.y, r.y + r.h]))].sort((a, b) => a - b);
+    const xs = [...new Set(list.flatMap((r) => [r.x, r.x2]))].sort((a, b) => a - b);
+    const ys = [...new Set(list.flatMap((r) => [r.y, r.y2]))].sort((a, b) => a - b);
     if (xs.length < 2 || ys.length < 2) return '';
     const ix = new Map(xs.map((v, i) => [v, i]));
     const iy = new Map(ys.map((v, i) => [v, i]));
@@ -879,8 +886,8 @@ export function roundedRectUnionPath(rects, radius = 0) {
     const ny = ys.length - 1;
     const covered = new Uint8Array(nx * ny);
     for (const r of list) {
-        const i1 = ix.get(r.x), i2 = ix.get(r.x + r.w);
-        const j1 = iy.get(r.y), j2 = iy.get(r.y + r.h);
+        const i1 = ix.get(r.x), i2 = ix.get(r.x2);
+        const j1 = iy.get(r.y), j2 = iy.get(r.y2);
         for (let j = j1; j < j2; j++) {
             for (let i = i1; i < i2; i++) covered[j * nx + i] = 1;
         }
@@ -941,7 +948,7 @@ export function roundedRectUnionPath(rects, radius = 0) {
         }, 0);
         const outer = area2 > 0;
         const turns = [];
-        const radii = [];
+        const convex = [];
         const lens = [];
         for (let i = 0; i < n; i++) {
             const prev = pts[(i + n - 1) % n];
@@ -949,20 +956,22 @@ export function roundedRectUnionPath(rects, radius = 0) {
             const next = pts[(i + 1) % n];
             const cross = (cur[0] - prev[0]) * (next[1] - cur[1]) - (cur[1] - prev[1]) * (next[0] - cur[0]);
             turns.push(cross);
-            radii.push(outer && cross > 1e-9 ? charge : 0);
+            convex.push(outer && cross > 1e-9);
             lens.push(Math.hypot(next[0] - cur[0], next[1] - cur[1]));
         }
-        for (let pass = 0; pass < 4; pass++) {
+        // Use one circular radius for every outer corner. Clamping corners by
+        // different amounts on short edges made neighbouring arcs differ and
+        // turned round capsule ends into egg-shaped ellipses.
+        let cornerRadius = charge;
+        if (outer) {
             for (let i = 0; i < n; i++) {
                 const j = (i + 1) % n;
-                const sum = radii[i] + radii[j];
-                if (sum > lens[i] + 1e-9) {
-                    const k = lens[i] / sum;
-                    radii[i] *= k;
-                    radii[j] *= k;
-                }
+                if (!convex[i] && !convex[j]) continue;
+                const limit = convex[i] && convex[j] ? lens[i] / 2 : lens[i];
+                if (limit < cornerRadius) cornerRadius = limit;
             }
         }
+        const radii = convex.map((isConvex) => (isConvex && cornerRadius > 1e-6 ? cornerRadius : 0));
         const entry = [];
         const exit = [];
         for (let i = 0; i < n; i++) {

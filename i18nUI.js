@@ -2126,7 +2126,7 @@ export const UI_PAIRS = [
     ["ui.schemes.markerRows2","2 rows","2 ряда","code"],
     ["ui.schemes.markerRows3","3 rows","3 ряда","code"],
     ["ui.schemes.markerRows4","4 rows","4 ряда","code"],
-    ["ui.schemes.markerRowsNote","Adds empty rows to the capsule's marker grid (one column per route marker). Markers stay in place; drag them between grid cells with Reorder markers. The capsule wraps only the markers you place, with no empty cells.","Добавляет пустые ряды в сетку маркеров капсулы (один столбец на маркер маршрута). Маркеры остаются на месте; перетаскивайте их между ячейками сетки в режиме «Порядок маркеров». Капсула охватывает только размещённые маркеры, без пустых ячеек.","code"],
+    ["ui.schemes.markerRowsNote","Adds empty rows to the capsule's marker grid (one column per route marker). Markers stay in place; drag them between grid cells with Reorder markers. The capsule wraps all placed markers in one connected body; empty cells inside it stay white.","Добавляет пустые ряды в сетку маркеров капсулы (один столбец на маркер маршрута). Маркеры остаются на месте; перетаскивайте их между ячейками сетки в режиме «Порядок маркеров». Капсула охватывает все размещённые маркеры одной связной формой; пустые ячейки внутри неё остаются белыми.","code"],
     ["ui.schemes.snapCapsule","Reset capsule rotation to 15°","Сбросить поворот капсулы до 15°","code"],
     ["ui.schemes.snapCapsuleTitle","Round this capsule rotation to the nearest 15° step","Округлить поворот этой капсулы до ближайшего шага 15°","code"],
     ["ui.schemes.sectionLineStyles","Line styles","Стили линий","code"],

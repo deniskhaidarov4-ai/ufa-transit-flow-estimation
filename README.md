@@ -57,7 +57,7 @@ node --import ./dev/register.mjs dev/checks.mjs          # 21 model invariants
 node --import ./dev/register.mjs dev/checks/duties.mjs   # the shift planner: rules, blocks, duties, and the real workspace at scale — no browser needed
 node --import ./dev/register.mjs dev/checks/feasibility.mjs   # the planner's one verdict: binding constraint and ranked escapes
 node --import ./dev/register.mjs dev/checks/timeline.mjs      # the planner's bar: run widths, leg colours, boundary-shortened runs, stand kinds, the draft lane and inserting a stand
-node --import ./dev/register.mjs dev/checks/schemes.mjs       # 94 scheme library, v41, anchor and missing-stop checks
+node --import ./dev/register.mjs dev/checks/schemes.mjs       # 95 scheme library, v41, anchor, missing-stop and capsule checks
 node --import ./dev/register.mjs dev/checks/i18n.mjs          # 10 translation checks
 ```
 

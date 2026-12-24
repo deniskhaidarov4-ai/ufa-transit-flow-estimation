@@ -1152,6 +1152,31 @@ check('renderer: builder capsule axes snap to 15° steps and stay on their route
     }
 });
 
+check('renderer: multi-row capsule body stays connected with circular ends', () => {
+    const routes = [{ id: 'R1', label: 'R1', color: '#ff0000' }, { id: 'R2', label: 'R2', color: '#0000ff' }];
+    const gj = {
+        type: 'FeatureCollection',
+        features: [
+            labelPoint('S', 0, 0, { endByRoute: { R1: false, R2: false }, oneWayByRoute: { R1: false, R2: false }, nextStopByRoute: { R1: 'T1', R2: 'T2' } }),
+            labelPoint('T1', 0.01, 0, { routeIds: ['R1'], oneWayByRoute: { R1: false }, endByRoute: { R1: true } }),
+            labelPoint('T2', 0.01, 0.01, { routeIds: ['R2'], oneWayByRoute: { R2: false }, endByRoute: { R2: true } }),
+            lineFeature('S', 'T1', [[0, 0], [0.01, 0]], [routes[0]]),
+            lineFeature('S', 'T2', [[0, 0], [0.01, 0.01]], [routes[1]]),
+        ],
+    };
+    const out = renderSvg(gj, { markerRows: { S: 3 }, markerSlots: { S: { R1: 0, R2: 4 } } });
+    const glyph = out.stops.get('S').glyph;
+    const path = glyph.children.find((c) => hasClass(c, 'metro-stop-pill-group'));
+    assert.ok(path, 'multi-row capsule draws one outline path');
+    const d = path.getAttribute('d');
+    assert.equal((d.match(/M/g) || []).length, 1, 'multi-row capsule body is one connected loop');
+    assert.ok(!/A0 0/.test(d), 'no zero-radius corners in a multi-row capsule');
+    const arcs = [...d.matchAll(/A([\d.]+) ([\d.]+)/g)].map((m) => [m[1], m[2]]);
+    assert.ok(arcs.length >= 4, 'round capsule ends keep their arcs');
+    assert.ok(arcs.every(([rx, ry]) => rx === ry), 'capsule corner arcs stay circular');
+    assert.equal(new Set(arcs.map(([rx]) => rx)).size, 1, 'capsule corners share one circular radius');
+});
+
 check('renderer: a 45° capsule spreads its markers by 1 / max(cos, sin) and lines stay on them', () => {
     const gj = {
         type: 'FeatureCollection',

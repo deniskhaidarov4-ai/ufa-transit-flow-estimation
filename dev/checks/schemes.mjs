@@ -13,7 +13,7 @@ const {
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
 const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
-const { capsuleMarkerGrid } = await import('../../routeOrder.js');
+const { capsuleMarkerGrid, capsuleConnectedCells } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
     nodeBaseOrder, mergeNodeOrder, applyNodeOrdersToGeojson, migrateChainOrdersToNodeOrders,
@@ -755,6 +755,37 @@ check('scheme editor: edit identity is per scheme and sanitises stored values', 
     assert.deepEqual(twoRows.positions.slice(5).map((p) => [p.x, p.y]), [[-2, 1], [-1, 1], [0, 1], [1, 1], [2, 1]], 'extra rows add empty cells below');
     assert.deepEqual(capsuleMarkerGrid(4, 4).rowCounts, [4, 4, 4, 4], 'four markers in four rows make a 4x4 grid');
     assert.equal(capsuleMarkerGrid(1, 3).rows, 3, 'the row setting still defines the grid rows');
+    const componentsOf = (cells) => {
+        const keys = new Set(cells.map((c) => `${c.row},${c.col}`));
+        const seen = new Set();
+        let count = 0;
+        for (const key of keys) {
+            if (seen.has(key)) continue;
+            count++;
+            const stack = [key];
+            seen.add(key);
+            while (stack.length) {
+                const [r, c] = stack.pop().split(',').map(Number);
+                for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+                    const next = `${r + dr},${c + dc}`;
+                    if (keys.has(next) && !seen.has(next)) { seen.add(next); stack.push(next); }
+                }
+            }
+        }
+        return count;
+    };
+    const hBars = capsuleConnectedCells([
+        { row: 0, col: 0 }, { row: 1, col: 0 }, { row: 2, col: 0 },
+        { row: 0, col: 2 }, { row: 1, col: 2 }, { row: 2, col: 2 },
+    ]);
+    assert.equal(componentsOf(hBars), 1, 'H-like marker bars join into one capsule body');
+    assert.equal(hBars.length, 7, 'one empty middle cell bridges the H bars');
+    assert.ok(hBars.some((c) => c.row === 1 && c.col === 1), 'the bridge sits on the middle row between the bars');
+    assert.ok(hBars.some((c) => c.row === 0 && c.col === 0) && hBars.some((c) => c.row === 2 && c.col === 2), 'placed marker cells stay in the body');
+    const diagonal = capsuleConnectedCells([{ row: 0, col: 0 }, { row: 2, col: 2 }]);
+    assert.equal(componentsOf(diagonal), 1, 'diagonally separated markers join into one body');
+    assert.equal(diagonal.length, 5, 'a two-step diagonal gets three white bridge cells');
+    assert.deepEqual(capsuleConnectedCells([]), [], 'an empty grid has no body cells');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1, R3: 2 }, 'R1', 2), { R1: 2, R2: 1, R3: 0 }, 'dropping on an occupied slot swaps the markers');
     assert.deepEqual(moveMarkerSlot({ R1: 0, R2: 1 }, 'R1', 3), { R1: 3, R2: 1 }, 'dropping on an empty slot leaves a gap');
 });
@@ -1191,6 +1222,23 @@ check('scheme editor: multi-row capsule outline keeps inter-row steps straight',
     const square = roundedRectUnionPath(rects, 2.2);
     assert.equal((square.match(/A/g) || []).length, 5, 'square-ended capsule keeps all outer corners with the small radius');
     assert.ok(square.includes('A2.2 2.2'), 'small corner radius is applied');
+
+    // Near-equal float edges must not open a hairline slit that splits H-like
+    // row runs into separate loops, and every outer corner keeps one circular
+    // radius so the capsule ends do not turn into ellipses.
+    const nearRects = [
+        { x: -32.813, y: -5.1, width: 10.2, height: 10.2 },
+        { x: -14.338, y: -5.1, width: 10.2, height: 10.2 },
+        { x: -32.813, y: 4.138, width: 28.675, height: 10.2 },
+        { x: -32.813, y: 13.375, width: 10.2, height: 10.2 },
+        { x: -14.338, y: 13.375, width: 10.2, height: 10.2 },
+    ];
+    const joined = roundedRectUnionPath(nearRects, 20);
+    assert.equal((joined.match(/M/g) || []).length, 1, 'near-equal row edges stay one connected outline');
+    const joinedArcs = [...joined.matchAll(/A([\d.]+) ([\d.]+)/g)].map((m) => [m[1], m[2]]);
+    assert.ok(joinedArcs.length >= 8, 'H-like body keeps an arc on every outer corner');
+    assert.ok(joinedArcs.every(([rx, ry]) => rx === ry), 'every capsule corner arc is circular');
+    assert.equal(new Set(joinedArcs.map(([rx]) => rx)).size, 1, 'all outer corners share one radius');
 });
 
 check('scheme editor: tilted capsules spread their markers and pill by the trig factor', () => {
@@ -1278,6 +1326,66 @@ check('scheme editor: tilted capsules spread their markers and pill by the trig 
     assert.ok(Math.abs(Number(wpDotA.getAttribute('cx')) + 4 * Math.SQRT2) < 0.05, 'first waypoint marker spreads to the left');
     assert.ok(Math.abs(Number(wpDotB.getAttribute('cx')) - 4 * Math.SQRT2) < 0.05, 'second waypoint marker spreads to the right');
     assert.equal(wpEdge.getAttribute('points'), '46,54 150,50', 'waypoint edge endpoint moves to the spread marker');
+});
+
+check('scheme editor: tilted multi-row capsule body stays fused with circular corners', () => {
+    const fakeNode = (tag, attrs = {}, classes = [], parent = null) => {
+        const node = {
+            tagName: tag,
+            attrs: { ...attrs },
+            classes: [...classes],
+            children: [],
+            parentNode: parent,
+            classList: {
+                contains: (name) => node.classes.includes(name),
+                add: (name) => { if (!node.classes.includes(name)) node.classes.push(name); },
+                remove: (name) => { node.classes = node.classes.filter((c) => c !== name); },
+            },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        };
+        return node;
+    };
+    const group = fakeNode('g', {
+        'data-stop-id': 'S',
+        'transform': 'translate(100 100) rotate(90)',
+        'data-slot-axis': '90',
+        'data-slot-spacing': '8',
+        'data-slot-base-spacing': '8',
+    }, ['metro-stop']);
+    const pill = fakeNode('path', {
+        'class': 'metro-stop-pill-group',
+        'data-pill-radius': '5.10',
+        'data-pill-rects': '-25.1,-5.1,26.2,10.2;-25.1,2.9,26.2,10.2',
+    }, ['metro-stop-pill-group'], group);
+    const dotA = fakeNode('circle', { 'data-route-id': 'R1', 'data-slot-index': '0', cx: '-4', cy: '0', r: '2.3' }, ['metro-stop-dot'], group);
+    const dotB = fakeNode('circle', { 'data-route-id': 'R2', 'data-slot-index': '1', cx: '4', cy: '8', r: '2.3' }, ['metro-stop-dot'], group);
+    group.children = [pill, dotA, dotB];
+    group.querySelectorAll = (sel) => (sel === '[data-route-id]' ? group.children.filter((c) => c.getAttribute('data-route-id')) : []);
+    group.querySelector = (sel) => (sel === '.metro-stop-pill-group' ? pill : null);
+    const root = {
+        querySelectorAll(sel) {
+            if (sel === '.scheme-stop, .metro-stop') return [group];
+            if (sel === '.metro-stop-pill-group') return [pill];
+            return [];
+        },
+        querySelector() { return null; },
+    };
+    applyEditsToSvg(root, { S: { rotation: 30 } });
+    const rects = pill.getAttribute('data-pill-rects').split(';')
+        .map((part) => part.split(',').map(Number))
+        .map(([x, y, width, height]) => ({ x, y, width, height }));
+    assert.equal(rects.length, 2, 'both capsule rows stay in the body');
+    assert.ok(rects[0].y + rects[0].height > rects[1].y + 0.5, 'rotated capsule rows overlap instead of splitting apart');
+    assert.ok(rects[0].height > 10.2, 'capsule row thickness grows with the tilted marker spacing');
+    const d = pill.getAttribute('d');
+    assert.equal((d.match(/M/g) || []).length, 1, 'rotated capsule outline is one loop');
+    const pillArcs = [...d.matchAll(/A([\d.]+) ([\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    assert.ok(pillArcs.length >= 4, 'rotated capsule keeps its end arcs');
+    assert.ok(pillArcs.every(([rx, ry]) => rx === ry), 'rotated capsule arcs stay circular');
+    assert.equal(new Set(pillArcs.map(([rx]) => rx)).size, 1, 'rotated capsule corners share one radius');
 });
 
 check('scheme editor: capsule rotation reset snaps the total angle to 15° steps', () => {

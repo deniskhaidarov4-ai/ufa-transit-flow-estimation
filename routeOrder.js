@@ -380,3 +380,116 @@ export function capsuleMarkerGrid(count, rowsWanted = 1) {
         positions, rowDefs,
     };
 }
+
+// One capsule body must stay in one piece even when marker cells are sparse.
+// Take the occupied grid cells and add empty bridge cells until all occupied
+// cells belong to one 4-connected component. Bridge cells carry no marker, so
+// they show as white spots inside the capsule. Shortest bridges win; ties go
+// to the bridge nearest the marker centre of mass, which keeps an H-like grid
+// joined through its middle row.
+export function capsuleConnectedCells(cells = []) {
+    const keyOf = (row, col) => `${row},${col}`;
+    const byKey = new Map();
+    for (const cell of Array.isArray(cells) ? cells : []) {
+        const row = Math.round(Number(cell && cell.row));
+        const col = Math.round(Number(cell && cell.col));
+        if (!Number.isFinite(row) || !Number.isFinite(col) || row < 0 || col < 0) continue;
+        byKey.set(keyOf(row, col), { row, col });
+    }
+    if (byKey.size <= 1) {
+        return [...byKey.values()].sort((a, b) => a.row - b.row || a.col - b.col);
+    }
+    const centerOf = () => {
+        const list = [...byKey.values()];
+        return {
+            row: list.reduce((sum, cell) => sum + cell.row, 0) / list.length,
+            col: list.reduce((sum, cell) => sum + cell.col, 0) / list.length,
+        };
+    };
+    const components = () => {
+        const seen = new Set();
+        const out = [];
+        for (const start of [...byKey.keys()].sort()) {
+            if (seen.has(start)) continue;
+            const comp = [];
+            const stack = [start];
+            seen.add(start);
+            while (stack.length) {
+                const cur = stack.pop();
+                comp.push(cur);
+                const cell = byKey.get(cur);
+                for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+                    const nextKey = keyOf(cell.row + dr, cell.col + dc);
+                    if (byKey.has(nextKey) && !seen.has(nextKey)) {
+                        seen.add(nextKey);
+                        stack.push(nextKey);
+                    }
+                }
+            }
+            out.push(comp.sort());
+        }
+        return out;
+    };
+    const pathBetween = (a, b, horizontalFirst) => {
+        const out = [];
+        const stepCol = b.col === a.col ? 0 : (b.col > a.col ? 1 : -1);
+        const stepRow = b.row === a.row ? 0 : (b.row > a.row ? 1 : -1);
+        let row = a.row;
+        let col = a.col;
+        if (horizontalFirst) {
+            while (col !== b.col) { col += stepCol; out.push({ row, col }); }
+            while (row !== b.row) { row += stepRow; out.push({ row, col }); }
+        } else {
+            while (row !== b.row) { row += stepRow; out.push({ row, col }); }
+            while (col !== b.col) { col += stepCol; out.push({ row, col }); }
+        }
+        return out;
+    };
+    let comps = components();
+    let guard = 0;
+    while (comps.length > 1 && guard++ < 10000) {
+        const center = centerOf();
+        let best = null;
+        for (let ci = 0; ci < comps.length; ci++) {
+            for (let cj = ci + 1; cj < comps.length; cj++) {
+                for (const ak of comps[ci]) {
+                    for (const bk of comps[cj]) {
+                        const a = byKey.get(ak);
+                        const b = byKey.get(bk);
+                        const distance = Math.abs(a.row - b.row) + Math.abs(a.col - b.col);
+                        for (const horizontalFirst of [true, false]) {
+                            const path = pathBetween(a, b, horizontalFirst);
+                            let nearest = Infinity;
+                            for (const cell of path.length ? path : [a]) {
+                                const d = Math.hypot(cell.row - center.row, cell.col - center.col);
+                                if (d < nearest) nearest = d;
+                            }
+                            const score = [distance, nearest, path.length, a.row, a.col, b.row, b.col, horizontalFirst ? 0 : 1];
+                            let better = !best;
+                            if (!better) {
+                                for (let i = 0; i < score.length; i++) {
+                                    if (Math.abs(score[i] - best.score[i]) < 1e-9) continue;
+                                    better = score[i] < best.score[i];
+                                    break;
+                                }
+                            }
+                            if (better) best = { path, score };
+                        }
+                    }
+                }
+            }
+        }
+        if (!best) break;
+        let added = false;
+        for (const cell of best.path) {
+            const key = keyOf(cell.row, cell.col);
+            if (!byKey.has(key)) {
+                byKey.set(key, cell);
+                added = true;
+            }
+        }
+        if (!added) break;
+        comps = components();
+    }
+    return [...byKey.values()].sort((a, b) => a.row - b.row || a.col - b.col);
+}
