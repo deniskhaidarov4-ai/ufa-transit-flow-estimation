@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { SCHEMA_VERSION } from '../../state.js';
 import {
     TRANSIT_MODES, DEFAULT_TRANSIT_MODE, MODE_LABELS, MODE_GEOMETRY_GROUP,
-    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked, stopTypeForMode
+    isTransitMode, normalizeMode, modeLabel, modeGeometryGroup, routeModeLocked, stopTypeForMode, modePillHtml
 } from '../../transitModes.js';
 import { migrateWorkspacePayload, migrationVersions } from '../../workspaceMigrations.js';
 import {
@@ -81,6 +81,20 @@ check('normalizeMode keeps a valid mode and repairs junk to bus', () => {
     assert.equal(modeLabel('junk'), 'Bus');
     assert.equal(modeGeometryGroup('unknown'), 'road');
     return 'valid modes kept, every junk form becomes bus, normaliser is idempotent';
+});
+
+check('a route mode pill shows the mode key and label; junk becomes Bus', () => {
+    const bus = modePillHtml('bus');
+    assert.match(bus, /class="mode-badge"/);
+    assert.match(bus, /data-mode-key="bus"/);
+    assert.match(bus, />Bus</);
+    const tram = modePillHtml('tram');
+    assert.match(tram, /data-mode-key="tram"/);
+    assert.match(tram, />Tram</);
+    const junk = modePillHtml('junk');
+    assert.match(junk, /data-mode-key="bus"/);
+    assert.match(junk, />Bus</);
+    return 'pill shows the mode key and translated label; junk becomes Bus';
 });
 
 check('a vehicle model carries mode bus by default and keeps a valid one', () => {

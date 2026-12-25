@@ -337,6 +337,7 @@
         <div class="control-group">
             <div class="route-selector">
                 <select id="routeSelect"></select>
+                <span id="routeSelectMode" class="route-select-mode" hidden></span>
                 <button id="deselectRouteBtn" class="action-btn secondary" title="Deselect Route" data-i18n-title="sidebar.deselectRouteTitle">✖</button>
                 <button id="newRouteBtn" class="action-btn">➕</button>
             </div>
@@ -466,6 +467,7 @@
                     <div class="subview-route-bar" id="routesSubviewRouteBar">
                         <label class="field-label" for="routesSubviewRoute">Route</label>
                         <select id="routesSubviewRoute" data-subview-route-group="routes"></select>
+                        <span id="routesSubviewRouteMode" class="route-select-mode" hidden></span>
                         <span class="hint small" id="routesSubviewRouteNote"></span>
                     </div>
 
@@ -766,7 +768,7 @@
                                     </div>
                                     <div id="schemeEditorAddRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
                                         <label class="scheme-field-label" for="schemeEditorAddRouteSelect" data-i18n="ui.schemes.addRoutePick">Pick a route</label>
-                                        <select id="schemeEditorAddRouteSelect" aria-label="Pick a route" data-i18n-aria-label="ui.schemes.addRoutePick"></select>
+                                        <div class="route-select-line"><select id="schemeEditorAddRouteSelect" aria-label="Pick a route" data-i18n-aria-label="ui.schemes.addRoutePick"></select><span id="schemeEditorAddRouteMode" class="route-select-mode" hidden></span></div>
                                         <div class="scheme-edit-row">
                                             <button type="button" class="scenario-btn is-primary" id="schemeEditorAddRouteConfirm" data-i18n="ui.schemes.addRouteConfirm">Add selected route</button>
                                             <button type="button" class="scenario-btn" id="schemeEditorAddRouteCancel" data-i18n="ui.schemes.cancel">Cancel add</button>
@@ -775,7 +777,7 @@
                                     </div>
                                     <div id="schemeEditorRemoveRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
                                         <label class="scheme-field-label" for="schemeEditorRemoveRouteSelect" data-i18n="ui.schemes.removeRoutePick">Pick a route to remove</label>
-                                        <select id="schemeEditorRemoveRouteSelect" aria-label="Pick a route to remove" data-i18n-aria-label="ui.schemes.removeRoutePick"></select>
+                                        <div class="route-select-line"><select id="schemeEditorRemoveRouteSelect" aria-label="Pick a route to remove" data-i18n-aria-label="ui.schemes.removeRoutePick"></select><span id="schemeEditorRemoveRouteMode" class="route-select-mode" hidden></span></div>
                                         <div class="scheme-edit-row">
                                             <button type="button" class="scenario-btn is-primary" id="schemeEditorRemoveRouteConfirm" data-i18n="ui.schemes.removeRouteConfirm">Remove selected route</button>
                                             <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteCancel" data-i18n="ui.schemes.removeRouteCancel">Cancel remove</button>
@@ -1039,7 +1041,7 @@
                             <div id="chartsMeta" class="view-note">Pick a route, a leg and a period, then choose one chart. Nothing is drawn until you ask for it.</div>
                         </header>
                         <div class="charts-controls">
-                            <label>Route<select id="chartRouteSelect" onchange="chartRouteChanged()"></select></label>
+                            <label>Route<span class="route-select-line"><select id="chartRouteSelect" onchange="chartRouteChanged()"></select><span id="chartRouteMode" class="route-select-mode" hidden></span></span></label>
                             <label>Leg<select id="chartLegSelect"></select></label>
                             <label>Period<select id="chartPeriodSelect"></select></label>
                         </div>
@@ -1246,7 +1248,7 @@
                         <p class="view-note">The department's own counts against this model's projection, route by route. This is validation, not
                             calibration: agreement here does not tune a single number, and a mismatch is reported rather than absorbed.</p>
                         <div class="obs-entry">
-                            <label>Route <select id="obsRouteSelect"></select></label>
+                            <label>Route <span class="route-select-line"><select id="obsRouteSelect"></select><span id="obsRouteMode" class="route-select-mode" hidden></span></span></label>
                             <button id="obsOpenEditorBtn" type="button" class="action-btn secondary small">📝 Enter or edit observed loads</button>
                         </div>
                         <p class="hint small" style="margin: 4px 0 8px;">One row per departure and stop: leg, stop, departure, the department's 1–5 level (5+ means people were left behind), and — when counted — boardings and alightings.</p>

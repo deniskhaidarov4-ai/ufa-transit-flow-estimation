@@ -23,7 +23,8 @@ import { routeTitle } from './routeIdentity.js';
 import { buildRouteProfile, routeSpeed } from './routeProfile.js';
 
 import { getSegmentGeometry } from './api.js';
-import { isCustomGeometryMode } from './transitModes.js';
+import { isCustomGeometryMode, normalizeMode, modePillHtml } from './transitModes.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 import { customRoutePathResolver } from './trackCurves.js';
 
 import { computePlaces } from './places.js';
@@ -4437,10 +4438,12 @@ function renderAddRoutePicker() {
         const prev = select.value;
         select.innerHTML = choose.map((r) => {
             const ref = routeRefFor(r.op, r.name, r.route);
-            return `<option value="${esc(ref.uid)}">${esc(r.op)} · ${esc(ref.name)}</option>`;
+            const mode = normalizeMode(r.route && r.route.mode);
+            return `<option value="${esc(ref.uid)}" data-mode="${esc(mode)}">${esc(r.op)} · ${esc(ref.name)}</option>`;
         }).join('');
         if (choose.some((r) => routeRefFor(r.op, r.name, r.route).uid === prev)) select.value = prev;
         select.hidden = choose.length === 0;
+        bindRouteSelectModePill(select, document.getElementById('schemeEditorAddRouteMode'));
     }
     if (confirm) confirm.disabled = choose.length === 0;
     if (empty) empty.hidden = choose.length > 0;
@@ -4464,6 +4467,7 @@ function selectionRouteEntries() {
             key: key || ref.key || '',
             name: row ? row.name : (ref.name || ref.key || ref.uid),
             op: row ? row.op : (ref.op || ''),
+            mode: row && row.route ? normalizeMode(row.route.mode) : '',
             missing: !row,
         });
     }
@@ -4504,10 +4508,12 @@ function renderRemoveRoutePicker() {
             const label = entry.missing
                 ? t('ui.schemes.missingRouteOption', { name: entry.name })
                 : `${entry.op ? `${entry.op} · ` : ''}${entry.name}`;
-            return `<option value="${esc(entry.uid)}">${esc(label)}</option>`;
+            const modeAttr = entry.mode ? ` data-mode="${esc(entry.mode)}"` : '';
+            return `<option value="${esc(entry.uid)}"${modeAttr}>${esc(label)}</option>`;
         }).join('');
         if (entries.some((entry) => entry.uid === prev)) select.value = prev;
         select.hidden = entries.length === 0;
+        bindRouteSelectModePill(select, document.getElementById('schemeEditorRemoveRouteMode'));
     }
     if (confirm) confirm.disabled = entries.length === 0;
     if (empty) empty.hidden = entries.length > 0;
@@ -6608,7 +6614,7 @@ function controlsHtml() {
 
     <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
 
-      <select id="schemeThermoSel" aria-label="Thermometer route"></select>
+      <div class="route-select-line"><select id="schemeThermoSel" aria-label="Thermometer route"></select><span id="schemeThermoMode" class="route-select-mode" hidden></span></div>
 
       <label><input type="checkbox" id="schemeCollapse" checked> Collapse same-place stops, line limited to end stops</label>
 
@@ -6996,7 +7002,7 @@ function editorLineStyleRowsHtml() {
         const color = normalizeRouteColor(r.color) || '0d6efd';
         const picked = S.colorFocusKey === r.key ? ' is-color-target' : '';
         return `<div class="scheme-route-row${picked}" data-editor-route-row="${esc(r.key)}">`
-            + `<span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>`
+            + `<span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b>${modePillHtml(r.route && r.route.mode)}</span>`
             + `<label class="scheme-route-color-label"><span>${esc(t('ui.schemes.color'))}</span>`
             + `<input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(color)}" aria-label="${esc(t('ui.schemes.routeColorAria', { name: r.name }))}"${locked}></label>`
             + `${routeStyleControlHtml(r)}</div>`;
@@ -7039,7 +7045,7 @@ function routeRowHtml(r, destByKey) {
       <div class="scheme-route-row${expanded ? ' is-expanded' : ''}" data-scheme-route-row="${esc(r.key)}">
         <span class="scheme-route-swatch" style="background:#${esc(color)}" aria-hidden="true"></span>
         <div class="scheme-route-summary">
-          <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+          <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b>${modePillHtml(r.route && r.route.mode)}</label>
           ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
         </div>
         <span class="scheme-route-style-label">${esc(styleLabel)}${perSegment ? ' · split' : ''}</span>
@@ -7151,9 +7157,13 @@ function renderThermoOptions() {
 
     }
 
-    sel.innerHTML = rows.map((r) => `<option value="${esc(r.key)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`).join('');
+    sel.innerHTML = rows.map((r) => {
+        const mode = normalizeMode(r.route && r.route.mode);
+        return `<option value="${esc(r.key)}" data-mode="${esc(mode)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`;
+    }).join('');
 
     if (S.thermoKey) sel.value = S.thermoKey;
+    bindRouteSelectModePill(sel, document.getElementById('schemeThermoMode'));
 
 }
 

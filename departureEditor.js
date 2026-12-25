@@ -35,6 +35,8 @@ import { endStopIds } from './stopDwell.js';
 import { timeToMinutes, minutesToTime, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { openScheduleEditor } from './scheduleEditor.js';
 import { routeTitle } from './routeIdentity.js';
+import { normalizeMode } from './transitModes.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 
 // A guard on what the DOM is asked to build: the model allows 2000 departures per direction, and a
 // table of 2000 inputs is not an editor. Above this the pane keeps the paste path and refuses to
@@ -461,7 +463,8 @@ function renderDepartures(draft, ui) {
 
     const routeOptions = draft.routes.map(r => {
         const k = r.opKey + '||' + r.routeKey;
-        return '<option value="' + escapeHtml(k) + '"' + (k === key ? ' selected' : '') + '>' + escapeHtml(r.label) + '</option>';
+        const mode = r.route ? normalizeMode(r.route.mode) : '';
+        return '<option value="' + escapeHtml(k) + '" data-mode="' + escapeHtml(mode) + '"' + (k === key ? ' selected' : '') + '>' + escapeHtml(r.label) + '</option>';
     }).join('');
 
     const legRows = legs.length ? legs.map(leg => {
@@ -509,6 +512,7 @@ function renderDepartures(draft, ui) {
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="field-label" for="departureRouteSelect">Route</label>
             <select id="departureRouteSelect" style="min-width:240px;">${routeOptions}</select>
+            <span id="departureRouteMode" class="route-select-mode" hidden></span>
             <span class="hint small">${escapeHtml(serviceModeText(current.spec.mode))} · ${escapeHtml(summarySlots(current.slots, current.spec))}</span>
         </div>
         <div class="field-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#f6f7f9;padding:6px 8px;border-radius:6px;margin:4px 0;">
@@ -681,11 +685,17 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (cell) { try { cell.focus({ preventScroll: false }); } catch (e) { cell.focus(); } }
     }
 
+    function syncRouteModePill() {
+        bindRouteSelectModePill(ui.body.querySelector('#departureRouteSelect'), ui.body.querySelector('#departureRouteMode'));
+    }
+
     function redraw(focusIndex = null) {
         ui.refresh();
+        syncRouteModePill();
         if (focusIndex != null) focusCell(focusIndex);
         refreshStatus();
     }
+    syncRouteModePill();
 
     function refreshStatus() {
         const line = ui.body.querySelector('#departureStatus');

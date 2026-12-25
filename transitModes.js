@@ -45,6 +45,20 @@ export function modeLabel(value) {
     return t('mode.' + key) || MODE_LABELS[key];
 }
 
+// One HTML mode pill, shared by every route selector and route list. A native
+// <select> cannot hold markup, so selectors show this pill beside the control.
+export function modePillHtml(value) {
+    const key = normalizeMode(value);
+    const label = modeLabel(key);
+    const title = t('sidebar.routeModeTitle', { mode: label });
+    const esc = (text) => String(text)
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    return `<span class="mode-badge" data-mode-key="${key}" title="${esc(title)}">${esc(label)}</span>`;
+}
+
 export function modeGeometryGroup(value) {
     return MODE_GEOMETRY_GROUP[normalizeMode(value)];
 }

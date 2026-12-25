@@ -22,7 +22,7 @@ import { routeCycleMinutes, serviceDayWindow } from './vehiclePositions.js';
 import { routeDwell, describeDwell, setStopDwell, DEFAULT_DWELL_MINUTES, MAX_DWELL_MINUTES, stopsMarkedAsEnd } from './stopDwell.js';
 import { SLOT_MINUTES, MINUTES_PER_DAY, timeToMinutes, minutesToTime, clockOfDay, DEFAULT_FLAT_WINDOW } from './demandProfiles.js';
 import { findVehicle, resolveService, vehiclesForMode, defaultVehicleForMode, vehicleModeProblem } from './operatingModel.js';
-import { modeLabel } from './transitModes.js';
+import { modeLabel, modePillHtml } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
 import { routeTitle } from './routeIdentity.js';
 import { buildScheduleDiagram } from './dutyTimeline.js';
@@ -1126,6 +1126,7 @@ function renderSchedule(draft) {
         const described = draft.routeState[key] && draft.routeState[key].service ? ' •' : '';
         return `<button class="pattern-row ${key === draft.selectedKey ? 'active' : ''}" data-act="select-route" data-key="${escapeHtml(key)}">
             <span class="pattern-name">${escapeHtml(routeTitle(r.route, r.routeKey))}${described}</span>
+            ${modePillHtml(r.route && r.route.mode)}
             <span class="pattern-badge dim">${escapeHtml(r.opKey)}</span>
         </button>`;
     }).join('');
@@ -1163,7 +1164,7 @@ function renderSchedule(draft) {
         </aside>
 
         <section class="editor-col-right">
-            <div class="editor-col-title">${escapeHtml(routeTitle(entry.route, entry.routeKey))} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
+            <div class="editor-col-title">${escapeHtml(routeTitle(entry.route, entry.routeKey))}${modePillHtml(entry.route && entry.route.mode)} — <span class="dim">${escapeHtml(entry.opKey)}</span></div>
 
             <div class="editor-btn-row" style="margin-bottom:4px;background:#f6f7f9;padding:6px 8px;border-radius:6px;">
                 <label class="field-label">Save for</label>

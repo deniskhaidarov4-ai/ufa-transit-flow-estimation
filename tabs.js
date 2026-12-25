@@ -47,6 +47,7 @@ import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
 import { escapeHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { resolveService } from './operatingModel.js';
 import { normalizeMode } from './transitModes.js';
@@ -1501,6 +1502,7 @@ function renderObservedVsPredicted(data) {
             select.dataset.sig = sig;
             if (current && choices.some((c) => c.key === current)) select.value = current;
         }
+        bindRouteSelectModePill(select, document.getElementById('obsRouteMode'));
     }
     const button = document.getElementById('obsOpenEditorBtn');
     if (button && !_obsEditorBound) {
@@ -1857,7 +1859,7 @@ export function vehicleFleetHtml(fleet, filter = VEHICLE_FILTER) {
     }
     const filtersHtml = `<div class='fleet-filters' style='display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 0 8px;'>
         <label class='hint small'>Operator<select data-vehicle-filter='op' aria-label='Filter the fleet by operator' style='display:block;margin-top:2px;max-width:16rem;'>${opOptions.join('')}</select></label>
-        <label class='hint small'>Route<select data-vehicle-filter='route' aria-label='Filter the fleet by route' style='display:block;margin-top:2px;max-width:20rem;'>${routeOptions.join('')}</select></label>
+        <label class='hint small'>Route<span class='route-select-line' style='margin-top:2px;max-width:20rem;'><select data-vehicle-filter='route' aria-label='Filter the fleet by route'>${routeOptions.join('')}</select><span id='fleetRouteFilterMode' class='route-select-mode' hidden></span></span></label>
         <span class='hint small'>${ordered.length} of ${rows.length} bus${rows.length === 1 ? '' : 'es'} shown</span>
     </div>`;
     if (!ordered.length) {
@@ -1925,6 +1927,7 @@ function renderVehicleTable(data) {
         return;
     }
     host.innerHTML = vehicleFleetHtml(fleet);
+    bindRouteSelectModePill(host.querySelector("[data-vehicle-filter='route']"), host.querySelector('#fleetRouteFilterMode'));
     // One order, one repaint: the click sets the same state the render reads, so no second ordering
     // exists anywhere and aria-sort moves with the arrow.
     host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
@@ -4634,7 +4637,9 @@ export function renderSubviewRouteBar() {
         if (!names.length) continue;
         options.push(`<optgroup label="${escapeHtml(opKey)}">`);
         for (const routeKey of names) {
-            options.push(`<option value="${escapeHtml(`${opKey}||${routeKey}`)}">${escapeHtml(routeKey)}</option>`);
+            const route = routes[routeKey];
+            const mode = route ? normalizeMode(route.mode) : '';
+            options.push(`<option value="${escapeHtml(`${opKey}||${routeKey}`)}"${mode ? ` data-mode="${escapeHtml(mode)}"` : ''}>${escapeHtml(routeKey)}</option>`);
         }
         options.push('</optgroup>');
     }
@@ -4652,12 +4657,14 @@ export function renderSubviewRouteBar() {
     if (!options.length) {
         select.innerHTML = '<option value="">no routes in this workspace</option>';
         select.disabled = true;
+        bindRouteSelectModePill(select, document.getElementById('routesSubviewRouteMode'));
         if (note) note.textContent = 'Add a route to choose one.';
         return subview;
     }
     select.disabled = false;
     select.innerHTML = options.join('');
     if (wanted) select.value = wanted;
+    bindRouteSelectModePill(select, document.getElementById('routesSubviewRouteMode'));
     if (note) {
         note.textContent = remembered
             ? 'this view remembers its own route, and the map follows it while you are here'
@@ -5393,6 +5400,7 @@ function _ensureChartSelectors(data) {
         routeSel.dataset.sig = sig;
         if (current && choices.some((c) => c.key === current)) routeSel.value = current;
     }
+    bindRouteSelectModePill(routeSel, document.getElementById('chartRouteMode'));
     const periodSel = document.getElementById('chartPeriodSelect');
     if (periodSel && !periodSel.dataset.ready) {
         periodSel.innerHTML = periodChoices()

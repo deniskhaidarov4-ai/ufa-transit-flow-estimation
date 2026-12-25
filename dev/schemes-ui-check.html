@@ -968,6 +968,11 @@ async function run() {
         assert(options.includes('rt_test_t2') && options.includes('rt_test_o1'), 'the picker lists routes outside the selection');
         assert(!options.includes('rt_test_t1'), 'the picker hides routes already in the selection');
         const select = document.getElementById('schemeEditorAddRouteSelect');
+        const selectMode = select.selectedOptions[0] && select.selectedOptions[0].getAttribute('data-mode');
+        assert(selectMode === 'tram', 'each picker option carries its route mode');
+        const addModePill = document.getElementById('schemeEditorAddRouteMode');
+        assert(addModePill.querySelector('.mode-badge[data-mode-key="tram"]'), 'the picker shows the selected route mode pill');
+        assert(document.querySelector('#schemeRouteList .scheme-route-row .mode-badge[data-mode-key="tram"]'), 'the route checklist rows show the route mode pill');
         select.value = 'rt_test_t2';
         document.getElementById('schemeEditorAddRouteConfirm').click();
         assert(picker.hidden === true, 'adding a route closes the picker');
@@ -1256,6 +1261,7 @@ async function run() {
             assert(!opts.includes('rt_test_o1'), 'the picker hides routes outside the selection');
             select.value = 'rt_test_t2';
             select.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(document.querySelector('#schemeEditorRemoveRouteMode .mode-badge[data-mode-key="tram"]'), 'the remove picker shows the route mode pill');
             assert(document.getElementById('schemeEditorRemoveRouteWarn').hidden === true, 'a live route needs no missing warning');
             document.getElementById('schemeEditorRemoveRouteConfirm').click();
             assert(picker.hidden === true, 'removing a route closes the picker');

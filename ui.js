@@ -1,6 +1,7 @@
 import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes } from './map.js';
 import { modeLabel, normalizeMode } from './transitModes.js';
+import { syncRouteSelectModePill } from './routeModePill.js';
 import { routeTitle } from './routeIdentity.js';
 import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
 import { t, applyI18n } from './i18n.js';
@@ -70,6 +71,7 @@ export function updateUI(options = {}) {
             } 
             select.appendChild(group); 
         }
+        syncRouteSelectModePill(select, document.getElementById('routeSelectMode'));
     }
     
     const tree = document.getElementById('visibilityTree');
@@ -202,6 +204,7 @@ function repaintSidebarLabels() {
                 if (route) opt.innerText = `${routeTitle(route, rte)} · ${modeTextOf(route.mode)}`;
             });
         });
+        syncRouteSelectModePill(select, document.getElementById('routeSelectMode'));
     }
 }
 window.repaintSidebarLabels = repaintSidebarLabels;
