@@ -315,18 +315,11 @@ check('network layout keeps the share order in a 12-route graph with conflicting
     const pos = layoutNetworkGraph(nodes, edges, { width: 900, height: 540, paddingX: 96, paddingY: 64 });
     const dist = (a, b) => Math.hypot(pos.get(a).x - pos.get(b).x, pos.get(a).y - pos.get(b).y);
 
-    const strong = edges.filter((edge) => edge.contestedShare >= 0.1);
-    for (let i = 0; i < strong.length; i++) {
-        for (let j = i + 1; j < strong.length; j++) {
-            const a = strong[i];
-            const b = strong[j];
-            if (Math.abs(a.contestedShare - b.contestedShare) < 0.05) continue;
-            const hi = a.contestedShare > b.contestedShare ? a : b;
-            const lo = a.contestedShare > b.contestedShare ? b : a;
-            assert.ok(dist(hi.source, hi.target) <= dist(lo.source, lo.target) + 1,
-                `${hi.source}-${hi.target} (${hi.contestedShare}) must not be farther than `
-                + `${lo.source}-${lo.target} (${lo.contestedShare})`);
-        }
+    const strong = edges.filter((edge) => edge.contestedShare >= 0.1).sort((a, b) => b.contestedShare - a.contestedShare);
+    for (let i = 1; i < strong.length; i++) {
+        if (strong[i].contestedShare === strong[i - 1].contestedShare) continue;
+        assert.ok(dist(strong[i].source, strong[i].target) >= dist(strong[i - 1].source, strong[i - 1].target) - 1,
+            `strong links must not shorten as share drops: ${strong.map((e) => e.contestedShare + ':' + dist(e.source, e.target).toFixed(1)).join(' ')}`);
     }
 
     const pairClose = dist('31', '234');
@@ -339,6 +332,27 @@ check('network layout keeps the share order in a 12-route graph with conflicting
     }
     assert.ok(minGap > 40, `routes must stay separated, min gap ${minGap} px`);
     return `strong links follow share order, 31-234 at ${pairClose.toFixed(0)} px, min gap ${minGap.toFixed(0)} px`;
+});
+
+check('network layout: strong order wins, 1-10% fades smoothly, under 1% is free', () => {
+    // A star around one route: every share band from 90% down to 0% in one picture.
+    const shares = [0.9, 0.5, 0.2, 0.1, 0.08, 0.05, 0.02, 0.011, 0.005, 0];
+    const nodes = [{ id: 'H' }, ...shares.map((_, i) => ({ id: 'N' + i }))];
+    const edges = shares.map((share, i) => ({ source: 'H', target: 'N' + i, contestedShare: share }));
+    const pos = layoutNetworkGraph(nodes, edges, { width: 900, height: 540, paddingX: 96, paddingY: 64 });
+    const d = (i) => Math.hypot(pos.get('H').x - pos.get('N' + i).x, pos.get('H').y - pos.get('N' + i).y);
+
+    // Every step down in share is a step out in distance: strong links need a clear step,
+    // and 10% -> 8% -> 5% -> 2% fades out smoothly with no cliff just below 10%.
+    for (let i = 1; i < 7; i++) {
+        assert.ok(d(i) > d(i - 1) + (i < 4 ? 1 : 0),
+            `${shares[i]} must be farther than ${shares[i - 1]}: ${d(i).toFixed(1)} vs ${d(i - 1).toFixed(1)}`);
+    }
+    assert.ok(d(4) - d(3) < d(6) - d(4), 'the 10-8% step must be smaller than the whole 8-2% fade');
+    // Under 1% the rule is free: those links are not forced outward past the 2% link.
+    assert.ok(d(8) < d(6) && d(9) < d(6),
+        `under-1% links are not forced outward: 2% ${d(6).toFixed(1)}, 0.5% ${d(8).toFixed(1)}, 0% ${d(9).toFixed(1)}`);
+    return `strong 90%->10% at ${[0, 1, 2, 3].map((i) => d(i).toFixed(0)).join(', ')} px; 8/5/2% at ${[4, 5, 6].map((i) => d(i).toFixed(0)).join(', ')} px`;
 });
 
 const failed = results.filter((result) => !result.ok);

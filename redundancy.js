@@ -600,17 +600,50 @@ export function networkLineWidth(contestedTotal, maxContestedTotal) {
 }
 
 /**
- * Deterministic stress layout for the network graph, fitted to the given width x height.
+ * Deterministic layout for the network graph, fitted to the given width x height.
  *
- * Every pair of routes has a target distance from its contested share. A higher share
- * means a shorter target, with (1 - share)^2.75, so near-identical routes cluster closely.
- * Pair weights (0.1 + 30 * share^1.5) let a strong link win over a weak one when targets
- * conflict; the base weight still spreads unrelated routes apart.
- * Positions start on a fixed ring and move by stress majorization (SMACOF): each step sets
- * every route to the weighted average of the target distance toward every other route.
- * The drawing is then fitted into the box with a uniform scale. The order is strong, not
- * exact: a route close to two routes that are far from each other still must compromise.
+ * Distance follows contested share in three smooth bands:
+ *   * share over 10% (strong competition): target distance falls linearly from the closest
+ *     spacing to the strong ceiling; an ordering hinge also asks every bigger share to be
+ *     closer than a smaller share, weighted by how far apart the two shares are;
+ *   * share from 1% to 10%: target distance eases smoothly out to the widest spacing and the
+ *     weight fades smoothly to zero at 1%, with no cliff at either end;
+ *   * share under 1%: no distance target at all; those pairs only keep the spacing floor so
+ *     routes stay readable and cannot pull strong links out of order.
+ * The ring start is spread by a short force relaxation, then refined by gradient descent
+ * on the target distances, the ordering hinge and the minimum node gap. The result is
+ * fitted into the box with a uniform scale. The order is as strong as geometry allows: a
+ * route close to two routes that are far apart still has to compromise.
  */
+export const NETWORK_STRONG_SHARE = 0.10;
+export const NETWORK_WEAK_SHARE = 0.01;
+
+function smoothStep01(t) {
+    const x = clamp01(t);
+    return x * x * (3 - 2 * x);
+}
+
+// Distance a pair wants: straight down through the strong band, then a smooth ease out to
+// the widest spacing across 10% -> 1%; under 1% is the widest spacing and does not matter.
+function networkShareDistance(share, minDist, strongMaxDist, maxDist) {
+    if (share >= NETWORK_STRONG_SHARE) {
+        return minDist + (strongMaxDist - minDist) * ((1 - share) / (1 - NETWORK_STRONG_SHARE));
+    }
+    if (share >= NETWORK_WEAK_SHARE) {
+        const eased = smoothStep01((share - NETWORK_WEAK_SHARE) / (NETWORK_STRONG_SHARE - NETWORK_WEAK_SHARE));
+        return strongMaxDist + (maxDist - strongMaxDist) * (1 - eased);
+    }
+    return maxDist;
+}
+
+// Weight of the distance target: 1 for strong pairs, a smooth fade from 1 at 10% down to 0
+// at 1%, and 0 under 1% (those pairs only get the spacing floor, never the order target).
+function networkShareWeight(share) {
+    if (share >= NETWORK_STRONG_SHARE) return 1;
+    if (share < NETWORK_WEAK_SHARE) return 0;
+    return Math.pow(smoothStep01((share - NETWORK_WEAK_SHARE) / (NETWORK_STRONG_SHARE - NETWORK_WEAK_SHARE)), 2);
+}
+
 export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
     const list = Array.isArray(nodes) ? nodes : [];
     const out = new Map();
@@ -647,62 +680,135 @@ export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
 
     const minDist = Math.min(width, height) * 0.16;
     const maxDist = Math.min(width, height) * 0.62;
-    const SHARE_DISTANCE_POWER = 2.75;
-    const BASE_PAIR_WEIGHT = 0.1;
-    const SHARE_WEIGHT_SCALE = 30;
-    const SHARE_WEIGHT_POWER = 1.5;
-    const steps = n > 140 ? 240 : 400;
+    // Strong links live in the closest 65% of the distance range, leaving the rest for the
+    // smooth 1-10% fade and the ignored under-1% pairs.
+    const strongMaxDist = minDist + (maxDist - minDist) * 0.65;
+    const steps = n > 120 ? 1500 : 2500;
+    const K_ORDER = 2;
+    const K_GAP = 6;
+    const ORDER_MARGIN = 0.3;
+    const ORDER_DIFF_SCALE = 40;
 
-    const pairI = [];
-    const pairJ = [];
-    const pairTarget = [];
-    const pairWeight = [];
-    const neighbours = Array.from({ length: n }, () => []);
-    const sumWeight = new Float64Array(n);
+    const edgeList = [];
     for (let i = 0; i < n; i++) {
         const a = list[i];
         for (let j = i + 1; j < n; j++) {
             const b = list[j];
             const share = shareByPair.get(`${a.id}\u0000${b.id}`) || 0;
-            const target = minDist + (maxDist - minDist) * Math.pow(1 - share, SHARE_DISTANCE_POWER);
-            const weight = BASE_PAIR_WEIGHT + SHARE_WEIGHT_SCALE * Math.pow(share, SHARE_WEIGHT_POWER);
-            const k = pairI.length;
-            pairI.push(i);
-            pairJ.push(j);
-            pairTarget.push(target);
-            pairWeight.push(weight);
-            neighbours[i].push(k);
-            neighbours[j].push(k);
-            sumWeight[i] += weight;
-            sumWeight[j] += weight;
+            edgeList.push({
+                i, j, share,
+                target: networkShareDistance(share, minDist, strongMaxDist, maxDist),
+                weight: networkShareWeight(share)
+            });
         }
     }
 
-    const nextX = new Float64Array(n);
-    const nextY = new Float64Array(n);
-    for (let iter = 0; iter < steps; iter++) {
+    // Short force relaxation spreads the ring before the gradient refinement below.
+    for (let iter = 0; iter < 400; iter++) {
+        for (const edge of edgeList) {
+            if (edge.share >= NETWORK_WEAK_SHARE) continue;
+            const dx = xs[edge.i] - xs[edge.j];
+            const dy = ys[edge.i] - ys[edge.j];
+            const d = Math.hypot(dx, dy) || 1e-6;
+            const push = 0.02 * (d - edge.target) / d * 0.1;
+            xs[edge.i] -= dx * push;
+            ys[edge.i] -= dy * push;
+            xs[edge.j] += dx * push;
+            ys[edge.j] += dy * push;
+        }
+        for (const edge of edgeList) {
+            if (edge.weight <= 0) continue;
+            const dx = xs[edge.i] - xs[edge.j];
+            const dy = ys[edge.i] - ys[edge.j];
+            const d = Math.hypot(dx, dy) || 1e-6;
+            const mag = edge.weight * (d - edge.target) / d * 0.5;
+            xs[edge.i] -= dx * mag;
+            ys[edge.i] -= dy * mag;
+            xs[edge.j] += dx * mag;
+            ys[edge.j] += dy * mag;
+        }
+    }
+
+    // Edges at or above 1% carry a target. Strong pairs also get an ordering term so a
+    // larger share is not farther than a smaller one; the term fades with the same 1-10%
+    // weight, and pairs whose share differs more get a stronger say.
+    const activeEdges = edgeList.filter((edge) => edge.share >= NETWORK_WEAK_SHARE).sort((a, b) => b.share - a.share);
+    activeEdges.forEach((edge, index) => { edge.index = index; });
+    const orderedEdges = activeEdges.length > 90 ? activeEdges.slice(0, 90) : activeEdges;
+    const orderPairs = [];
+    for (let a = 0; a < orderedEdges.length; a++) {
+        for (let b = a + 1; b < orderedEdges.length; b++) {
+            if (orderedEdges[a].share <= orderedEdges[b].share + 1e-6) continue;
+            const weight = Math.min(orderedEdges[a].weight, orderedEdges[b].weight)
+                * (1 + ORDER_DIFF_SCALE * (orderedEdges[a].share - orderedEdges[b].share));
+            if (weight > 1e-6) orderPairs.push({ hi: orderedEdges[a], lo: orderedEdges[b], weight });
+        }
+    }
+
+    // Adam gradient descent over the orders: stress targets, ordering hinge and spacing floor.
+    const gx = new Float64Array(n), gy = new Float64Array(n);
+    const mx = new Float64Array(n), my = new Float64Array(n);
+    const vx = new Float64Array(n), vy = new Float64Array(n);
+    const LR = 0.35, B1 = 0.9, B2 = 0.999, EPS = 1e-8;
+    for (let iter = 1; iter <= steps; iter++) {
+        gx.fill(0);
+        gy.fill(0);
+        const edgeVector = (edge) => {
+            let dx = xs[edge.i] - xs[edge.j];
+            let dy = ys[edge.i] - ys[edge.j];
+            let d = Math.hypot(dx, dy);
+            if (d < 1e-6) { dx = 1e-3; dy = 1e-3; d = Math.hypot(dx, dy); }
+            return { x: dx / d, y: dy / d, d };
+        };
+        const vectors = activeEdges.map(edgeVector);
+        for (const edge of activeEdges) {
+            if (edge.weight <= 0) continue;
+            const vector = vectors[edge.index];
+            const mag = 2 * edge.weight * (vector.d - edge.target);
+            gx[edge.i] += mag * vector.x;
+            gy[edge.i] += mag * vector.y;
+            gx[edge.j] -= mag * vector.x;
+            gy[edge.j] -= mag * vector.y;
+        }
+        for (const pair of orderPairs) {
+            const hi = vectors[pair.hi.index];
+            const lo = vectors[pair.lo.index];
+            const violation = hi.d - lo.d + ORDER_MARGIN;
+            if (violation <= 0) continue;
+            const mag = 2 * K_ORDER * pair.weight * violation;
+            gx[pair.hi.i] += mag * hi.x;
+            gy[pair.hi.i] += mag * hi.y;
+            gx[pair.hi.j] -= mag * hi.x;
+            gy[pair.hi.j] -= mag * hi.y;
+            gx[pair.lo.i] -= mag * lo.x;
+            gy[pair.lo.i] -= mag * lo.y;
+            gx[pair.lo.j] += mag * lo.x;
+            gy[pair.lo.j] += mag * lo.y;
+        }
         for (let i = 0; i < n; i++) {
-            let ax = 0;
-            let ay = 0;
-            for (const k of neighbours[i]) {
-                const j = pairI[k] === i ? pairJ[k] : pairI[k];
+            for (let j = i + 1; j < n; j++) {
                 let dx = xs[i] - xs[j];
                 let dy = ys[i] - ys[j];
                 let d = Math.hypot(dx, dy);
-                if (d < 1e-6) {
-                    dx = 1e-3 + Math.cos(iter + i + j) * 1e-3;
-                    dy = 1e-3 + Math.sin(iter + i + j) * 1e-3;
-                    d = Math.hypot(dx, dy);
-                }
-                const target = pairTarget[k];
-                ax += pairWeight[k] * (xs[j] + (target * dx) / d);
-                ay += pairWeight[k] * (ys[j] + (target * dy) / d);
+                if (d >= minDist) continue;
+                if (d < 1e-6) { dx = 1e-3; dy = 1e-3; d = Math.hypot(dx, dy); }
+                const mag = -2 * K_GAP * (minDist - d);
+                gx[i] += mag * dx / d;
+                gy[i] += mag * dy / d;
+                gx[j] -= mag * dx / d;
+                gy[j] -= mag * dy / d;
             }
-            nextX[i] = ax / sumWeight[i];
-            nextY[i] = ay / sumWeight[i];
         }
-        xs.set(nextX);
-        ys.set(nextY);
+        const bias1 = 1 - Math.pow(B1, iter);
+        const bias2 = 1 - Math.pow(B2, iter);
+        for (let i = 0; i < n; i++) {
+            mx[i] = B1 * mx[i] + (1 - B1) * gx[i];
+            my[i] = B1 * my[i] + (1 - B1) * gy[i];
+            vx[i] = B2 * vx[i] + (1 - B2) * gx[i] * gx[i];
+            vy[i] = B2 * vy[i] + (1 - B2) * gy[i] * gy[i];
+            xs[i] -= LR * (mx[i] / bias1) / (Math.sqrt(vx[i] / bias2) + EPS);
+            ys[i] -= LR * (my[i] / bias1) / (Math.sqrt(vy[i] / bias2) + EPS);
+        }
     }
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
