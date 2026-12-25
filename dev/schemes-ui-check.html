@@ -118,9 +118,64 @@ function cleanupAnchoredMetroEditor(debug) {
     S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
     S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
     S.directionArrows = []; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.geometryEdits = { edges: {}, removedWaypoints: [] }; S.editorGeometryMeta = null;
+    S.segmentMoveMode = false; S.equalizeMode = false; S.equalizeFrom = null;
+    S.selectedSegmentEdges = []; S.selectedSegmentNodes = [];
+    S.waypointAddMode = false; S.reorderMarkersMode = false; S.directionArrowMode = false; S.angleAlignMode = false;
     state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
     S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
     debug.render();
+}
+
+function setupChainMetroEditor(debug, opts = {}) {
+    const S = debug.state;
+    const prevRefs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T1.stopRefs));
+    const prevS3 = state.stopDatabase.s3;
+    state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.74, lon: 55.955, stopType: 'bus' };
+    state.operators.TestOp.routes.T1.stopRefs = [
+        { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+    ];
+    const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+    const cs1 = canonical.stopToCanonical.s1;
+    const cs2 = canonical.stopToCanonical.s2;
+    const cs3 = canonical.stopToCanonical.s3;
+    const pair = (a, b) => (a < b ? [a, b] : [b, a]);
+    const e13 = pair(cs1, cs3);
+    const e32 = pair(cs3, cs2);
+    const id = opts.id || 'sch_chain';
+    const lib = normalizeSchemeLibrary({
+        version: 1,
+        master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+        items: [{
+            id, name: 'Chain check', mode: 'metro',
+            routeRefs: [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+            view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+            anchor: {
+                nodes: { [cs1]: [55.95, 54.73], [cs3]: [55.955, 54.74], [cs2]: [55.96, 54.73] },
+                edges: [
+                    { id: 'e_13', from: e13[0], to: e13[1], routes: ['rt_test_t1'] },
+                    { id: 'e_32', from: e32[0], to: e32[1], routes: ['rt_test_t1'] },
+                ],
+            },
+            edits: opts.edits || {},
+        }],
+    });
+    state.schemes = lib;
+    S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master'; S.activeSubview = 'build';
+    debug.mountSchemesTab();
+    debug.openSchemeById(id);
+    debug.render();
+    const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+    const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+    if (buildPanel) buildPanel.classList.remove('is-active');
+    if (editorPanel) editorPanel.classList.add('is-active');
+    setSchemesSubview('editor');
+    const restore = () => {
+        state.operators.TestOp.routes.T1.stopRefs = prevRefs;
+        if (prevS3 === undefined) delete state.stopDatabase.s3;
+        else state.stopDatabase.s3 = prevS3;
+    };
+    return { item: state.schemes.items[0], cs1, cs2, cs3, restore };
 }
 
 state.operators = {
@@ -578,15 +633,15 @@ async function run() {
         const picker = document.getElementById('schemeToolPicker');
         assert(picker, 'missing #schemeToolPicker');
         const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
-        assert(buttons.length === 7, `expected 7 tool buttons, got ${buttons.length}`);
+        assert(buttons.length === 8, `expected 8 tool buttons, got ${buttons.length}`);
         const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
-        assert(labels.join(',') === 'select,waypoint,segment,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
+        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
         assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
         assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
         for (const btn of buttons.slice(1)) {
             assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
         }
-        return '6 checkboxes removed, 7 tool buttons present';
+        return '6 checkboxes removed, 8 tool buttons present';
     });
 
     record('one tool is active at a time and only its options show', () => {
@@ -600,8 +655,9 @@ async function run() {
         const press = (tool) => document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).click();
         const active = () => buttons.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.schemeTool);
         const flags = () => ({
-            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, reorder: !!S.reorderMarkersMode,
-            transfer: !!S.transferMode, arrows: !!S.directionArrowMode, angle: !!S.angleAlignMode,
+            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, equalize: !!S.equalizeMode,
+            reorder: !!S.reorderMarkersMode, transfer: !!S.transferMode, arrows: !!S.directionArrowMode,
+            angle: !!S.angleAlignMode,
         });
         const one = (name) => {
             const f = flags();
@@ -629,7 +685,7 @@ async function run() {
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
-        for (const tool of ['waypoint', 'segment', 'reorder', 'arrows', 'angle']) {
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
         press('waypoint');
@@ -639,6 +695,10 @@ async function run() {
         press('segment');
         one('segment');
         assert(visible('schemeEditorToolHint'), 'segment hint must show');
+        press('equalize');
+        one('equalize');
+        assert(visible('schemeEditorToolHint'), 'equalize hint must show');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'equalize shows no option rows');
         press('reorder');
         one('reorder');
         assert(visible('schemeEditorToolHint'), 'reorder hint must show');
@@ -652,7 +712,7 @@ async function run() {
         assert(active().join(',') === 'select', 'Select / move must return after metro tools');
         assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
         assert(visible('schemeEditorToolHint'), 'select hint must show');
-        return '7 exclusive tools; only active tool options show';
+        return '8 exclusive tools; only active tool options show';
     });
 
     record('sheet orientation and capsule marker row controls are wired', () => {
@@ -1491,6 +1551,159 @@ async function run() {
         } finally {
             S.alignEnabled = prevAlign; S.showGuides = prevGuides;
             state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Move segments multi-select drag moves two selected segments together', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevAlign = S.alignEnabled;
+        const prevGuides = S.showGuides;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            S.alignEnabled = false; S.showGuides = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_segments' });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="segment"]');
+            assert(tool && !tool.disabled, 'the Move segments tool is available in Metro mode');
+            tool.click();
+            assert(S.segmentMoveMode === true, 'the Move segments tool turns on');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            assert(svg, 'the editor svg is drawn');
+            const rect = svg.getBoundingClientRect();
+            assert(rect.width > 0 && rect.height > 0, 'the editor canvas has a layout size');
+            const ctm = svg.getScreenCTM();
+            assert(ctm, 'the editor svg has a screen matrix');
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const edgeEl = (baseId) => [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === baseId);
+            const e1 = edgeEl('e_13');
+            const e2 = edgeEl('e_32');
+            assert(e1 && e2, 'both anchor edges are drawn in the editor');
+            assert(ptsOf(e1).length === 2 && ptsOf(e2).length === 2, 'both straight edges start as two points');
+            const midOf = (el) => {
+                const pts = ptsOf(el);
+                const a = pts[0], b = pts[pts.length - 1];
+                return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+            };
+            const grab1 = midOf(e1);
+            const grab2 = midOf(e2);
+            const canvas = document.getElementById('schemeEditCanvas');
+            const fire = (target, type, pid, at, extra = {}) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY, ...extra,
+            }));
+            fire(e1, 'pointerdown', 91, toClient(grab1.x, grab1.y));
+            assert(S.selectedSegmentEdges.length === 1 && S.selectedSegmentEdges[0] === 'e_13', 'the first click selects one edge');
+            assert(e1.classList.contains('edit-segment-selected'), 'the clicked edge gets the selection glow');
+            fire(canvas, 'pointerup', 91, toClient(grab1.x, grab1.y));
+            fire(e2, 'pointerdown', 92, toClient(grab2.x, grab2.y), { shiftKey: true });
+            assert(S.selectedSegmentEdges.includes('e_13') && S.selectedSegmentEdges.includes('e_32'), 'Shift+click adds the second edge to the selection');
+            assert(e1.classList.contains('edit-segment-selected') && e2.classList.contains('edit-segment-selected'), 'both selected edges show the selection glow');
+            const moveX = 16, moveY = 8;
+            fire(e1, 'pointerdown', 93, toClient(grab1.x, grab1.y));
+            assert(S.selectedSegmentEdges.length === 2, 'pressing a selected edge keeps the whole selection');
+            fire(canvas, 'pointermove', 93, toClient(grab1.x + moveX, grab1.y + moveY));
+            fire(canvas, 'pointerup', 93, toClient(grab1.x + moveX, grab1.y + moveY));
+            const ge = S.geometryEdits && S.geometryEdits.edges ? S.geometryEdits.edges : {};
+            assert(ge.e_13 && ge.e_32, 'the drag stores an override for each selected edge');
+            assert(ge.e_13.coords.length === 3 && ge.e_32.coords.length === 3, 'each straight edge gets one bend at the grab point');
+            const sameCoord = (a, b) => Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
+            const endpointsKept = (coords, p, q) => {
+                const a = coords[0], b = coords[coords.length - 1];
+                return (sameCoord(a, p) && sameCoord(b, q)) || (sameCoord(a, q) && sameCoord(b, p));
+            };
+            assert(endpointsKept(ge.e_13.coords, [55.95, 54.73], [55.955, 54.74]), 'the first edge keeps its stop endpoints');
+            assert(endpointsKept(ge.e_32.coords, [55.96, 54.73], [55.955, 54.74]), 'the second edge keeps its stop endpoints');
+            const first13 = { x: ge.e_13.coords[1][0], y: ge.e_13.coords[1][1] };
+            const first32 = { x: ge.e_32.coords[1][0], y: ge.e_32.coords[1][1] };
+            const e1Mid = edgeEl('e_13');
+            const e2Mid = edgeEl('e_32');
+            assert(e1Mid && e2Mid && e1Mid.classList.contains('edit-segment-selected') && e2Mid.classList.contains('edit-segment-selected'), 'both moved edges stay selected after the redraw');
+            // Second drag on the same selection: every interior vertex shifts by one shared vector.
+            const grab1b = midOf(e1Mid);
+            const move2X = 8, move2Y = -8;
+            fire(e1Mid, 'pointerdown', 94, toClient(grab1b.x, grab1b.y));
+            assert(S.selectedSegmentEdges.length === 2, 'the whole selection stays active for the second drag');
+            fire(canvas, 'pointermove', 94, toClient(grab1b.x + move2X, grab1b.y + move2Y));
+            fire(canvas, 'pointerup', 94, toClient(grab1b.x + move2X, grab1b.y + move2Y));
+            const ge2 = S.geometryEdits && S.geometryEdits.edges ? S.geometryEdits.edges : {};
+            assert(ge2.e_13 && ge2.e_32 && ge2.e_13.coords.length === 3 && ge2.e_32.coords.length === 3, 'both edges keep one bend after the second drag');
+            const d13 = { x: ge2.e_13.coords[1][0] - first13.x, y: ge2.e_13.coords[1][1] - first13.y };
+            const d32 = { x: ge2.e_32.coords[1][0] - first32.x, y: ge2.e_32.coords[1][1] - first32.y };
+            assert(Math.abs(d13.x) > 1e-7 && Math.abs(d13.y) > 1e-7, 'the selected segments actually moved in the second drag');
+            assert(Math.abs(d13.x - d32.x) < 1e-9 && Math.abs(d13.y - d32.y) < 1e-9,
+                'both selected segments move by the same vector ' + JSON.stringify({ d13, d32 }));
+            const gapBefore = { x: first13.x - first32.x, y: first13.y - first32.y };
+            const gapAfter = { x: ge2.e_13.coords[1][0] - ge2.e_32.coords[1][0], y: ge2.e_13.coords[1][1] - ge2.e_32.coords[1][1] };
+            assert(Math.abs(gapBefore.x - gapAfter.x) < 1e-9 && Math.abs(gapBefore.y - gapAfter.y) < 1e-9, 'the relative offset between the selected segments stays unchanged');
+            const item = state.schemes.items[0];
+            assert(item.edits.geometryEdits && item.edits.geometryEdits.edges.e_13 && item.edits.geometryEdits.edges.e_32, 'the moved segments are saved on the selection');
+            return 'click and Shift+click select two segments; drags move both by the same vector and keep the relative layout; endpoints stay; saved';
+        } finally {
+            S.alignEnabled = prevAlign; S.showGuides = prevGuides;
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Equalize segments moves the stop between two chosen stops to their midpoint', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_equalize' });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="equalize"]');
+            assert(tool && !tool.disabled, 'the Equalize segments tool is available in Metro mode');
+            tool.click();
+            assert(S.equalizeMode === true, 'the Equalize segments tool turns on');
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const center = (el) => {
+                const r = el.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            };
+            const m1 = markerFor(setup.cs1);
+            const m2 = markerFor(setup.cs2);
+            const m3 = markerFor(setup.cs3);
+            assert(m1 && m2 && m3, 'all three stops are drawn in the editor');
+            const c1 = center(m1), c2 = center(m2), c3 = center(m3);
+            const mid = { x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2 };
+            assert(Math.hypot(c3.x - mid.x, c3.y - mid.y) > 2, 'the middle stop starts off the straight line between the two ends');
+            const clickMarker = (el, pid) => {
+                const c = center(el);
+                el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: c.x, clientY: c.y }));
+            };
+            clickMarker(m1, 95);
+            assert(S.equalizeFrom === setup.cs1, 'the first stop start the equalize range');
+            const m1Selected = markerFor(setup.cs1);
+            assert(m1Selected && m1Selected.classList.contains('edit-segment-selected'), 'the first chosen stop is highlighted');
+            clickMarker(m2, 96);
+            assert(S.equalizeFrom === null, 'the second stop completes the range and clears the start mark');
+            const moved = S.editedMarkers[setup.cs3];
+            assert(moved && (Number.isFinite(moved.dx) || Number.isFinite(moved.dy)), 'the stop between the two ends gets new offsets');
+            assert(Number.isFinite(moved.dy) && Math.abs(moved.dy) > 0, 'the stop moves vertically onto the midpoint line');
+            const item = state.schemes.items[0];
+            assert(item.edits.markers && item.edits.markers[setup.cs3], 'the equalized stop is saved on the selection');
+            const m3After = markerFor(setup.cs3);
+            assert(m3After && !m3After.classList.contains('edit-segment-selected'), 'the equalized stop is not left highlighted');
+            const c3After = center(m3After);
+            const midAfter = { x: (center(markerFor(setup.cs1)).x + center(markerFor(setup.cs2)).x) / 2,
+                y: (center(markerFor(setup.cs1)).y + center(markerFor(setup.cs2)).y) / 2 };
+            const gap = Math.hypot(c3After.x - midAfter.x, c3After.y - midAfter.y);
+            assert(gap <= 1.5, `the middle stop must sit on the midpoint, off by ${gap.toFixed(2)} px`);
+            return 'two stop clicks equalize the middle stop onto the midpoint of the ends; saved';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
             cleanupAnchoredMetroEditor(debug);
         }
     });

@@ -1931,6 +1931,39 @@ export function renderAlignmentGuides(root, opts = {}) {
     root.appendChild(group);
 }
 
+export function clearLineAlignGuide(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const g of root.querySelectorAll('.scheme-line-align-guides')) g.remove();
+}
+
+// Blue guide along another line when a dragged point snaps onto its position.
+export function renderLineAlignmentGuide(root, opts = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    clearLineAlignGuide(root);
+    const point = opts.point;
+    const line = opts.line;
+    const px = Number(point && point.x), py = Number(point && point.y);
+    const ux = Number(line && line.unit && line.unit.x), uy = Number(line && line.unit && line.unit.y);
+    if (![px, py, ux, uy].every(Number.isFinite) || Math.hypot(ux, uy) < 1e-9) return;
+    const doc = root.ownerDocument || document;
+    const vb = viewBoxRect(root);
+    const cx = vb.x + vb.w / 2, cy = vb.y + vb.h / 2;
+    const t = (cx - px) * ux + (cy - py) * uy;
+    const ox = px + ux * t, oy = py + uy * t;
+    const span = Math.hypot(vb.w, vb.h) || 1000;
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-line-align-guides');
+    group.setAttribute('pointer-events', 'none');
+    const guide = doc.createElementNS(SVG_NS, 'line');
+    guide.setAttribute('class', 'scheme-line-align-guide');
+    guide.setAttribute('x1', fmt(ox - ux * span));
+    guide.setAttribute('y1', fmt(oy - uy * span));
+    guide.setAttribute('x2', fmt(ox + ux * span));
+    guide.setAttribute('y2', fmt(oy + uy * span));
+    group.appendChild(guide);
+    root.appendChild(group);
+}
+
 export function clearAngleAlignGuide(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const g of root.querySelectorAll('.scheme-angle-align-guides')) g.remove();
@@ -1979,5 +2012,5 @@ export function renderAngleAlignGuide(root, opts = {}) {
 export function clearDragGuides(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const el of root.querySelectorAll('[data-guide-pair]')) el.removeAttribute?.('data-guide-pair');
-    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides')) g.remove();
+    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides')) g.remove();
 }

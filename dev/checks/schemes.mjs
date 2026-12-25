@@ -22,7 +22,8 @@ const {
     emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
+    alignmentTargets, snapAxisAlignment, snapLineAlignment, snapRelativeAngle, angleBetweenRays,
+    equalizeStopsAlongLine,
     segmentAngleFromHorizontalDeg,
     snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
     autoPlaceRouteStops,
@@ -1547,6 +1548,43 @@ check('scheme geometry: alignment axes use markers, line points and midpoints, a
     assert.equal(angleBetweenRays({ x: 0, y: 0 }, { x: 1, y: 1 }), 0, 'zero vector has no angle');
 });
 
+check('scheme geometry: a dragged point snaps onto the line position of another segment', () => {
+    const horizontal = [{ x: 0, y: 100 }, { x: 200, y: 100 }];
+    const snap = snapLineAlignment({ x: 50, y: 104 }, { segments: [horizontal], threshold: 8 });
+    assert.ok(snap && snap.snapped, 'a point near the line snaps onto it');
+    assert.ok(Math.abs(snap.x - 50) < 1e-6 && Math.abs(snap.y - 100) < 1e-6, 'horizontal line snap keeps X and fixes Y');
+    assert.ok(Math.abs(snap.distance - 4) < 1e-6, 'snap reports the perpendicular distance');
+    assert.ok(Math.abs(snap.line.unit.x - 1) < 1e-6 && Math.abs(snap.line.unit.y) < 1e-6, 'snap reports the unit direction');
+    const beyond = snapLineAlignment({ x: 320, y: 97 }, { segments: [horizontal], threshold: 8 });
+    assert.ok(beyond && Math.abs(beyond.y - 100) < 1e-6, 'a point past the segment end still snaps onto its line');
+    const diagonal = snapLineAlignment({ x: 13, y: 12 }, { segments: [[{ x: 0, y: 0 }, { x: 100, y: 100 }]], threshold: 6 });
+    assert.ok(diagonal && Math.abs(diagonal.x - 12.5) < 1e-6 && Math.abs(diagonal.y - 12.5) < 1e-6, 'diagonal snap projects onto the line');
+    const far = snapLineAlignment({ x: 50, y: 120 }, { segments: [horizontal], threshold: 8 });
+    assert.equal(far, null, 'a line beyond the threshold does not snap');
+    const degenerate = snapLineAlignment({ x: 1, y: 1 }, { segments: [[{ x: 0, y: 0 }, { x: 0, y: 0 }]], threshold: 8 });
+    assert.equal(degenerate, null, 'a zero-length piece is ignored');
+});
+
+check('scheme geometry: equalize lengths places the stops between two ends at equal distances', () => {
+    const plan = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 300, y: 0 }, ['B', 'C']);
+    assert.ok(plan, 'equalize returns a plan');
+    assert.equal(plan.segments, 3, 'two middle stops split the line into three segments');
+    assert.ok(Math.abs(plan.length - 100) < 1e-6, 'each segment is one third of the span');
+    assert.ok(Math.abs(plan.positions.B.x - 100) < 1e-6 && Math.abs(plan.positions.B.y) < 1e-6, 'first middle stop sits one third along');
+    assert.ok(Math.abs(plan.positions.C.x - 200) < 1e-6, 'second middle stop sits two thirds along');
+    const diagonal = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 300, y: 300 }, ['B', 'C']);
+    assert.ok(Math.abs(diagonal.positions.B.x - 100) < 1e-6 && Math.abs(diagonal.positions.B.y - 100) < 1e-6, 'diagonal equalize keeps the line direction');
+    const inner = equalizeStopsAlongLine({ x: 10, y: 20 }, { x: 130, y: 20 }, ['B']);
+    assert.ok(Math.abs(inner.positions.B.x - 70) < 1e-6 && Math.abs(inner.positions.B.y - 20) < 1e-6, 'one middle stop lands at the midpoint');
+    const none = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 80, y: 0 }, []);
+    assert.deepEqual(none.positions, {}, 'no middle stops means no positions');
+    assert.equal(none.segments, 1, 'no middle stops is one segment');
+    const dup = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 90, y: 0 }, ['B', 'B', 'C', '']);
+    assert.deepEqual(Object.keys(dup.positions).sort(), ['B', 'C'], 'empty and repeated keys are dropped');
+    assert.ok(Math.abs(dup.positions.C.x - 60) < 1e-6, 'two unique middle stops still make three segments');
+    assert.equal(equalizeStopsAlongLine(null, { x: 1, y: 1 }, ['B']), null, 'missing endpoints give no plan');
+});
+
 check('scheme geometry: relative angle snap sets a line at 45-degree steps to an example line', () => {
     const pivot = { x: 100, y: 100 };
     const r = 80;
@@ -1624,6 +1662,25 @@ check('scheme geometry: a move-segment drag shifts every interior waypoint and k
     updateGeometryEdgeMove(chainEdits, chainSnap, 0, 4);
     assert.deepEqual(chainEdits.edges.seg_AB.coords, [[0, 0], [3, 7], [7, 7], [10, 0]], 'all interior waypoints move together');
     assert.deepEqual(routeConnectivityIssues(chain, chainEdits), [], 'moving a segment keeps the route connected');
+
+    // Several selected edges move by one delta, so their internal layout is unchanged.
+    const twoEdges = { type: 'FeatureCollection', features: [
+        pt('A', 0, 0), pt('B', 10, 0), pt('C', 10, 10),
+        edge('seg_AB', 'A', 'B', [[0, 0], [4, 2], [10, 0]]),
+        edge('seg_BC', 'B', 'C', [[10, 0], [8, 5], [10, 10]]),
+    ] };
+    const twoBuilt = buildEditorGeometry(twoEdges, emptyGeometryEdits());
+    const twoEdits = emptyGeometryEdits();
+    const first = beginGeometryEdgeMove(twoEdits, twoBuilt.edgeMeta.seg_AB, 'seg_AB', [4, 2], 'gw:seg:m1');
+    const second = beginGeometryEdgeMove(twoEdits, twoBuilt.edgeMeta.seg_BC, 'seg_BC', [8, 5], 'gw:seg:m2');
+    assert.ok(first && second, 'both selected edges get a snapshot');
+    updateGeometryEdgeMove(twoEdits, first, 8, -8);
+    updateGeometryEdgeMove(twoEdits, second, 8, -8);
+    assert.deepEqual(twoEdits.edges.seg_AB.coords, [[0, 0], [12, -6], [10, 0]], 'first selected edge moves');
+    assert.deepEqual(twoEdits.edges.seg_BC.coords, [[10, 0], [16, -3], [10, 10]], 'second selected edge moves by the same delta');
+    const gapBefore = { x: 4 - 8, y: 2 - 5 };
+    const gapAfter = { x: twoEdits.edges.seg_AB.coords[1][0] - twoEdits.edges.seg_BC.coords[1][0], y: twoEdits.edges.seg_AB.coords[1][1] - twoEdits.edges.seg_BC.coords[1][1] };
+    assert.ok(Math.abs(gapBefore.x - gapAfter.x) < 1e-9 && Math.abs(gapBefore.y - gapAfter.y) < 1e-9, 'the relative offset between selected edges stays untouched');
 });
 
 check('scheme geometry: deleting one vertex rebuilds the line between the remaining vertices', () => {

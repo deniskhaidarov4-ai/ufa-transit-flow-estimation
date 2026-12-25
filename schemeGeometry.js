@@ -525,6 +525,74 @@ export function snapGeometryPoint(point, opts = {}) {
     return { x: Math.round(x0 / grid) * grid, y: Math.round(y0 / grid) * grid, snap: 'grid' };
 }
 
+// Snap a dragged point onto the line through another segment's position. Each
+// straight piece defines a full line, so a point dragged past the end of the
+// reference segment still snaps onto its line. Returns null when no line is
+// within the threshold.
+export function snapLineAlignment(point, opts = {}) {
+    const x0 = Number(point && point.x);
+    const y0 = Number(point && point.y);
+    if (!Number.isFinite(x0) || !Number.isFinite(y0)) return null;
+    const rawLimit = Number(opts && opts.threshold);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 8;
+    let best = null;
+    for (const seg of opts.segments || []) {
+        if (!Array.isArray(seg) || seg.length < 2) continue;
+        for (let i = 0; i < seg.length - 1; i++) {
+            const a = seg[i], b = seg[i + 1];
+            if (!a || !b) continue;
+            const ax = Number(a.x), ay = Number(a.y), bx = Number(b.x), by = Number(b.y);
+            if (![ax, ay, bx, by].every(Number.isFinite)) continue;
+            const dx = bx - ax, dy = by - ay;
+            const len2 = dx * dx + dy * dy;
+            if (len2 < 1e-12) continue;
+            const len = Math.sqrt(len2);
+            const t = ((x0 - ax) * dx + (y0 - ay) * dy) / len2;
+            const px = ax + dx * t;
+            const py = ay + dy * t;
+            const d = Math.hypot(x0 - px, y0 - py);
+            if (d <= limit && (!best || d < best.distance)) {
+                best = {
+                    x: px,
+                    y: py,
+                    distance: d,
+                    segment: i,
+                    line: {
+                        a: { x: ax, y: ay },
+                        b: { x: bx, y: by },
+                        unit: { x: dx / len, y: dy / len },
+                    },
+                };
+            }
+        }
+    }
+    return best ? { ...best, snapped: true, snap: 'line' } : null;
+}
+
+// Place the stops strictly between start and end at equal fractions of the
+// straight line from start to end, so every segment between consecutive stops
+// has the same length. The two ends stay where they are.
+export function equalizeStopsAlongLine(start, end, middleKeys = []) {
+    const ax = Number(start?.x), ay = Number(start?.y);
+    const bx = Number(end?.x), by = Number(end?.y);
+    if (![ax, ay, bx, by].every(Number.isFinite)) return null;
+    const keys = [];
+    const seen = new Set();
+    for (const raw of middleKeys || []) {
+        const key = String(raw == null ? '' : raw);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        keys.push(key);
+    }
+    const segments = keys.length + 1;
+    const positions = {};
+    for (let i = 0; i < keys.length; i++) {
+        const t = (i + 1) / segments;
+        positions[keys[i]] = { x: ax + (bx - ax) * t, y: ay + (by - ay) * t };
+    }
+    return { positions, length: Math.hypot(bx - ax, by - ay) / segments, segments };
+}
+
 // Max deviation in degrees from the nearest 45° bearing across a point graph.
 export function graphOctilinearDeviation(nodes, edges) {
     const points = new Map();
