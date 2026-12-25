@@ -16,6 +16,7 @@ import { resolveRole, canEditRole } from './globalRoles.js';
 // The account that may always edit config/roles, matching the published rules.
 const GLOBAL_ADMIN_EMAIL = 'deniskhaidarov4@gmail.com';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
+import { readPendingSchemes, clearPendingSchemes, clearPendingSchemesIfOlder } from './pendingSchemes.js';
 import { t } from './i18n.js';
 import { newRouteUid } from './schemeLibrary.js';
 
@@ -158,6 +159,9 @@ let _storageWarningShown = false;
 // The encoded write waiting on the coalescing timer. flushSave() sends it before the page leaves;
 // the rolling local backup was already written synchronously above.
 let _pendingCommit = null;
+// Resolves to the pending commit even while its encode is still running, so flushSave()
+// on pagehide can send a just-edited change instead of losing it to the timer.
+let _pendingFlush = null;
 // Writes run one after another. An immediate editor save must not race a later save and overwrite
 // the newer payload with the older one when both reach Firestore out of order.
 let _cloudWriteChain = Promise.resolve();
@@ -165,7 +169,7 @@ let _cloudWriteChain = Promise.resolve();
 export async function saveState(force = false, options = {}) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return false;
     if (!force && !window.canEditWorkspace()) return false;
-    if (!state.isHydrated) { console.warn("Save blocked: Workspace is not hydrated yet."); return false; }
+    if (!state.isHydrated && !state.isWorkspaceApplied) { console.warn("Save blocked: Workspace is not hydrated yet."); return false; }
     if (!force && state._cloudStopCount > 0 && Object.keys(state.stopDatabase).length === 0) {
         const proceed = confirm(t('ui.cloud.safetyConfirm'));
         if (!proceed) return false;
@@ -178,10 +182,14 @@ export async function saveState(force = false, options = {}) {
     const payloadStr = JSON.stringify(payload);
     const schemaVersion = SCHEMA_VERSION;
     const workspaceName = payload.workspaceName || 'Workspace';
+    const capturedAt = Date.now();
     const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
+    let releaseFlush;
+    const encodedGate = new Promise((resolve) => { releaseFlush = resolve; });
+    _pendingFlush = () => encodedGate.then((commit) => (commit ? commit() : false));
 
     let encoded;
     try {
@@ -189,9 +197,10 @@ export async function saveState(force = false, options = {}) {
     } catch (e) {
         console.error('Save aborted: workspace encoding failed.', e);
         state._isSavingDebounced = false;
+        releaseFlush(null);
         return false;
     }
-    if (seq !== _saveSeq) return false;
+    if (seq !== _saveSeq) { releaseFlush(null); return false; }
 
     try {
         // The rolling local backup stays a single envelope: it is local, it is
@@ -213,6 +222,7 @@ export async function saveState(force = false, options = {}) {
                 name: workspaceName
             });
             if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
+            clearPendingSchemesIfOlder(savedWorkspaceId, capturedAt);
             // --- Wave 13: record history ---
             recordHistorySave(encoded, savedWorkspaceId);
             // -----------------------------------
@@ -243,28 +253,33 @@ export async function saveState(force = false, options = {}) {
         return next;
     };
     _pendingCommit = commit;
+    releaseFlush(commit);
     if (options && options.immediate) {
         _pendingCommit = null;
+        _pendingFlush = null;
         return commit();
     }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
+        _pendingFlush = null;
         commit();
     }, 1000);
     return true;
 }
 
 /**
- * Send the already-encoded write now instead of waiting for the coalescing timer. Called on
- * pagehide/beforeunload. The rolling local backup is already on disk; a Firestore write cannot be
- * guaranteed to finish during unload, but starting it immediately gives it the best chance and is
- * never worse than leaving it in a timer the browser is about to discard.
+ * Send the pending write now instead of waiting for the coalescing timer. Called on
+ * pagehide/beforeunload. A save whose encode is still running is awaited and then committed
+ * at once, so an edit made a moment before a reload is not dropped with the timer.
  */
 export function flushSave() {
+    const flush = _pendingFlush;
     const commit = _pendingCommit;
-    if (!commit) return false;
+    _pendingFlush = null;
     _pendingCommit = null;
     clearTimeout(window.saveTimeout);
+    if (flush) { flush(); return true; }
+    if (!commit) return false;
     commit();
     return true;
 }
@@ -357,6 +372,7 @@ export function setupRealtimeListener() {
         try {
             state.isHydrated = false;
 
+            state.isWorkspaceApplied = false;
             const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId;
             // Wave 13: top-level history field (legacy access.history adopted on read).
@@ -431,6 +447,7 @@ export function setupRealtimeListener() {
             let parsed;
             let storedBytes;
             let pendingRules = null;
+            let pendingSchemes = null;
             if (isChunkedManifest(docData.manifest)) {
                 const partsSnap = await getDocs(collection(db, 'workspaces', state.activeWorkspaceId, 'chunks'));
                 const parts = partsSnap.docs.map(d => ({ seq: d.data().seq ?? Number(d.id), part: d.data().part }));
@@ -484,6 +501,8 @@ export function setupRealtimeListener() {
             // Apply a relief decision that was recorded synchronously just before a reload.
             pendingRules = readPendingDutyRules(state.activeWorkspaceId);
             if (pendingRules) parsed.dutyRules = pendingRules;
+            pendingSchemes = readPendingSchemes(state.activeWorkspaceId);
+            if (pendingSchemes) parsed.schemes = pendingSchemes;
             const result = applyHydratedWorkspace(parsed);
             // The dropdown was built before the document arrived. Show the document's own
             // name for the open workspace and keep its role in step with the snapshot.
@@ -548,7 +567,7 @@ export function setupRealtimeListener() {
                 } finally {
                     if (myGen === _hydrationGeneration) {
                         state.isHydrated = true;
-                        if (pendingRules) setTimeout(() => saveState(true), 0);
+                        if (pendingRules || pendingSchemes) setTimeout(() => saveState(true), 0);
                     }
                 }
             })();
@@ -1040,6 +1059,7 @@ export async function writeWorkspacePayload(id, payloadStr, meta) {
 export async function replaceWorkspacePayload(id, payloadStr, meta) {
     const seq = ++_saveSeq;
     _pendingCommit = null;
+    _pendingFlush = null;
     clearTimeout(window.saveTimeout);
     state._isSavingDebounced = true;
     let encoded;
@@ -1048,6 +1068,7 @@ export async function replaceWorkspacePayload(id, payloadStr, meta) {
         if (seq !== _saveSeq) return null;
         await writeWorkspaceRecord(id, encoded, meta);
         clearPendingDutyRules(id);
+        clearPendingSchemes(id);
         updateStorageMeter(encoded.bytes, 'saved', {
             mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
             chunks: encoded.parts ? encoded.parts.length : 0
@@ -1063,5 +1084,7 @@ export async function deleteWorkspaceDoc(id) {
     // workspace that still has a readable manifest is worse than none.
     try { await deleteChunksFrom(id, 0); }
     catch (e) { console.warn('Chunk cleanup before delete failed:', e); }
+    clearPendingDutyRules(id);
+    clearPendingSchemes(id);
     return deleteDoc(doc(db, "workspaces", id));
 }

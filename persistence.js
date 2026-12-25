@@ -20,9 +20,10 @@ export function registerSaveState(fn) {
     if (typeof fn === 'function') saveImpl = fn;
 }
 
-// Called by the editors after committing their draft into `state`.
-export function saveWorkspace() {
-    if (saveImpl) { saveImpl(); return true; }
+// Called by the editors after committing their draft into `state`. Options are passed
+// through to saveState (for example { immediate: true } skips the coalescing timer).
+export function saveWorkspace(options) {
+    if (saveImpl) { saveImpl(false, options || {}); return true; }
     if (!warned) {
         warned = true;
         // Loud enough to notice in a dev console, quiet enough not to break a test page.

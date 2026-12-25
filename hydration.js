@@ -282,6 +282,7 @@ export function applyHydratedWorkspace(parsed) {
     if(document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = state.activeGridLayer;
 
     state.isHydrated = true;
+    state.isWorkspaceApplied = true;
 
     return {
         hasCorruptedStops: migrationResult.corrupted > 0,

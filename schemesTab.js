@@ -72,6 +72,7 @@ import {
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
+import { rememberSchemes } from './pendingSchemes.js';
 import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, anchorPlaceStop, metroGeojsonFromAnchor } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -4459,8 +4460,29 @@ function stampSchemeRecord(record, withCreated = false) {
     if (state.currentUserEmail) record.updatedBy = String(state.currentUserEmail);
 }
 
-function persistWorkspace() {
-    if (hasSaveHandler()) saveWorkspace();
+let schemeJournalTimer = null;
+let schemeJournalAt = 0;
+
+// Write the crash journal with the edit time so a completed save (captured at or after it)
+// clears it, while an edit made after that capture keeps it.
+function flushSchemeJournalNow() {
+    if (schemeJournalTimer) { clearTimeout(schemeJournalTimer); schemeJournalTimer = null; }
+    const at = schemeJournalAt;
+    schemeJournalAt = 0;
+    if (!at || !state.activeWorkspaceId || !state.schemes) return;
+    rememberSchemes(state.activeWorkspaceId, state.schemes, at);
+}
+
+function persistWorkspace(options) {
+    if (state.activeWorkspaceId && state.schemes) {
+        schemeJournalAt = Date.now();
+        if (options && options.immediate) {
+            flushSchemeJournalNow();
+        } else if (!schemeJournalTimer) {
+            schemeJournalTimer = setTimeout(flushSchemeJournalNow, 120);
+        }
+    }
+    if (hasSaveHandler()) saveWorkspace(options);
 }
 
 function ensureSchemeLibrary() {
@@ -4993,7 +5015,7 @@ function addSchemeRouteToSelection(uidOrKey) {
     saveCurrentEdits();
     stampSchemeRecord(current);
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     S.addRoutePickerOpen = false;
     S.removeRoutePickerOpen = false;
     renderSchemeSelector();
@@ -5053,7 +5075,7 @@ function removeSchemeRouteFromSelection(uidOrKey) {
     saveCurrentEdits();
     stampSchemeRecord(current);
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     S.addRoutePickerOpen = false;
     S.removeRoutePickerOpen = false;
     renderSchemeSelector();
@@ -5224,7 +5246,7 @@ function placeMissingStop(stopId, point) {
     saveCurrentEdits();
     stampSchemeRecord(item);
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     S.selectedStop = id;
     S.selectedNodeKey = id;
     render();
@@ -5310,6 +5332,7 @@ function openSchemeById(id) {
     if (canEditScheme()) {
         saveOpenSchemeSettings();
         saveCurrentEdits();
+        persistWorkspace({ immediate: true });
     }
     return showSchemeState(wanted);
 }
@@ -5333,7 +5356,7 @@ function createSchemeSelection() {
     stampSchemeRecord(item, true);
     lib.items.push(item);
     S.schemeLibraryRef = lib;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     showSchemeState(id);
     return true;
 }
@@ -5349,7 +5372,7 @@ function renameOpenScheme() {
     if (!name || name === item.name) return false;
     item.name = name;
     stampSchemeRecord(item);
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     renderSchemeSelector();
     setStatus(t('ui.schemes.statusSchemeRenamed', { name }));
     return true;
@@ -5367,7 +5390,7 @@ function deleteOpenScheme() {
     S.openSchemeId = MASTER_SCHEME_ID;
     S.editSchemeKey = null;
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     showSchemeState(MASTER_SCHEME_ID);
     setStatus(t('ui.schemes.statusSchemeDeleted', { name }));
     return true;
@@ -6752,6 +6775,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
+    window.__flushSchemesJournal = flushSchemeJournalNow;
     window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, removeSchemeRouteFromSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, renderRemoveRoutePicker, availableAddRouteRows, selectionRouteEntries, missingStopEntries, renderMissingStopsShelf, placeMissingStop };
 
 }

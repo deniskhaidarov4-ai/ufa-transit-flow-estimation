@@ -332,6 +332,9 @@ export const state = {
     pendingFetches: 0,
     isFirebaseReady: false,
     isHydrated: false,
+    // True once the stored workspace data has been applied to state. `isHydrated` also
+    // waits for the derived grids, so saves use this flag to stay open while grids compute.
+    isWorkspaceApplied: false,
     _cloudStopCount: 0,
     _chunkCount: 0,  // stored chunk count of the loaded workspace (0 = single document)
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },

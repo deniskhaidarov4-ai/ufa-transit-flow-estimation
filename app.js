@@ -50,7 +50,11 @@ window.loadWorkspaceList = loadWorkspaceList;
 // A planner can tick or untick a relief stop and reload immediately. The save is encoded
 // before the coalescing timer fires, so flush that ready write when the page is leaving.
 window.flushSaveState = flushSave;
-const flushBeforeLeaving = () => { try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); } };
+const flushBeforeLeaving = () => {
+    // Journal a just-edited scheme library synchronously so a quick reload cannot lose it.
+    try { window.__flushSchemesJournal?.(); } catch (e) { console.warn('[save] scheme journal failed', e); }
+    try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); }
+};
 // Item 8: a reload or tab close must not throw away an unsaved track draft.
 // The save flush still runs first on every leave.
 const guardBeforeUnload = (event) => {

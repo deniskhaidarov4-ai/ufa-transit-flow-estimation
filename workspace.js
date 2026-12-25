@@ -14,6 +14,7 @@ import { normalizeObservations } from './observations.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
 import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
+import { clearPendingSchemes } from './pendingSchemes.js';
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
@@ -266,6 +267,7 @@ window.importWorkspace = function(e) {
             state.curveRules = normalizeCurveRules(parsed.curveRules);
             state.trackLines = normalizeTrackLines(parsed.trackLines);
             state.schemes = normalizeSchemeLibrary(parsed.schemes);
+            clearPendingSchemes(state.activeWorkspaceId);
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
             state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
             state.modelConstants = parsed.modelConstants || defaultModelConstants();
@@ -310,6 +312,7 @@ window.importWorkspace = function(e) {
             state._insertAfterIndex = null;
             state._expandedSegments = new Set();
             state.isHydrated = true;
+            state.isWorkspaceApplied = true;
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};

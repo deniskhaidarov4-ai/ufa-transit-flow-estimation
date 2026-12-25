@@ -28,6 +28,7 @@ import {
 } from './workspaceCodec.js';
 import { updateStorageMeter } from './storageMeter.js';
 import { readPendingDutyRules, clearPendingDutyRules } from './pendingDutyRules.js';
+import { readPendingSchemes, clearPendingSchemes, clearPendingSchemesIfOlder } from './pendingSchemes.js';
 import { newRouteUid } from './schemeLibrary.js';
 
 export { migrateStopDatabase, buildWorkspacePayload };
@@ -68,6 +69,8 @@ export async function deleteWorkspaceDoc(id) {
     delete store[id];
     writeStore(store);
     removeChunkKeys(id, 0);
+    clearPendingDutyRules(id);
+    clearPendingSchemes(id);
 }
 
 // Test mode has no app-wide roles document and no user registry; the local user is
@@ -181,6 +184,7 @@ export async function writeWorkspacePayload(id, payloadStr, meta) {
 export async function replaceWorkspacePayload(id, payloadStr, meta) {
     const seq = ++_saveSeq;
     _pendingCommit = null;
+    _pendingFlush = null;
     clearTimeout(window.saveTimeout);
     state._isSavingDebounced = true;
     try {
@@ -188,6 +192,7 @@ export async function replaceWorkspacePayload(id, payloadStr, meta) {
         if (seq !== _saveSeq) return null;
         await writeWorkspaceRecord(id, encoded, meta);
         clearPendingDutyRules(id);
+        clearPendingSchemes(id);
         updateStorageMeter(encoded.bytes, t('ui.local.savedMeter'), {
             mode: encoded.mode === 'chunks' ? 'chunks' : 'single',
             chunks: encoded.parts ? encoded.parts.length : 0
@@ -286,6 +291,9 @@ let _saveSeq = 0;
 // The write that is already encoded and waiting for the coalescing timer. Exposed through
 // flushSave() so a checkbox decision cannot be lost to an immediate page reload.
 let _pendingCommit = null;
+// Same in-flight encode flush as the cloud backend: flushSave() can finish a save whose
+// encode has not resolved yet.
+let _pendingFlush = null;
 
 // --- Wave 13: history (local) ---
 // Same shape and rules as the cloud backend: one entry per save in the
@@ -345,10 +353,12 @@ async function hydrateFromStore() {
 
     const myGen = ++_hydrationGeneration;
     state.isHydrated = false;
+    state.isWorkspaceApplied = false;
 
     let parsed;
     let decodeMs = 0;
     let pendingRules = null;
+    let pendingSchemes = null;
     try {
         const decodeStarted = performance.now();
         const docData = snap.data();
@@ -385,6 +395,8 @@ async function hydrateFromStore() {
         // had not finished encoding. The schema normaliser filters stop ids again below.
         pendingRules = readPendingDutyRules(WS_ID);
         if (pendingRules) parsed.dutyRules = pendingRules;
+        pendingSchemes = readPendingSchemes(WS_ID);
+        if (pendingSchemes) parsed.schemes = pendingSchemes;
         applyHydratedWorkspace(parsed);
         state.isHydrated = false;
 
@@ -418,7 +430,7 @@ async function hydrateFromStore() {
         if (myGen === _hydrationGeneration) {
             state.isHydrated = true;
             // Write the overlay into the real record as soon as the page is usable.
-            if (pendingRules) setTimeout(() => saveState(true), 0);
+            if (pendingRules || pendingSchemes) setTimeout(() => saveState(true), 0);
         }
     }
 }
@@ -479,16 +491,20 @@ export function setupRealtimeListener() {
 export async function saveState(force = false, options = {}) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return false;
     if (!force && !window.canEditWorkspace?.()) return false;
-    if (!state.isHydrated) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return false; }
+    if (!state.isHydrated && !state.isWorkspaceApplied) { console.warn('[dev] Save blocked: workspace is not hydrated yet.'); return false; }
 
     // Same synchronous-serialization invariant as the cloud backend.
     const payload = buildWorkspacePayload();
     const payloadStr = JSON.stringify(payload);
     const schemaVersion = SCHEMA_VERSION;
+    const capturedAt = Date.now();
     const seq = ++_saveSeq;
 
     state._isSavingDebounced = true;
     clearTimeout(window.saveTimeout);
+    let releaseFlush;
+    const encodedGate = new Promise((resolve) => { releaseFlush = resolve; });
+    _pendingFlush = () => encodedGate.then((commit) => (commit ? commit() : false));
 
     let encoded;
     try {
@@ -496,9 +512,10 @@ export async function saveState(force = false, options = {}) {
     } catch (e) {
         console.error('[dev] save aborted: encoding failed', e);
         state._isSavingDebounced = false;
+        releaseFlush(null);
         return false;
     }
-    if (seq !== _saveSeq) return false;
+    if (seq !== _saveSeq) { releaseFlush(null); return false; }
     const envelope = encoded.envelope;
 
     try {
@@ -522,6 +539,7 @@ export async function saveState(force = false, options = {}) {
             recordHistoryLocal(encoded, WS_ID);
             // -----------------------------------
             if (seq === _saveSeq) clearPendingDutyRules(WS_ID);
+            clearPendingSchemesIfOlder(WS_ID, capturedAt);
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
             const savedBytes = encoded.bytes;
             updateStorageMeter(savedBytes, t('ui.local.savedMeter'), {
@@ -543,12 +561,15 @@ export async function saveState(force = false, options = {}) {
         }
     };
     _pendingCommit = commit;
+    releaseFlush(commit);
     if (options && options.immediate) {
         _pendingCommit = null;
+        _pendingFlush = null;
         return commit();
     }
     window.saveTimeout = setTimeout(() => {
         _pendingCommit = null;
+        _pendingFlush = null;
         commit();
     }, 1000);
     return true;
@@ -560,10 +581,13 @@ export async function saveState(force = false, options = {}) {
  * wrapper, so the workspace record reaches localStorage before the page goes away.
  */
 export function flushSave() {
+    const flush = _pendingFlush;
     const commit = _pendingCommit;
-    if (!commit) return false;
+    _pendingFlush = null;
     _pendingCommit = null;
     clearTimeout(window.saveTimeout);
+    if (flush) { flush(); return true; }
+    if (!commit) return false;
     commit();
     return true;
 }
