@@ -16,7 +16,8 @@ import {
     sharedRidershipComparison,
     sharedRidershipByStop,
     buildRouteNetwork,
-    layoutNetworkGraph
+    layoutNetworkGraph,
+    networkLineWidth
 } from './redundancy.js';
 
 const MODES = ['catchments', 'places', 'ridership', 'network'];
@@ -312,7 +313,7 @@ function renderCatchments(a, b) {
     setLegend(legendFromData(data));
     chartOrNote(summary, inst);
 
-    if (!cmp.rows.length) {
+    if (!cmp.pairs.length) {
         setDetail(`<div class="hint small">${escapeHtml(t('ui.overlap.noValidStops'))}</div>`);
         return;
     }
@@ -323,19 +324,18 @@ function renderCatchments(a, b) {
         if (row.category === 'share800') return t('ui.red.catchShare800');
         return t('ui.red.catchBoth');
     };
-    const routeName = (row) => (row.route === 'both' ? `${a.label} + ${b.label}` : (row.route === 'a' ? a.label : b.label));
-    const rows = cmp.rows.map((row) => {
+    const stopCell = (name) => (name ? `<b>${escapeHtml(name)}</b>` : '—');
+    const rows = cmp.pairs.map((row) => {
         const dist = row.distanceKm == null ? '—' : `${Math.round(row.distanceKm * 1000)} ${t('ui.metreShort')}`;
-        return `<tr><td><b>${escapeHtml(row.name)}</b></td>`
-            + `<td>${escapeHtml(routeName(row))}</td>`
-            + `<td>${escapeHtml(row.nearestName || '—')}</td>`
+        return `<tr><td>${stopCell(row.stopA)}</td>`
+            + `<td>${stopCell(row.stopB)}</td>`
             + `<td class="num">${escapeHtml(dist)}</td>`
             + `<td>${escapeHtml(categoryLabel(row))}</td></tr>`;
     }).join('');
     setDetail(`<div class="hint small">${escapeHtml(t('ui.red.catchTableNote'))}</div>`
         + `<div class="redundancy-table-scroll"><table class="answers-table redundancy-table">`
-        + `<thead><tr><th>${escapeHtml(t('ui.stopWord'))}</th><th>${escapeHtml(t('ui.routeLabel'))}</th>`
-        + `<th>${escapeHtml(t('ui.red.catchTableNearest'))}</th>`
+        + `<thead><tr><th>${escapeHtml(t('ui.red.catchTableStopsOf', { route: a.label }))}</th>`
+        + `<th>${escapeHtml(t('ui.red.catchTableStopsOf', { route: b.label }))}</th>`
         + `<th class="num">${escapeHtml(t('ui.duty.distanceHead'))}</th>`
         + `<th>${escapeHtml(t('ui.red.catchTableCategory'))}</th></tr></thead>`
         + `<tbody>${rows}</tbody></table></div>`);
@@ -657,11 +657,14 @@ async function renderNetwork(routes, seq) {
             meta: node
         };
     });
+    const maxContestedTotal = net.edges.reduce(
+        (max, edge) => Math.max(max, Number(edge.contestedTotal) || 0), 0
+    );
     const links = net.edges.map((edge) => ({
         source: edge.source,
         target: edge.target,
         lineStyle: {
-            width: 1 + 4 * edge.contestedShare,
+            width: networkLineWidth(edge.contestedTotal, maxContestedTotal),
             opacity: 0.55,
             color: edge.contestedShare > 0 ? '#495057' : '#adb5bd'
         },

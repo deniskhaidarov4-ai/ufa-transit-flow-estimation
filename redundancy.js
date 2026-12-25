@@ -79,6 +79,7 @@ export function catchmentOverlap(stopsA, stopsB, radiusKm = 0.4) {
  *   uniqueB  — no stop of route A is within 800 m.
  * A stop that is not shared is classified by its nearest stop on the other route.
  * Counts sum to the union of distinct stops; route totals count distinct stops per route.
+ * `rows` has one entry per distinct stop; `pairs` has one table row with both routes' stop names.
  */
 export function catchmentCategories(stopsA, stopsB, radiusKm = 0.4) {
     const radius = Number.isFinite(Number(radiusKm)) && Number(radiusKm) >= 0 ? Number(radiusKm) : 0.4;
@@ -150,6 +151,48 @@ export function catchmentCategories(stopsA, stopsB, radiusKm = 0.4) {
     const within800A = near400A + rows.filter((r) => r.inA && r.category === 'share800').length;
     const within800B = near400B + rows.filter((r) => r.inB && r.category === 'share800').length;
 
+    // Table rows pair a Route A stop with a Route B stop. A shared stop is one row with the
+    // same name in both columns. When two stops are each other's nearest stop in the same
+    // category (near400 or share800), show that pair once instead of once from each side.
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const used = new Set();
+    const pairs = [];
+    for (const row of rows) {
+        if (used.has(row.id)) continue;
+        if (row.route === 'both') {
+            pairs.push({
+                stopA: row.name, stopB: row.name,
+                category: row.category, distanceKm: row.distanceKm
+            });
+            used.add(row.id);
+            continue;
+        }
+        const reciprocal = (row.category === 'near400' || row.category === 'share800')
+            ? byId.get(row.nearestId)
+            : null;
+        if (reciprocal && !used.has(reciprocal.id)
+            && reciprocal.route !== 'both' && reciprocal.route !== row.route
+            && reciprocal.nearestId === row.id
+            && reciprocal.category === row.category) {
+            const aRow = row.route === 'a' ? row : reciprocal;
+            const bRow = row.route === 'b' ? row : reciprocal;
+            pairs.push({
+                stopA: aRow.name, stopB: bRow.name,
+                category: row.category, distanceKm: row.distanceKm
+            });
+            used.add(row.id);
+            used.add(reciprocal.id);
+            continue;
+        }
+        const isA = row.route === 'a';
+        pairs.push({
+            stopA: isA ? row.name : row.nearestName,
+            stopB: isA ? row.nearestName : row.name,
+            category: row.category, distanceKm: row.distanceKm
+        });
+        used.add(row.id);
+    }
+
     return {
         radiusKm: radius,
         totalA: aStops.length,
@@ -165,7 +208,8 @@ export function catchmentCategories(stopsA, stopsB, radiusKm = 0.4) {
         share400B: bStops.length ? within400B / bStops.length : null,
         share800A: aStops.length ? within800A / aStops.length : null,
         share800B: bStops.length ? within800B / bStops.length : null,
-        rows
+        rows,
+        pairs
     };
 }
 
@@ -537,13 +581,33 @@ export function buildRouteNetwork(entries = []) {
     return { nodes, edges };
 }
 
+export const NETWORK_LINE_WIDTH_MIN = 1.2;
+export const NETWORK_LINE_WIDTH_MAX = 7.5;
+
+/**
+ * Line width for one network edge from its contested ridership.
+ *
+ * The square root keeps small links visible while still letting busy links stand out.
+ * The thickest link in the current graph gets NETWORK_LINE_WIDTH_MAX; a link with zero
+ * contested ridership gets NETWORK_LINE_WIDTH_MIN so the graph stays readable.
+ */
+export function networkLineWidth(contestedTotal, maxContestedTotal) {
+    const value = Math.max(0, Number(contestedTotal) || 0);
+    const top = Math.max(0, Number(maxContestedTotal) || 0);
+    if (value <= 0 || top <= 0) return NETWORK_LINE_WIDTH_MIN;
+    const ratio = Math.sqrt(Math.min(1, value / top));
+    return NETWORK_LINE_WIDTH_MIN + (NETWORK_LINE_WIDTH_MAX - NETWORK_LINE_WIDTH_MIN) * ratio;
+}
+
 /**
  * Deterministic stress layout for the network graph.
  *
- * Every pair of routes is a spring whose rest length is the requested distance: an edge's
- * rest length falls from maxDist to minDist as the contested share grows, so a bigger share
- * draws the two circles closer together. Non-adjacent pairs push apart. Finally the drawing
- * is fitted into the given width x height (uniform scale, aspect kept).
+ * Every pair of routes is a spring with a target distance. A linked pair's target distance
+ * falls from maxDist to minDist as the contested share grows, so a bigger share draws the
+ * two circles closer together. Non-linked pairs push apart at 15% strength so linked pairs
+ * can better follow their share. The layout is a guide, not an exact rule: conflicting links
+ * still compromise. Finally the drawing is fitted into the given width x height (uniform
+ * scale, aspect kept).
  */
 export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
     const list = Array.isArray(nodes) ? nodes : [];
@@ -583,13 +647,8 @@ export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
     const minDist = Math.min(width, height) * 0.16;
     const maxDist = Math.min(width, height) * 0.62;
     const nonEdgeDist = maxDist * 1.35;
-    const desired = (a, b) => {
-        const share = shareByPair.get(`${a}\u0000${b}`);
-        if (share === undefined) return nonEdgeDist;
-        return minDist + (maxDist - minDist) * (1 - clamp01(share));
-    };
-
-    const steps = n > 140 ? 160 : 240;
+    const NON_EDGE_PUSH = 0.15;
+    const steps = n > 140 ? 240 : 360;
     const disp = new Map(list.map((node) => [node.id, { x: 0, y: 0 }]));
     const centerX = width / 2;
     const centerY = height / 2;
@@ -611,7 +670,13 @@ export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
                     dy = 1e-3 + Math.sin(i + j + 1) * 1e-3;
                     dist = Math.hypot(dx, dy);
                 }
-                const force = (strength * (dist - desired(a.id, b.id))) / dist;
+                const share = shareByPair.get(`${a.id}\u0000${b.id}`);
+                const linked = share !== undefined;
+                const target = linked
+                    ? minDist + (maxDist - minDist) * (1 - clamp01(share))
+                    : nonEdgeDist;
+                const pairWeight = linked ? 1 : NON_EDGE_PUSH;
+                const force = (pairWeight * strength * (dist - target)) / dist;
                 const fx = force * dx;
                 const fy = force * dy;
                 const da = disp.get(a.id);

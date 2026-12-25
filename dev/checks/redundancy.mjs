@@ -3,17 +3,24 @@
 //     node --import ./dev/register.mjs dev/checks/redundancy.mjs
 //
 // `redundancy.js` has no state, DOM or solver imports: the panel hands it stop lists and route OD
-// objects. These checks pin the two questions the owner asked for:
+// objects. These checks pin the catchment, shared-ridership and network helpers:
 //
 //   * catchmentCategories — every distinct stop of two routes lands in ONE of five buckets
 //     (used by both, 0-400 m, 400-800 m, unique to A, unique to B), classified by its nearest stop
-//     on the other route, with counts that add up to the union and within400/within800 totals;
+//     on the other route, with counts that add up to the union and within400/within800 totals,
+//     and table pairs that show each mutual nearest pair once;
 //   * sharedRidershipByStop — the per-stop ridership breakdown uses the same place-pair contested
 //     rule as the total bar, so the stop-level totals equal the place-level totals, rows are the
-//     common stops only, and a stop with no flow stays listed as a zero row.
+//     common stops only, and a stop with no flow stays listed as a zero row;
+//   * networkLineWidth and layoutNetworkGraph — width grows with contested ridership within a
+//     readable range, and high-share links draw shorter in a small graph.
 
 import assert from 'node:assert/strict';
-import { catchmentCategories, sharedRidershipByStop, sharedRidershipComparison } from '../../redundancy.js';
+import {
+    catchmentCategories, sharedRidershipByStop, sharedRidershipComparison,
+    networkLineWidth, NETWORK_LINE_WIDTH_MIN, NETWORK_LINE_WIDTH_MAX,
+    layoutNetworkGraph
+} from '../../redundancy.js';
 
 const results = [];
 function check(name, fn) {
@@ -99,7 +106,25 @@ check('catchment categories split the union into five disjoint buckets, each nea
     const onlyB = byId.get('sOnlyB');
     assert.equal(onlyB.nearestId, 'sBoth');
     assert.ok(onlyB.distanceKm > 5.5, `expected ~5.56 km, got ${onlyB.distanceKm}`);
-    return '1 both, 2 near 400 m, 2 in 400-800 m, 1 + 1 unique · union 7';
+
+    // The table pairs the two routes' stops and shows a mutual nearest pair once.
+    assert.equal(r.pairs.length, 5, 'two mutual pairs collapse to one row each');
+    assert.deepEqual(r.pairs.map((row) => row.category), ['both', 'near400', 'share800', 'uniqueA', 'uniqueB']);
+    const nearPair = r.pairs.find((row) => row.category === 'near400');
+    assert.equal(nearPair.stopA, 'Near A');
+    assert.equal(nearPair.stopB, 'Near B');
+    assert.ok(nearPair.distanceKm > 0.2 && nearPair.distanceKm < 0.25);
+    const sharePair = r.pairs.find((row) => row.category === 'share800');
+    assert.equal(sharePair.stopA, 'Share A');
+    assert.equal(sharePair.stopB, 'Share B');
+    const pairA = r.pairs.find((row) => row.category === 'uniqueA');
+    assert.equal(pairA.stopA, 'Only A');
+    assert.equal(pairA.stopB, 'Share B');
+    const pairB = r.pairs.find((row) => row.category === 'uniqueB');
+    assert.equal(pairB.stopA, 'Shared');
+    assert.equal(pairB.stopB, 'Only B');
+    assert.equal(r.near400, 2, 'the summary still counts two stops, not one row');
+    return '1 both, 2 near 400 m, 2 in 400-800 m, 1 + 1 unique · 5 paired rows';
 });
 
 check('catchment categories follow the radius: 400 m is near, twice the radius is the shared band', () => {
@@ -232,6 +257,46 @@ check('stop-level ridership handles empty input without inventing numbers', () =
     assert.equal(r.routeA.contestedPoolShare, 0);
     assert.deepEqual(r.rows, []);
     return 'no OD and no stops: zero totals, empty rows, zero shares';
+});
+
+check('network line width grows with contested ridership and stays readable', () => {
+    const zero = networkLineWidth(0, 1000);
+    const low = networkLineWidth(10, 1000);
+    const mid = networkLineWidth(100, 1000);
+    const high = networkLineWidth(1000, 1000);
+    assert.equal(zero, NETWORK_LINE_WIDTH_MIN, 'zero contested ridership keeps the thinnest line');
+    assert.equal(high, NETWORK_LINE_WIDTH_MAX, 'the busiest link gets the thickest line');
+    assert.ok(zero < low && low < mid && mid < high, 'more contested passengers means a thicker line');
+    approx(mid, NETWORK_LINE_WIDTH_MIN + (NETWORK_LINE_WIDTH_MAX - NETWORK_LINE_WIDTH_MIN) * Math.sqrt(0.1), 'square-root scale');
+    assert.equal(networkLineWidth(0, 0), NETWORK_LINE_WIDTH_MIN, 'a graph with no contested ridership stays thin');
+    assert.equal(networkLineWidth(null, 1000), NETWORK_LINE_WIDTH_MIN, 'bad input stays thin');
+    assert.equal(networkLineWidth(2000, 1000), NETWORK_LINE_WIDTH_MAX, 'values above the local top stay at the cap');
+    assert.ok(NETWORK_LINE_WIDTH_MAX <= 8, 'the thickest line must not hide the graph');
+    assert.ok(NETWORK_LINE_WIDTH_MAX - NETWORK_LINE_WIDTH_MIN >= 5, 'the width range must be easy to see');
+    return `${NETWORK_LINE_WIDTH_MIN}–${NETWORK_LINE_WIDTH_MAX} px, square-root scale`;
+});
+
+check('network layout turns high-share links shorter in a small graph', () => {
+    const edges = [
+        { source: 'A', target: 'B', contestedShare: 0.54 },
+        { source: 'A', target: 'C', contestedShare: 0.99 },
+        { source: 'A', target: 'D', contestedShare: 0.95 },
+        { source: 'B', target: 'D', contestedShare: 0.12 },
+        { source: 'C', target: 'D', contestedShare: 0.26 }
+    ];
+    const nodes = ['A', 'B', 'C', 'D'].map((id) => ({ id }));
+    const pos = layoutNetworkGraph(nodes, edges, { width: 900, height: 540, paddingX: 96, paddingY: 64 });
+    const dist = (a, b) => Math.hypot(pos.get(a).x - pos.get(b).x, pos.get(a).y - pos.get(b).y);
+    const ordered = [
+        ['A', 'C', 0.99], ['A', 'D', 0.95], ['A', 'B', 0.54], ['C', 'D', 0.26], ['B', 'D', 0.12]
+    ];
+    for (let i = 1; i < ordered.length; i++) {
+        const [a, b, share] = ordered[i];
+        const [prevA, prevB, prevShare] = ordered[i - 1];
+        assert.ok(dist(a, b) > dist(prevA, prevB),
+            `${share} link must be longer than ${prevShare} link`);
+    }
+    return 'shares 0.99 > 0.95 > 0.54 > 0.26 > 0.12 draw progressively longer links';
 });
 
 const failed = results.filter((result) => !result.ok);
