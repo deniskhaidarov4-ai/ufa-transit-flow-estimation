@@ -36,6 +36,8 @@ console.log('--- schemes checks ---');
 await import('./checks/schemes.mjs');
 console.log('--- metro checks ---');
 await import('./checks/metro.mjs');
+console.log('--- redundancy checks ---');
+await import('./checks/redundancy.mjs');
 
 if (process.exitCode) {
     console.log('\nFAILED — do not commit.');

@@ -367,6 +367,7 @@ export const DICTIONARY = {
         'modal.network.testLocal': 'Test Local Mirrors',
         'modal.network.saveLocal': 'Save Local Overrides',
         'ui.routesCountWord': { one: 'route', other: 'routes' },
+        'ui.linksCountWord': { one: 'link', other: 'links' },
         'ui.stopCountWord': { one: 'stop', other: 'stops' },
         'ui.proposedRouteWord': { one: 'proposed route', other: 'proposed routes' },
         ...uiEntries(1)
@@ -705,6 +706,7 @@ export const DICTIONARY = {
         'modal.network.testLocal': 'Проверить локальные зеркала',
         'modal.network.saveLocal': 'Сохранить локальные переопределения',
         'ui.routesCountWord': { one: 'маршрут', few: 'маршрута', many: 'маршрутов', other: 'маршрута' },
+        'ui.linksCountWord': { one: 'связь', few: 'связи', many: 'связей', other: 'связи' },
         'ui.stopCountWord': { one: 'остановка', few: 'остановки', many: 'остановок', other: 'остановки' },
         'ui.proposedRouteWord': { one: 'предлагаемый маршрут', few: 'предлагаемых маршрута', many: 'предлагаемых маршрутов', other: 'предлагаемых маршрута' },
         ...uiEntries(2)

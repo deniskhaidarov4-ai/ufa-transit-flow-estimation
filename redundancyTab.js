@@ -6,7 +6,7 @@
 // active-route-only catchment comparison is now a two-route comparison in this sub-tab.
 
 import { state } from './state.js';
-import { t } from './i18n.js';
+import { t, tp } from './i18n.js';
 import { escapeHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
 import {
@@ -736,9 +736,13 @@ async function renderNetwork(routes, seq) {
             }]
         });
     }
+    const routeWord = tp('ui.routesCountWord', net.nodes.length);
     const summary = net.edges.length
-        ? t('ui.red.networkSummary', { routes: net.nodes.length, links: net.edges.length })
-        : t('ui.red.networkNoLinks', { routes: net.nodes.length });
+        ? t('ui.red.networkSummary', {
+            routes: net.nodes.length, routeWord,
+            links: net.edges.length, linkWord: tp('ui.linksCountWord', net.edges.length)
+        })
+        : t('ui.red.networkNoLinks', { routes: net.nodes.length, routeWord });
     setLegend([]);
     chartOrNote(summary, inst);
     setDetail(`<p class="hint small">${escapeHtml(t('ui.red.networkNote'))}</p>`);

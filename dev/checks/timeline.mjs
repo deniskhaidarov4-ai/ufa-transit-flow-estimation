@@ -19,7 +19,10 @@
 //     drawn as if the route ran later than it does.
 
 import assert from 'node:assert/strict';
-import { buildDutyTimeline, LEG_COLOURS, TRIMMED_COLOUR, TIMELINE_KIND } from '../../dutyTimeline.js';
+import {
+    buildDutyTimeline, LEG_COLOURS, TRIMMED_COLOUR, TIMELINE_KIND,
+    diagramStopOrder, diagramStopOrderFromSequence
+} from '../../dutyTimeline.js';
 
 const results = [];
 function check(name, fn) {
@@ -417,6 +420,52 @@ check('a stored length of 0 takes the stand out of both lanes', () => {
     assert.equal(timeline.draft.blocks.filter(b => b.kind !== 'run').length, 0, 'and so does the draft');
     assert.equal(timeline.draft.shiftedBy, 0, 'nothing moved');
     return 'removed in both lanes';
+});
+
+check('diagram stop order: a one-way route keeps its travel order', () => {
+    // No end stop repeats in the sequence, so there is no return half to fold: keep the order.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c', 'd'], ['a', 'd']), ['a', 'b', 'c', 'd']);
+    // A stop repeated in the middle does not make the route two-ended; duplicates fold into one row.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'x', 'b', 'x', 'c'], ['a', 'c']), ['a', 'x', 'b', 'c']);
+    // No declared ends, an end not in the sequence, or more than two ends: keep the order.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c'], []), ['a', 'b', 'c']);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c'], ['z']), ['a', 'b', 'c']);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c', 'd'], ['a', 'b', 'c']), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(diagramStopOrderFromSequence([], ['a']), []);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'a', 'b'], []), ['a', 'b']);
+    return 'one-way, unknown end and more than two ends leave the route order alone';
+});
+
+check('diagram stop order: two end stops put one on top, the other on the bottom, and fold the return half', () => {
+    // Out-and-back route A..E and back. A is the first end stop, C the second.
+    const folded = diagramStopOrderFromSequence(['A', 'B', 'C', 'D', 'E', 'D', 'C', 'B', 'A'], ['A', 'C']);
+    // Top A, bottom C, the tail [D, E] folded in reverse: A, B, E, D, C.
+    assert.deepEqual(folded, ['A', 'B', 'E', 'D', 'C']);
+    // When the declared top end stop is not the first stop, the chain rotates to start the diagram there.
+    const rotated = diagramStopOrderFromSequence(['B', 'C', 'D', 'E', 'D', 'C'], ['C', 'D']);
+    assert.deepEqual(rotated, ['C', 'B', 'E', 'D']);
+    return 'top end at row 1, second end at the bottom, tail reversed';
+});
+
+check('diagram stop order: a one-end-stop loop puts the halfway stop at the bottom, and the route helper reads stopRefs', () => {
+    // A loop [a b c d e a] with one end stop at a: a stays on top, the halfway stop c is the bottom row.
+    const loop = diagramStopOrderFromSequence(['a', 'b', 'c', 'd', 'e', 'a'], ['a']);
+    assert.deepEqual(loop, ['a', 'b', 'e', 'd', 'c']);
+    // diagramStopOrder builds the sequence and the end-stop list from stopRefs, in the order they appear.
+    const route = {
+        stopRefs: [
+            { id: 'X', isEndStop: false },
+            { id: 'A', isEndStop: true },
+            { id: 'B', isEndStop: false },
+            { id: 'C', isEndStop: true },
+            { id: 'B', isEndStop: false },
+            { id: 'A', isEndStop: true }
+        ]
+    };
+    assert.deepEqual(diagramStopOrder(route), ['A', 'B', 'X', 'C']);
+    assert.deepEqual(diagramStopOrder(null), []);
+    assert.deepEqual(diagramStopOrder({ stopRefs: [] }), []);
+    return 'loop bottom = halfway stop; route helper reads stopRefs and end flags';
 });
 
 const failed = results.filter(result => !result.ok);

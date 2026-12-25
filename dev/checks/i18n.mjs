@@ -189,6 +189,29 @@ check('track modal labels and scheme editor hints are translated', () => {
     return `${Object.keys(expected).length} labels`;
 });
 
+check('network graph summary names one route and one link in the singular', () => {
+    const summary = (routes, links) => t('ui.red.networkSummary', {
+        routes, routeWord: tp('ui.routesCountWord', routes),
+        links, linkWord: tp('ui.linksCountWord', links)
+    });
+    const noLinks = (routes) => t('ui.red.networkNoLinks', {
+        routes, routeWord: tp('ui.routesCountWord', routes)
+    });
+    try {
+        setLanguage('en');
+        assert.equal(noLinks(1), '1 route; no two routes share a Place.');
+        assert.equal(summary(2, 1), '2 routes, 1 link through common Places.');
+        assert.equal(summary(2, 3), '2 routes, 3 links through common Places.');
+        setLanguage('ru');
+        assert.equal(noLinks(1), '1 маршрут; ни у одного маршрута нет общего места с другим.');
+        assert.equal(summary(2, 1), '2 маршрута, 1 связь через общие места.');
+        assert.equal(summary(5, 2), '5 маршрутов, 2 связи через общие места.');
+        return 'en 1 route / 1 link · ru 1 маршрут, 2 маршрута, 5 маршрутов, 1 связь';
+    } finally {
+        setLanguage('en');
+    }
+});
+
 check('missingKeys() reports a deleted translation', () => {
     const saved = DICTIONARY.ru['tab.map'];
     try {

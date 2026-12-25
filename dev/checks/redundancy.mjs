@@ -1,0 +1,239 @@
+// redundancy.mjs — the pure redundancy comparison functions, pinned without a browser.
+//
+//     node --import ./dev/register.mjs dev/checks/redundancy.mjs
+//
+// `redundancy.js` has no state, DOM or solver imports: the panel hands it stop lists and route OD
+// objects. These checks pin the two questions the owner asked for:
+//
+//   * catchmentCategories — every distinct stop of two routes lands in ONE of five buckets
+//     (used by both, 0-400 m, 400-800 m, unique to A, unique to B), classified by its nearest stop
+//     on the other route, with counts that add up to the union and within400/within800 totals;
+//   * sharedRidershipByStop — the per-stop ridership breakdown uses the same place-pair contested
+//     rule as the total bar, so the stop-level totals equal the place-level totals, rows are the
+//     common stops only, and a stop with no flow stays listed as a zero row.
+
+import assert from 'node:assert/strict';
+import { catchmentCategories, sharedRidershipByStop, sharedRidershipComparison } from '../../redundancy.js';
+
+const results = [];
+function check(name, fn) {
+    try {
+        const note = fn();
+        results.push({ name, ok: true });
+        console.log(`  ok    ${name}${note ? '  — ' + note : ''}`);
+    } catch (e) {
+        results.push({ name, ok: false });
+        console.log(`  FAIL  ${name}\n        ${e.message}`);
+    }
+}
+
+const approx = (actual, expected, msg) => {
+    assert.ok(Math.abs(actual - expected) < 1e-9, `${msg}: expected ${expected}, got ${actual}`);
+};
+
+// Stops on one meridian, so latitude gaps give known distances: 0.002 deg ~ 0.222 km,
+// 0.005 deg ~ 0.556 km, 0.035 deg ~ 3.89 km, 0.05 deg ~ 5.56 km.
+const STOPS_A = [
+    { id: 'sBoth', name: 'Shared', lat: 54.7000, lon: 55.9000 },
+    { id: 'sNearA', name: 'Near A', lat: 54.7100, lon: 55.9000 },
+    { id: 'sShareA', name: 'Share A', lat: 54.7200, lon: 55.9000 },
+    { id: 'sOnlyA', name: 'Only A', lat: 54.7600, lon: 55.9000 },
+    { id: 'sBoth', name: 'Shared', lat: 54.7000, lon: 55.9000 }   // duplicate id must be dropped
+];
+const STOPS_B = [
+    { id: 'sBoth', name: 'Shared', lat: 54.7000, lon: 55.9000 },
+    { id: 'sNearB', name: 'Near B', lat: 54.7120, lon: 55.9000 },
+    { id: 'sShareB', name: 'Share B', lat: 54.7250, lon: 55.9000 },
+    { id: 'sOnlyB', name: 'Only B', lat: 54.6500, lon: 55.9000 }
+];
+
+check('catchment categories split the union into five disjoint buckets, each near its nearest other-route stop', () => {
+    const r = catchmentCategories(STOPS_A, STOPS_B, 0.4);
+    assert.equal(r.totalA, 4, 'route A counts distinct stops, so its duplicate id is dropped');
+    assert.equal(r.totalB, 4, 'route B counts distinct stops');
+    assert.equal(r.union, 7, 'the shared stop counts once in the union');
+    assert.deepEqual(r.counts, { uniqueA: 1, near400: 2, share800: 2, both: 1, uniqueB: 1 });
+    assert.equal(r.uniqueA, 1);
+    assert.equal(r.near400, 2);
+    assert.equal(r.share800, 2);
+    assert.equal(r.both, 1);
+    assert.equal(r.uniqueB, 1);
+    // Each route's own reach: both routes are within 400 m of 2 stops and within 800 m of 3 stops.
+    assert.equal(r.within400A, 2, 'within400A = shared + A stops with a B stop inside 400 m');
+    assert.equal(r.within400B, 2, 'within400B = shared + B stops with an A stop inside 400 m');
+    assert.equal(r.within800A, 3, 'within800A includes the 400-800 m band');
+    assert.equal(r.within800B, 3, 'within800B includes the 400-800 m band');
+    approx(r.share400A, 2 / 4, 'share400A');
+    approx(r.share400B, 2 / 4, 'share400B');
+    approx(r.share800A, 3 / 4, 'share800A');
+    approx(r.share800B, 3 / 4, 'share800B');
+
+    // Rows are ordered by category rank: both, near400, share800, uniqueA, uniqueB.
+    assert.deepEqual(r.rows.map((row) => row.category),
+        ['both', 'near400', 'near400', 'share800', 'share800', 'uniqueA', 'uniqueB']);
+
+    const byId = new Map(r.rows.map((row) => [row.id, row]));
+    const shared = byId.get('sBoth');
+    assert.equal(shared.inA, true);
+    assert.equal(shared.inB, true);
+    assert.equal(shared.route, 'both');
+    assert.equal(shared.distanceKm, 0);
+    assert.equal(shared.nearestId, 'sBoth', 'a shared stop points at itself');
+
+    const nearA = byId.get('sNearA');
+    assert.equal(nearA.route, 'a');
+    assert.equal(nearA.inB, false);
+    assert.equal(nearA.nearestId, 'sNearB', 'classified by the nearest B stop');
+    assert.ok(nearA.distanceKm > 0.2 && nearA.distanceKm < 0.25, `expected ~0.222 km, got ${nearA.distanceKm}`);
+
+    const shareB = byId.get('sShareB');
+    assert.equal(shareB.route, 'b');
+    assert.equal(shareB.nearestId, 'sShareA');
+    assert.ok(shareB.distanceKm > 0.5 && shareB.distanceKm < 0.6, `expected ~0.556 km, got ${shareB.distanceKm}`);
+
+    const onlyA = byId.get('sOnlyA');
+    assert.equal(onlyA.nearestId, 'sShareB', 'a unique stop still records its nearest stop on the other route');
+    assert.equal(onlyA.nearestName, 'Share B', 'and its name, for the table');
+    assert.ok(onlyA.distanceKm > 3.8 && onlyA.distanceKm < 3.95, `expected ~3.89 km, got ${onlyA.distanceKm}`);
+
+    const onlyB = byId.get('sOnlyB');
+    assert.equal(onlyB.nearestId, 'sBoth');
+    assert.ok(onlyB.distanceKm > 5.5, `expected ~5.56 km, got ${onlyB.distanceKm}`);
+    return '1 both, 2 near 400 m, 2 in 400-800 m, 1 + 1 unique · union 7';
+});
+
+check('catchment categories follow the radius: 400 m is near, twice the radius is the shared band', () => {
+    // At 200 m the 0.222 km pair becomes the shared band (2 x 200 = 400 m) and the 0.556 km pair
+    // is beyond it, so it is unique.
+    const narrow = catchmentCategories(STOPS_A, STOPS_B, 0.2);
+    assert.equal(narrow.radiusKm, 0.2);
+    assert.equal(narrow.both, 1);
+    assert.equal(narrow.near400, 0, 'no stop is inside a 200 m radius');
+    assert.equal(narrow.share800, 2, 'the 0.222 km pair sits inside the 2 x 200 m = 400 m band');
+    assert.equal(narrow.uniqueA, 2, 'the 0.556 km stop and the far stop are unique to A');
+    assert.equal(narrow.uniqueB, 2, 'the 0.556 km stop and the far stop are unique to B');
+    assert.equal(narrow.union, 7);
+    assert.equal(narrow.within400A, 1, 'only the shared stop is within 200 m for A');
+    assert.equal(narrow.within800A, 2, 'one A stop in the shared band joins it');
+
+    const empty = catchmentCategories([], []);
+    assert.equal(empty.union, 0);
+    assert.equal(empty.totalA, 0);
+    assert.equal(empty.totalB, 0);
+    assert.equal(empty.share400A, null, 'no stops means no share, not 0%');
+    assert.deepEqual(empty.rows, []);
+    return 'radius 0.2 km moves the 0.222 km pair into the shared band · empty lists stay null';
+});
+
+// Route OD fixtures: two routes share places p1, p2, p3; A also serves p2 -> p3, B has pY -> p2.
+const placeOfStop = {
+    sA1: 'p1', sB1: 'p1',
+    sA2: 'p2', sB2: 'p2',
+    sA3: 'p3', sB3: 'p3',
+    sX: 'px', sY: 'py'
+};
+const odA = {
+    placeOfStop,
+    allocFloat: {
+        sA1: { sA2: 30, sA3: 10 },   // p1||p2 and p1||p3: served by both routes
+        sA2: { sA3: 20 },            // p2||p3: served by A alone
+        sX: { sA3: 5 }               // px||p3: origin is not a common stop
+    },
+    servedPlacePairs: new Set(['p1||p2', 'p1||p3', 'p2||p3'])
+};
+const odB = {
+    placeOfStop,
+    allocFloat: {
+        sB1: { sB2: 40, sB3: 15 },   // p1||p2 and p1||p3: served by both routes
+        sY: { sB2: 5 }               // py||p2: served by B alone
+    },
+    servedPlacePairs: new Set(['p1||p2', 'p1||p3'])
+};
+const STOP_NAMES = {
+    sA1: 'Alpha A', sB1: 'Beta B', sA2: 'Gamma A', sA3: 'Delta A', sB2: 'Epsilon B', sB3: 'Zeta B'
+};
+
+check('stop-level ridership uses the place-pair contested rule and keeps every common stop as a row', () => {
+    const r = sharedRidershipByStop(
+        odA, odB,
+        ['sB1', 'sA1', 'sA2', 'sB2', 'sA3', 'sB3', 'sA1', 'sUnknown'],
+        STOP_NAMES
+    );
+    // Totals: A 30 + 10 contested + 20 + 5 exclusive = 65; B 40 + 15 contested + 5 exclusive = 60.
+    assert.equal(r.exclusiveA, 25);
+    assert.equal(r.contestedA, 40);
+    assert.equal(r.exclusiveB, 5);
+    assert.equal(r.contestedB, 55);
+    assert.equal(r.totalA, 65);
+    assert.equal(r.totalB, 60);
+    assert.equal(r.combinedTotal, 125);
+    assert.equal(r.contestedTotal, 95);
+    approx(r.contestedShare, 95 / 125, 'contestedShare');
+    approx(r.routeA.contestedShare, 40 / 65, 'routeA.contestedShare');
+    approx(r.routeA.contestedPoolShare, 40 / 95, 'routeA.contestedPoolShare');
+    approx(r.routeB.contestedShare, 55 / 60, 'routeB.contestedShare');
+    approx(r.routeB.contestedPoolShare, 55 / 95, 'routeB.contestedPoolShare');
+
+    // One row per distinct common stop: the repeated sA1 is listed once, sX is not listed because the
+    // caller does not pass it as common, and sUnknown has no name so it falls back to its id.
+    const ids = r.rows.map((row) => row.stopId);
+    assert.equal(new Set(ids).size, ids.length, 'no common stop is listed twice');
+    assert.equal(r.rows.length, 7, `expected 7 common-stop rows, got ${ids.join(', ')}`);
+    assert.equal(ids.includes('sX'), false, 'a stop that is not common is not listed');
+    const byId = new Map(r.rows.map((row) => [row.stopId, row]));
+    assert.equal(byId.get('sUnknown').name, 'sUnknown', 'a stop without a name uses its id');
+    assert.equal(byId.get('sA1').name, 'Alpha A');
+
+    // Rows are sorted by combined ridership, highest first.
+    assert.deepEqual(ids.slice(0, 3), ['sB1', 'sA1', 'sA2'], `richest rows first: ${ids.join(', ')}`);
+
+    const rowB1 = byId.get('sB1');
+    assert.equal(rowB1.totalB, 55);
+    assert.equal(rowB1.contestedB, 55);
+    assert.equal(rowB1.exclusiveB, 0);
+    assert.equal(rowB1.totalA, 0, 'the flow recorded under B\'s stop is not copied to A\'s stop');
+    approx(rowB1.contestedShare, 1, 'a fully contested row shares 100%');
+
+    const rowA1 = byId.get('sA1');
+    assert.equal(rowA1.totalA, 40);
+    assert.equal(rowA1.contestedA, 40);
+    assert.equal(rowA1.exclusiveA, 0);
+
+    const rowA2 = byId.get('sA2');
+    assert.equal(rowA2.totalA, 20);
+    assert.equal(rowA2.exclusiveA, 20);
+    assert.equal(rowA2.contestedA, 0);
+    assert.equal(rowA2.contestedShare, 0, 'an exclusive row has no contested share');
+
+    const rowB2 = byId.get('sB2');
+    assert.equal(rowB2.totalA + rowB2.totalB, 0, 'a common stop with no flow stays as a zero row');
+    assert.equal(rowB2.combined, 0);
+    assert.equal(rowB2.contestedShare, 0);
+
+    // The stop-level totals are the same place-pair arithmetic as the place-level comparison.
+    const places = sharedRidershipComparison(odA, odB, ['p1', 'p2', 'p3'], { p1: 'P1', p2: 'P2', p3: 'P3' });
+    assert.equal(r.totalA, places.totalA);
+    assert.equal(r.totalB, places.totalB);
+    assert.equal(r.contestedA, places.contestedA);
+    assert.equal(r.contestedB, places.contestedB);
+    assert.equal(r.exclusiveA, places.exclusiveA);
+    assert.equal(r.exclusiveB, places.exclusiveB);
+    return 'A 40 contested + 25 exclusive, B 55 + 5 · rows sorted, zero rows kept, totals match place level';
+});
+
+check('stop-level ridership handles empty input without inventing numbers', () => {
+    const r = sharedRidershipByStop(null, undefined, [], {});
+    assert.equal(r.totalA, 0);
+    assert.equal(r.totalB, 0);
+    assert.equal(r.combinedTotal, 0);
+    assert.equal(r.contestedTotal, 0);
+    assert.equal(r.contestedShare, 0);
+    assert.equal(r.routeA.contestedShare, 0);
+    assert.equal(r.routeA.contestedPoolShare, 0);
+    assert.deepEqual(r.rows, []);
+    return 'no OD and no stops: zero totals, empty rows, zero shares';
+});
+
+const failed = results.filter((result) => !result.ok);
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`);
+if (failed.length) process.exitCode = 1;

@@ -2266,8 +2266,8 @@ export const UI_PAIRS = [
     ['ui.red.networkRoutesNone', 'Clear all', 'Снять все', 'code'],
     ['ui.red.networkProposedNote', 'Proposed routes are left out: they carry no ridership.', 'Предлагаемые маршруты не показаны: у них нет пассажиропотока.', 'code'],
     ['ui.red.networkNoRoutesSelected', 'Select at least one route to draw the network graph.', 'Выберите хотя бы один маршрут для графа сети.', 'code'],
-    ['ui.red.networkSummary', '{routes} routes, {links} links through common Places.', '{routes} маршрутов, {links} связей через общие места.', 'code'],
-    ['ui.red.networkNoLinks', '{routes} routes; no two routes share a Place.', '{routes} маршрутов; ни у одного маршрута нет общего места с другим.', 'code'],
+    ['ui.red.networkSummary', '{routes} {routeWord}, {links} {linkWord} through common Places.', '{routes} {routeWord}, {links} {linkWord} через общие места.', 'code'],
+    ['ui.red.networkNoLinks', '{routes} {routeWord}; no two routes share a Place.', '{routes} {routeWord}; ни у одного маршрута нет общего места с другим.', 'code'],
     ['ui.red.networkTipNode', '{route}<br>Ridership: {ridership}<br>Places served: {places}', '{route}<br>Пассажиропоток: {ridership}<br>Обслуживаемых мест: {places}', 'code'],
     ['ui.red.networkTipEdge', '{routeA} ↔ {routeB}<br>Common Places: {places}<br>Contested ridership: {contested} ({share}% of combined)', '{routeA} ↔ {routeB}<br>Общих мест: {places}<br>Спорный пассажиропоток: {contested} ({share}% от суммы)', 'code'],
 ];
