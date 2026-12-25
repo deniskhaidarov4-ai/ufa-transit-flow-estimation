@@ -23,7 +23,7 @@ const {
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
     alignmentTargets, snapAxisAlignment, snapLineAlignment, snapRelativeAngle, angleBetweenRays,
-    stopPathBetween, equalizeStopsAlongLine,
+    equalizeStopsAlongLine,
     segmentAngleFromHorizontalDeg,
     snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
     autoPlaceRouteStops,
@@ -1583,21 +1583,6 @@ check('scheme geometry: equalize lengths places the stops between two ends at eq
     assert.deepEqual(Object.keys(dup.positions).sort(), ['B', 'C'], 'empty and repeated keys are dropped');
     assert.ok(Math.abs(dup.positions.C.x - 60) < 1e-6, 'two unique middle stops still make three segments');
     assert.equal(equalizeStopsAlongLine(null, { x: 1, y: 1 }, ['B']), null, 'missing endpoints give no plan');
-});
-
-check('scheme geometry: stopPathBetween keeps ordered stops and drops waypoints', () => {
-    const stops = ['A', 'B', 'C', 'D'];
-    const edges = [
-        { from: 'A', to: 'w1' }, { from: 'w1', to: 'B' },
-        { from: 'B', to: 'w2' }, { from: 'w2', to: 'C' },
-        { from: 'B', to: 'D' },
-    ];
-    assert.deepEqual(stopPathBetween(stops, edges, 'A', 'C'), ['A', 'B', 'C'], 'waypoints on the path are skipped');
-    assert.deepEqual(stopPathBetween(stops, edges, 'C', 'A'), ['C', 'B', 'A'], 'the path works in both directions');
-    assert.deepEqual(stopPathBetween(stops, edges, 'A', 'D'), ['A', 'B', 'D'], 'the shortest branch to D is returned');
-    assert.deepEqual(stopPathBetween(stops, edges, 'A', 'Z'), [], 'an unknown stop has no path');
-    assert.deepEqual(stopPathBetween(stops, [{ from: 'A', to: 'B' }, { from: 'C', to: 'D' }], 'A', 'D'), [], 'disconnected stops have no path');
-    assert.deepEqual(stopPathBetween(stops, edges, 'A', 'A'), ['A'], 'the same stop is a one-stop path');
 });
 
 check('scheme geometry: relative angle snap sets a line at 45-degree steps to an example line', () => {

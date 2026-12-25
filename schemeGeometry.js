@@ -569,52 +569,6 @@ export function snapLineAlignment(point, opts = {}) {
     return best ? { ...best, snapped: true, snap: 'line' } : null;
 }
 
-// Ordered stop keys along the shortest path between two stops in the marker
-// graph. Waypoints and other non-stop nodes are left out; the result includes
-// the start and end stops. Returns [] when the two stops are not connected.
-export function stopPathBetween(stops, edges, startKey, endKey) {
-    const start = String(startKey == null ? '' : startKey);
-    const end = String(endKey == null ? '' : endKey);
-    if (!start || !end) return [];
-    if (start === end) return [start];
-    const stopSet = new Set((stops || []).map(String).filter(Boolean));
-    const adj = new Map();
-    const add = (a, b) => {
-        const from = String(a == null ? '' : a), to = String(b == null ? '' : b);
-        if (!from || !to || from === to) return;
-        if (!adj.has(from)) adj.set(from, []);
-        if (!adj.has(to)) adj.set(to, []);
-        adj.get(from).push(to);
-        adj.get(to).push(from);
-    };
-    for (const edge of edges || []) {
-        if (!edge) continue;
-        add(edge.from, edge.to);
-    }
-    for (const list of adj.values()) list.sort();
-    if (!adj.has(start) || !adj.has(end)) return [];
-    const parent = new Map([[start, null]]);
-    const queue = [start];
-    while (queue.length) {
-        const cur = queue.shift();
-        if (cur === end) break;
-        for (const next of adj.get(cur) || []) {
-            if (parent.has(next)) continue;
-            parent.set(next, cur);
-            queue.push(next);
-        }
-    }
-    if (!parent.has(end)) return [];
-    const path = [];
-    let cur = end;
-    while (cur !== null) {
-        path.push(cur);
-        cur = parent.get(cur);
-    }
-    path.reverse();
-    return path.filter((key) => stopSet.has(key) || key === start || key === end);
-}
-
 // Place the stops strictly between start and end at equal fractions of the
 // straight line from start to end, so every segment between consecutive stops
 // has the same length. The two ends stay where they are.
