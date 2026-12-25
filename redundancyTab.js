@@ -9,6 +9,8 @@ import { state } from './state.js';
 import { t, tp } from './i18n.js';
 import { escapeHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
+import { normalizeMode, modeLabel } from './transitModes.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 import {
     catchmentCategories,
     comparePlaceSets,
@@ -50,24 +52,31 @@ function routeColor(route) {
 
 function listRoutes() {
     const routes = [];
-    const titleCounts = new Map();
+    const titleModeCounts = new Map();
     for (const opKey in (state.operators || {})) {
         const routesOfOperator = state.operators[opKey]?.routes || {};
         for (const routeKey in routesOfOperator) {
             const route = routesOfOperator[routeKey] || {};
             const title = String(routeTitle(route, routeKey) || routeKey);
+            const mode = normalizeMode(route.mode);
             routes.push({
                 opKey, routeKey, key: `${opKey}||${routeKey}`, route,
-                title, color: routeColor(route),
+                title, mode, color: routeColor(route),
                 category: route.category === 'proposed' ? 'proposed' : 'current'
             });
-            titleCounts.set(title, (titleCounts.get(title) || 0) + 1);
+            const pairKey = `${title}\u0000${mode}`;
+            titleModeCounts.set(pairKey, (titleModeCounts.get(pairKey) || 0) + 1);
         }
     }
+    // Same route number may exist in two modes, so every label names its mode. The operator
+    // suffix stays only when the number and the mode still repeat.
     for (const item of routes) {
-        item.label = titleCounts.get(item.title) > 1 ? `${item.title} · ${item.opKey}` : item.title;
+        const pairKey = `${item.title}\u0000${item.mode}`;
+        item.label = `${item.title} · ${modeLabel(item.mode)}`;
+        if (titleModeCounts.get(pairKey) > 1) item.label += ` · ${item.opKey}`;
     }
     routes.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })
+        || a.mode.localeCompare(b.mode)
         || a.opKey.localeCompare(b.opKey));
     return routes;
 }
@@ -182,28 +191,33 @@ function populateRouteSelectors(routes) {
     const selA = document.getElementById('redundancyRouteA');
     const selB = document.getElementById('redundancyRouteB');
     if (!selA || !selB) return;
+    const pillA = document.getElementById('redundancyRouteAMode');
+    const pillB = document.getElementById('redundancyRouteBMode');
     const sig = routes.map((route) => `${route.key}|${route.label}`).join('~');
-    if (selA.dataset.sig === sig && selB.dataset.sig === sig) return;
-    const options = routes
-        .map((route) => `<option value="${escapeHtml(route.key)}">${escapeHtml(route.label)}</option>`)
-        .join('');
-    const prevA = selA.value;
-    const prevB = selB.value;
-    selA.innerHTML = options || '<option value="">—</option>';
-    selB.innerHTML = options || '<option value="">—</option>';
-    selA.dataset.sig = sig;
-    selB.dataset.sig = sig;
-    const has = (key) => routes.some((route) => route.key === key);
-    let wantA = prevA && has(prevA) ? prevA : '';
-    if (!wantA && state.activeOperatorName && state.activeRouteName) {
-        const activeKey = `${state.activeOperatorName}||${state.activeRouteName}`;
-        if (has(activeKey)) wantA = activeKey;
+    if (selA.dataset.sig !== sig || selB.dataset.sig !== sig) {
+        const options = routes
+            .map((route) => `<option value="${escapeHtml(route.key)}" data-mode="${escapeHtml(route.mode)}">${escapeHtml(route.label)}</option>`)
+            .join('');
+        const prevA = selA.value;
+        const prevB = selB.value;
+        selA.innerHTML = options || '<option value="">—</option>';
+        selB.innerHTML = options || '<option value="">—</option>';
+        selA.dataset.sig = sig;
+        selB.dataset.sig = sig;
+        const has = (key) => routes.some((route) => route.key === key);
+        let wantA = prevA && has(prevA) ? prevA : '';
+        if (!wantA && state.activeOperatorName && state.activeRouteName) {
+            const activeKey = `${state.activeOperatorName}||${state.activeRouteName}`;
+            if (has(activeKey)) wantA = activeKey;
+        }
+        if (!wantA) wantA = routes[0]?.key || '';
+        let wantB = prevB && prevB !== wantA && has(prevB) ? prevB : '';
+        if (!wantB) wantB = routes.find((route) => route.key !== wantA)?.key || wantA;
+        selA.value = wantA;
+        selB.value = wantB;
     }
-    if (!wantA) wantA = routes[0]?.key || '';
-    let wantB = prevB && prevB !== wantA && has(prevB) ? prevB : '';
-    if (!wantB) wantB = routes.find((route) => route.key !== wantA)?.key || wantA;
-    selA.value = wantA;
-    selB.value = wantB;
+    bindRouteSelectModePill(selA, pillA);
+    bindRouteSelectModePill(selB, pillB);
 }
 
 function setStatus(text) {
@@ -714,6 +728,8 @@ async function renderNetwork(routes, seq) {
                 type: 'graph',
                 layout: 'none',
                 left: 0, right: 0, top: 0, bottom: 0,
+                roam: true,
+                scaleLimit: { min: 0.5, max: 8 },
                 data: [...nodes, ...anchors],
                 links,
                 label: {

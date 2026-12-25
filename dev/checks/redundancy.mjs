@@ -13,7 +13,8 @@
 //     rule as the total bar, so the stop-level totals equal the place-level totals, rows are the
 //     common stops only, and a stop with no flow stays listed as a zero row;
 //   * networkLineWidth and layoutNetworkGraph — width grows with contested ridership within a
-//     readable range, and high-share links draw shorter in a small graph.
+//     readable range, and higher-share links draw shorter than weaker links, both in a small
+//     graph and in a realistic 12-route set with conflicting links.
 
 import assert from 'node:assert/strict';
 import {
@@ -297,6 +298,47 @@ check('network layout turns high-share links shorter in a small graph', () => {
             `${share} link must be longer than ${prevShare} link`);
     }
     return 'shares 0.99 > 0.95 > 0.54 > 0.26 > 0.12 draw progressively longer links';
+});
+
+check('network layout keeps the share order in a 12-route graph with conflicting links', () => {
+    // A subset of the real Ufa route network: two nearly identical pairs (22-22а, 31-234),
+    // several strong links that pull the same route, and many weak links between them.
+    const ids = ['3', '6', '9', '22', '22а', '31', '39', '43', '74', '167п', '226', '234'];
+    const nodes = ids.map((id) => ({ id }));
+    const edges = [
+        ['3', '6', 0.0127], ['3', '22а', 0.0011], ['3', '31', 0.3375], ['3', '74', 0.04],
+        ['3', '167п', 0.0012], ['3', '234', 0.1408], ['6', '31', 0.0009], ['6', '39', 0.2063],
+        ['6', '167п', 0.0663], ['6', '234', 0.0003], ['9', '43', 0.5103], ['22', '22а', 0.9244],
+        ['22', '74', 0.3213], ['22а', '74', 0.0094], ['31', '167п', 0.0002], ['31', '234', 0.3951],
+        ['39', '167п', 0.032], ['74', '167п', 0.1414], ['74', '226', 0.1355], ['167п', '226', 0.4054]
+    ].map(([source, target, contestedShare]) => ({ source, target, contestedShare }));
+    const pos = layoutNetworkGraph(nodes, edges, { width: 900, height: 540, paddingX: 96, paddingY: 64 });
+    const dist = (a, b) => Math.hypot(pos.get(a).x - pos.get(b).x, pos.get(a).y - pos.get(b).y);
+
+    const strong = edges.filter((edge) => edge.contestedShare >= 0.1);
+    for (let i = 0; i < strong.length; i++) {
+        for (let j = i + 1; j < strong.length; j++) {
+            const a = strong[i];
+            const b = strong[j];
+            if (Math.abs(a.contestedShare - b.contestedShare) < 0.05) continue;
+            const hi = a.contestedShare > b.contestedShare ? a : b;
+            const lo = a.contestedShare > b.contestedShare ? b : a;
+            assert.ok(dist(hi.source, hi.target) <= dist(lo.source, lo.target) + 1,
+                `${hi.source}-${hi.target} (${hi.contestedShare}) must not be farther than `
+                + `${lo.source}-${lo.target} (${lo.contestedShare})`);
+        }
+    }
+
+    const pairClose = dist('31', '234');
+    const weakPair = dist('6', '39');
+    assert.ok(pairClose < weakPair, `31-234 (0.40) must be closer than 6-39 (0.21): ${pairClose} vs ${weakPair}`);
+    assert.ok(pairClose < 900 / 4, `31-234 (0.40) must cluster close: ${pairClose} px`);
+    let minGap = Infinity;
+    for (let i = 0; i < ids.length; i++) {
+        for (let j = i + 1; j < ids.length; j++) minGap = Math.min(minGap, dist(ids[i], ids[j]));
+    }
+    assert.ok(minGap > 40, `routes must stay separated, min gap ${minGap} px`);
+    return `strong links follow share order, 31-234 at ${pairClose.toFixed(0)} px, min gap ${minGap.toFixed(0)} px`;
 });
 
 const failed = results.filter((result) => !result.ok);

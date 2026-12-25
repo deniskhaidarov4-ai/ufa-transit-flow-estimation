@@ -1079,8 +1079,8 @@
                             <button type="button" class="mini-btn" data-redundancy-mode="network" aria-pressed="false" data-i18n="ui.red.modeNetwork">Network graph</button>
                         </div>
                         <div class="charts-controls redundancy-route-controls" id="redundancyRouteControls">
-                            <label><span data-i18n="ui.red.route1">Target route</span><select id="redundancyRouteA"></select></label>
-                            <label><span data-i18n="ui.red.route2">Comparison route</span><select id="redundancyRouteB"></select></label>
+                            <label><span data-i18n="ui.red.route1">Target route</span><span class="route-select-line"><select id="redundancyRouteA"></select><span id="redundancyRouteAMode" class="route-select-mode" hidden></span></span></label>
+                            <label><span data-i18n="ui.red.route2">Comparison route</span><span class="route-select-line"><select id="redundancyRouteB"></select><span id="redundancyRouteBMode" class="route-select-mode" hidden></span></span></label>
                         </div>
                         <div class="redundancy-network-controls is-hidden" id="redundancyNetworkControls">
                             <details class="red-network-routes">

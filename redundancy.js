@@ -600,14 +600,16 @@ export function networkLineWidth(contestedTotal, maxContestedTotal) {
 }
 
 /**
- * Deterministic stress layout for the network graph.
+ * Deterministic stress layout for the network graph, fitted to the given width x height.
  *
- * Every pair of routes is a spring with a target distance. A linked pair's target distance
- * falls from maxDist to minDist as the contested share grows, so a bigger share draws the
- * two circles closer together. Non-linked pairs push apart at 15% strength so linked pairs
- * can better follow their share. The layout is a guide, not an exact rule: conflicting links
- * still compromise. Finally the drawing is fitted into the given width x height (uniform
- * scale, aspect kept).
+ * Every pair of routes has a target distance from its contested share. A higher share
+ * means a shorter target, with (1 - share)^2.75, so near-identical routes cluster closely.
+ * Pair weights (0.1 + 30 * share^1.5) let a strong link win over a weak one when targets
+ * conflict; the base weight still spreads unrelated routes apart.
+ * Positions start on a fixed ring and move by stress majorization (SMACOF): each step sets
+ * every route to the weighted average of the target distance toward every other route.
+ * The drawing is then fitted into the box with a uniform scale. The order is strong, not
+ * exact: a route close to two routes that are far from each other still must compromise.
  */
 export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
     const list = Array.isArray(nodes) ? nodes : [];
@@ -625,15 +627,14 @@ export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
     }
 
     const n = list.length;
-    const pos = new Map();
     const ring = Math.min(width, height) * 0.28;
+    const xs = new Float64Array(n);
+    const ys = new Float64Array(n);
     list.forEach((node, i) => {
         const angle = (2 * Math.PI * i) / n - Math.PI / 2;
         const wobble = 0.78 + 0.22 * ((i % 7) / 6);
-        pos.set(node.id, {
-            x: width / 2 + Math.cos(angle) * ring * wobble,
-            y: height / 2 + Math.sin(angle) * ring * wobble
-        });
+        xs[i] = width / 2 + Math.cos(angle) * ring * wobble;
+        ys[i] = height / 2 + Math.sin(angle) * ring * wobble;
     });
 
     const shareByPair = new Map();
@@ -646,73 +647,80 @@ export function layoutNetworkGraph(nodes = [], edges = [], options = {}) {
 
     const minDist = Math.min(width, height) * 0.16;
     const maxDist = Math.min(width, height) * 0.62;
-    const nonEdgeDist = maxDist * 1.35;
-    const NON_EDGE_PUSH = 0.15;
-    const steps = n > 140 ? 240 : 360;
-    const disp = new Map(list.map((node) => [node.id, { x: 0, y: 0 }]));
-    const centerX = width / 2;
-    const centerY = height / 2;
+    const SHARE_DISTANCE_POWER = 2.75;
+    const BASE_PAIR_WEIGHT = 0.1;
+    const SHARE_WEIGHT_SCALE = 30;
+    const SHARE_WEIGHT_POWER = 1.5;
+    const steps = n > 140 ? 240 : 400;
 
-    for (let iter = 0; iter < steps; iter++) {
-        for (const d of disp.values()) { d.x = 0; d.y = 0; }
-        const strength = 0.05 * (1 - 0.55 * (iter / steps));
-        for (let i = 0; i < n; i++) {
-            const a = list[i];
-            const pa = pos.get(a.id);
-            for (let j = i + 1; j < n; j++) {
-                const b = list[j];
-                const pb = pos.get(b.id);
-                let dx = pb.x - pa.x;
-                let dy = pb.y - pa.y;
-                let dist = Math.hypot(dx, dy);
-                if (dist < 1e-6) {
-                    dx = 1e-3 + Math.cos(i + j + 1) * 1e-3;
-                    dy = 1e-3 + Math.sin(i + j + 1) * 1e-3;
-                    dist = Math.hypot(dx, dy);
-                }
-                const share = shareByPair.get(`${a.id}\u0000${b.id}`);
-                const linked = share !== undefined;
-                const target = linked
-                    ? minDist + (maxDist - minDist) * (1 - clamp01(share))
-                    : nonEdgeDist;
-                const pairWeight = linked ? 1 : NON_EDGE_PUSH;
-                const force = (pairWeight * strength * (dist - target)) / dist;
-                const fx = force * dx;
-                const fy = force * dy;
-                const da = disp.get(a.id);
-                const db = disp.get(b.id);
-                da.x += fx; da.y += fy;
-                db.x -= fx; db.y -= fy;
-            }
-        }
-        for (const node of list) {
-            const p = pos.get(node.id);
-            const d = disp.get(node.id);
-            p.x += d.x + (centerX - p.x) * 0.0015;
-            p.y += d.y + (centerY - p.y) * 0.0015;
+    const pairI = [];
+    const pairJ = [];
+    const pairTarget = [];
+    const pairWeight = [];
+    const neighbours = Array.from({ length: n }, () => []);
+    const sumWeight = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        const a = list[i];
+        for (let j = i + 1; j < n; j++) {
+            const b = list[j];
+            const share = shareByPair.get(`${a.id}\u0000${b.id}`) || 0;
+            const target = minDist + (maxDist - minDist) * Math.pow(1 - share, SHARE_DISTANCE_POWER);
+            const weight = BASE_PAIR_WEIGHT + SHARE_WEIGHT_SCALE * Math.pow(share, SHARE_WEIGHT_POWER);
+            const k = pairI.length;
+            pairI.push(i);
+            pairJ.push(j);
+            pairTarget.push(target);
+            pairWeight.push(weight);
+            neighbours[i].push(k);
+            neighbours[j].push(k);
+            sumWeight[i] += weight;
+            sumWeight[j] += weight;
         }
     }
 
+    const nextX = new Float64Array(n);
+    const nextY = new Float64Array(n);
+    for (let iter = 0; iter < steps; iter++) {
+        for (let i = 0; i < n; i++) {
+            let ax = 0;
+            let ay = 0;
+            for (const k of neighbours[i]) {
+                const j = pairI[k] === i ? pairJ[k] : pairI[k];
+                let dx = xs[i] - xs[j];
+                let dy = ys[i] - ys[j];
+                let d = Math.hypot(dx, dy);
+                if (d < 1e-6) {
+                    dx = 1e-3 + Math.cos(iter + i + j) * 1e-3;
+                    dy = 1e-3 + Math.sin(iter + i + j) * 1e-3;
+                    d = Math.hypot(dx, dy);
+                }
+                const target = pairTarget[k];
+                ax += pairWeight[k] * (xs[j] + (target * dx) / d);
+                ay += pairWeight[k] * (ys[j] + (target * dy) / d);
+            }
+            nextX[i] = ax / sumWeight[i];
+            nextY[i] = ay / sumWeight[i];
+        }
+        xs.set(nextX);
+        ys.set(nextY);
+    }
+
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const node of list) {
-        const p = pos.get(node.id);
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
+    for (let i = 0; i < n; i++) {
+        if (xs[i] < minX) minX = xs[i];
+        if (xs[i] > maxX) maxX = xs[i];
+        if (ys[i] < minY) minY = ys[i];
+        if (ys[i] > maxY) maxY = ys[i];
     }
     const spanX = Math.max(maxX - minX, 1e-6);
     const spanY = Math.max(maxY - minY, 1e-6);
     const availW = Math.max(10, width - paddingX * 2);
     const availH = Math.max(10, height - paddingY * 2);
     const scale = Math.min(availW / spanX, availH / spanY);
-    const usedW = spanX * scale;
-    const usedH = spanY * scale;
-    const offsetX = paddingX + (availW - usedW) / 2 - minX * scale;
-    const offsetY = paddingY + (availH - usedH) / 2 - minY * scale;
-    for (const node of list) {
-        const p = pos.get(node.id);
-        out.set(node.id, { x: p.x * scale + offsetX, y: p.y * scale + offsetY });
+    const offsetX = paddingX + (availW - spanX * scale) / 2 - minX * scale;
+    const offsetY = paddingY + (availH - spanY * scale) / 2 - minY * scale;
+    for (let i = 0; i < n; i++) {
+        out.set(list[i].id, { x: xs[i] * scale + offsetX, y: ys[i] * scale + offsetY });
     }
     return out;
 }
