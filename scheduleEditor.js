@@ -1076,6 +1076,10 @@ function renderSchedule(draft) {
     // from the service draft in this view, so the graph follows the schedule being edited. It is
     // painted into graphHost (between the rules editor and the departure table) and starts folded.
     const graphStopName = (id) => (state.stopDatabase && state.stopDatabase[id] && state.stopDatabase[id].name) || id || '?';
+    const graphIsWaypoint = (id) => {
+        const stop = state.stopDatabase && state.stopDatabase[String(id == null ? '' : id)];
+        return !!(stop && stop.isWaypoint);
+    };
     const graphHost = draft.graphHost || null;
     const scheduleGraphHtml = (() => {
         if (noService || !shiftReport || !Array.isArray(shiftReport.runs) || !shiftReport.runs.length
@@ -1083,6 +1087,7 @@ function renderSchedule(draft) {
         const diagram = buildScheduleDiagram(shiftReport, {
             route: entry.route,
             stopName: graphStopName,
+            isWaypoint: graphIsWaypoint,
             titleFor: (run) => t('ui.sch.graphRunTitle', {
                 duty: run.dutyId,
                 run: run.runId || run.id,

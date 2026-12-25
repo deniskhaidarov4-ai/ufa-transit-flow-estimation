@@ -339,7 +339,7 @@ export function manualDutiesHtml(draft, ctx = {}) {
             ${ctx.error ? `<div class="hint small" style="color:#842029;margin:4px 0;">${escapeHtml(ctx.error)}</div>` : ''}
             ${ctx.note ? `<div class="hint small" style="color:#664d03;margin:4px 0;">${escapeHtml(ctx.note)}</div>` : ''}
             ${runTable}
-            ${timelineHtml(geometry, nameOf, choices)}
+            ${timelineHtml(geometry, nameOf, choices, ctx.chartWidth, ctx.isWaypoint)}
         </div>`;
     }
 
@@ -363,7 +363,7 @@ export function manualDutiesHtml(draft, ctx = {}) {
 // A time–stop diagram for one manual duty: time runs left to right, the route's stops run top to
 // bottom in route order (never by distance), each run is a line between its FROM and TO stops, and
 // the stands between runs are horizontal holds coloured by what their LENGTH allows (an overlap in red).
-function timelineHtml(geometry, nameOf, choices) {
+function timelineHtml(geometry, nameOf, choices, chartWidth, isWaypoint) {
     if (!geometry.runs.length) return '';
     const firstId = choices && choices.firstId ? choices.firstId : '';
     const lastId = choices && choices.lastId ? choices.lastId : '';
@@ -384,11 +384,13 @@ function timelineHtml(geometry, nameOf, choices) {
         firstId,
         lastId,
         stopName: nameOf,
+        isWaypoint,
         titleFor
     });
     const chart = timeStopChartSvg(diagram, diagram.lanes.engine, {
         ariaLabel: t('ui.duty.tsHeadingShort'),
-        emptyText: t('ui.duty.tsNoRuns')
+        emptyText: t('ui.duty.tsNoRuns'),
+        fitWidth: chartWidth || undefined
     });
     const flags = geometry.warnings.length
         ? `<div class="hint small" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;margin-top:4px;">

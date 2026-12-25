@@ -107,7 +107,11 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     const plotW = fitWidth > 0
         ? Math.max(320, fitWidth - left - right)
         : Math.max(520, Math.min(656, gapCount * 52));
-    const rowGap = n > 22 ? 20 : (n > 12 ? 24 : 28);
+    // Keep the chart near a readable height without hiding stop names. Every row is at least 9 px
+    // tall when the route has up to ~77 rows, so every stop name can be printed; only a route with
+    // more rows than that thins its labels (the first and last names always stay). An interleaved
+    // out-and-back chart must show both legs, so skipping every other row would hide one leg.
+    const rowGap = Math.max(6, Math.min(28, Math.floor(700 / Math.max(1, n))));
     const plotH = Math.max(170, n * rowGap);
     const W = left + plotW + right;
     const H = top + plotH + bottom;
@@ -119,6 +123,7 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     const yOf = (stopIndex) => top + plotH * ((Number(stopIndex) + 0.5) / n);
     const plotRect = { x1: left, x2: plotRight, y1: top, y2: plotBottom };
 
+    const stopNameById = new Map(stops.map(stop => [String(stop.id), stop.name || stop.id]));
     const parts = [];
     parts.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="#ffffff"/>`);
     parts.push(`<rect x="${left}" y="${top}" width="${plotW}" height="${plotH}" rx="3" fill="#fbfcfd" stroke="#dee2e6" stroke-width="1"/>`);
@@ -142,11 +147,21 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
     }
 
     // Stops: one horizontal rule per stop, in route order from top to bottom, named at the left.
+    // Every row keeps its name while the rows are at least 9 px apart; a very dense chart prints
+    // every other name (or every few). The first and last rows always keep their names, and every
+    // row keeps the full name in its hover title.
+    const stopLabelEvery = rowGap >= 9 ? 1 : Math.max(1, Math.ceil(11 / rowGap));
+    const stopFont = rowGap >= 11 ? 10.5 : 8.5;
     stops.forEach((stop, index) => {
         const y = yOf(index);
         parts.push(`<line x1="${left}" y1="${r1(y)}" x2="${plotRight}" y2="${r1(y)}" stroke="#e7eaee" stroke-width="1"/>`);
-        parts.push(`<g><title>${escapeHtml(stop.name)}</title><text x="${left - 9}" y="${r1(y + 3.5)}" text-anchor="end" `
-            + `font-size="10.5" fill="#343a40">${escapeHtml(names[index])}</text></g>`);
+        const showName = index === 0 || index === n - 1 || index % stopLabelEvery === 0;
+        parts.push(`<g><title>${escapeHtml(stop.name)}</title>`
+            + (showName
+                ? `<text x="${left - 9}" y="${r1(y + stopFont * 0.34)}" text-anchor="end" `
+                    + `font-size="${stopFont}" fill="#343a40">${escapeHtml(names[index])}</text>`
+                : '')
+            + '</g>');
     });
     parts.push(`<line x1="${left}" y1="${plotBottom}" x2="${plotRight}" y2="${plotBottom}" stroke="#ced4da" stroke-width="1"/>`);
 
@@ -186,9 +201,17 @@ export function timeStopChartSvg(diagram, lane, options = {}) {
                 const x = xOf(point.minute);
                 const y = yOf(point.stopIndex);
                 const end = index === 0 || index === points.length - 1;
-                parts.push(end
-                    ? `<circle cx="${r1(x)}" cy="${r1(y)}" r="2.7" fill="${escapeHtml(colour)}" stroke="#ffffff" stroke-width="1.2"/>`
-                    : `<circle cx="${r1(x)}" cy="${r1(y)}" r="1.7" fill="#ffffff" stroke="${escapeHtml(colour)}" stroke-width="1.4"/>`);
+                // Hovering a call shows when the bus is at that stop and the stop's name. The
+                // transparent disc gives the small dot a comfortable hover target.
+                const stopLabel = stopNameById.get(String(point.stopId)) || '';
+                const callTitle = clockText(point.minute) + (stopLabel ? ' · ' + stopLabel : '');
+                const hitRadius = Math.max(3.5, Math.min(6, rowGap / 2));
+                parts.push(`<g class="ts-point"><title>${escapeHtml(callTitle)}</title>`
+                    + `<circle cx="${r1(x)}" cy="${r1(y)}" r="${r1(hitRadius)}" fill="transparent"/>`
+                    + (end
+                        ? `<circle cx="${r1(x)}" cy="${r1(y)}" r="2.7" fill="${escapeHtml(colour)}" stroke="#ffffff" stroke-width="1.2"/>`
+                        : `<circle cx="${r1(x)}" cy="${r1(y)}" r="1.7" fill="#ffffff" stroke="${escapeHtml(colour)}" stroke-width="1.4"/>`)
+                    + '</g>');
             });
         }
         parts.push('</g>');

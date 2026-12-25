@@ -118,6 +118,13 @@ function stopName(stopId) {
     return (state.stopDatabase && state.stopDatabase[stopId] && state.stopDatabase[stopId].name) || stopId;
 }
 
+// Waypoints shape the route line. They are not stops the timetable keeps, so the time–stop charts
+// leave them out of the stop rows and out of the lines.
+function isWaypointStop(stopId) {
+    const stop = state.stopDatabase && state.stopDatabase[String(stopId == null ? '' : stopId)];
+    return !!(stop && stop.isWaypoint);
+}
+
 function activeDayName() {
     const list = Array.isArray(state.dayTypes) ? state.dayTypes : [];
     const day = list.find(d => d && d.id === state.activeDayTypeId);
@@ -1129,6 +1136,17 @@ const TL_KIND_KEYS = {
 };
 const tlKindLabel = kind => t(TL_KIND_KEYS[kind] || 'ui.duty.tlKindStand');
 
+// Width available to a time–stop chart inside the Shifts pane's .capacity-block. The chart fits
+// this width, so it spans the block instead of stopping at the compact fixed width.
+function dutyChartWidth(body) {
+    const scope = body || document.getElementById('dutyEditorModal');
+    if (!scope || !scope.querySelector) return 0;
+    const block = scope.querySelector('.capacity-block');
+    const box = block || scope.querySelector('.editor-body') || scope;
+    const width = Number(box.clientWidth) || 0;
+    return width > 40 ? Math.max(320, Math.floor(width - 22)) : 0;
+}
+
 function timelineHtml(draft, routeKey, context, extras) {
     const report = extras.report;
     const duty = (report.duties || []).find(entry => entry.id === extras.selectedDutyId);
@@ -1169,6 +1187,7 @@ function timelineHtml(draft, routeKey, context, extras) {
         specialMin: Number(ltRules.specialBreakMin) || 0,
         timeline,
         stopName,
+        isWaypoint: isWaypointStop,
         titleFor: (kind, block, lane) => (lane === 'draft' ? draftTitle(block) : blockTitle(block))
     });
     const stored = standsAreStored(draft, routeKey, context.mode);
@@ -1196,7 +1215,8 @@ function timelineHtml(draft, routeKey, context, extras) {
     const chart = timeStopChartSvg(diagram, { runs: overlayRuns, holds: overlayHolds }, {
         ariaLabel: t('ui.duty.tlHeading', { id: duty.id }),
         emptyText: t('ui.duty.tsNoRuns'),
-        labels: 'run'
+        labels: 'run',
+        fitWidth: extras && extras.chartWidth ? extras.chartWidth : undefined
     });
     // The stand controls sit BELOW the bar, not inside it: a 5-minute stand is under 1% of an
     // eighteen-hour day, and a button that narrow cannot be hit.
@@ -1405,6 +1425,7 @@ function paintLive(body, draft, context, extras) {
     }
     const ruleSource = body.querySelector('#dutyRuleSourceHost');
     if (ruleSource) ruleSource.textContent = ruleSourceLine(draft.values);
+    extras.chartWidth = dutyChartWidth(body);
     const plan = body.querySelector('#dutyPlanHost');
     if (plan) plan.innerHTML = planSectionHtml(context, extras, draft);
     const totals = body.querySelector('#dutyTotalsHost');
@@ -1496,6 +1517,7 @@ function adoptPlanHtml(context, extras, draft) {
 
 function renderDuties(draft, context, extras) {
     computeReport(draft, context, extras);
+    extras.chartWidth = dutyChartWidth(null);
 
     const storedRules = dutyRulesForMode(state.dutyRules, state.dutyRulesByMode, context.mode);
     const modeName = modeLabel(context.mode);
@@ -1529,10 +1551,12 @@ function renderDuties(draft, context, extras) {
         ? manualDutiesHtml(draft, {
             choices: context.choices,
             nameOf: stopName,
+            isWaypoint: isWaypointStop,
             rules: draft.values,
             editDutyId: extras.editDutyId,
             error: extras.mdError,
             note: extras.mdNote,
+            chartWidth: extras.chartWidth,
             existingDepartures: context.serviceMode === 'timetable' ? (context.specDepartures || 0) : 0
         })
         : adoptPlanHtml(context, extras, draft);
@@ -2027,8 +2051,33 @@ export function openDutyEditor(options = {}) {
         if (dutyRow) { event.preventDefault(); selectDuty(dutyRow.dataset.dutyId); }
     });
 
+    // Repaint when the Shifts pane changes width, so the time–stop diagram keeps filling its
+    // .capacity-block after a window or sidebar resize.
+    let resizeTimer = null;
+    let resizeObserver = null;
+    const resizeTarget = hosted || ui.body;
+    if (typeof ResizeObserver !== 'undefined' && resizeTarget) {
+        let lastWidth = resizeTarget.clientWidth;
+        resizeObserver = new ResizeObserver(() => {
+            const width = resizeTarget.clientWidth;
+            if (!width || Math.abs(width - lastWidth) < 8) return;
+            lastWidth = width;
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (!document.body.contains(ui.body)) return;
+                try { ui.refresh(); } catch (e) { console.warn('Shifts chart resize refresh failed:', e); }
+            }, 120);
+        });
+        resizeObserver.observe(resizeTarget);
+    }
+
     return {
         ...ui,
+        close() {
+            if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+            clearTimeout(resizeTimer);
+            ui.close();
+        },
         draft,
         context,
         problems,
