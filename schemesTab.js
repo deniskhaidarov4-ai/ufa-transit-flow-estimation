@@ -63,6 +63,7 @@ import {
     moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
     buildEditorWork, parseEditorWork,
     renderAlignmentGuides, clearAlignmentGuides, updateDragGuideAngles,
+    renderLineAlignmentGuide, clearLineAlignGuide,
     renderAngleAlignGuide, clearAngleAlignGuide,
     sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
@@ -80,7 +81,8 @@ import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, snapRelativeAngle, autoPlaceRouteStops,
+    alignmentTargets, snapAxisAlignment, snapLineAlignment, snapRelativeAngle,
+    equalizeStopsAlongLine, autoPlaceRouteStops,
 } from './schemeGeometry.js';
 
 
@@ -164,6 +166,10 @@ const S = {
     editorUnproject: null,
     waypointAddMode: false,
     segmentMoveMode: false,
+    equalizeMode: false,
+    equalizeFrom: null,
+    selectedSegmentEdges: [],
+    selectedSegmentNodes: [],
     reorderMarkersMode: false,
     angleAlignMode: false,
     angleRef: null,
@@ -1557,10 +1563,16 @@ function syncVisibility() {
     if (mode !== 'metro') {
         S.waypointAddMode = false;
         S.segmentMoveMode = false;
+        S.selectedSegmentEdges = [];
+        S.selectedSegmentNodes = [];
         S.reorderMarkersMode = false;
         S.angleAlignMode = false;
         S.angleRef = null;
         S.directionArrowMode = false;
+    }
+    if (mode === 'thermometer') {
+        S.equalizeMode = false;
+        S.equalizeFrom = null;
     }
 
     show('schemeSectionLineStyles', mode === 'geographic' || mode === 'metro', false);
@@ -1832,6 +1844,11 @@ async function importEditorWorkFile(file) {
     S.angleAlignMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
+    S.segmentMoveMode = false;
+    S.equalizeMode = false;
+    S.equalizeFrom = null;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
     const importedStyles = sanitizeLineStyleState(edits.lineStyles);
     S.routeStyles = importedStyles.routeStyles;
     S.perSegment = importedStyles.perSegment;
@@ -1877,8 +1894,8 @@ function markerRowsByStop(edits = S.editedMarkers) {
     return out;
 }
 
-const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
-const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
+const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
+const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
 
 function stripEditorExportMarks(svg) {
     svg.removeAttribute?.('data-sheet-width');
@@ -3135,35 +3152,137 @@ function wireEvents() {
             e.stopImmediatePropagation();
         }, true);
 
-        // Move segment mode: drag any line segment to move all interior
-        // waypoints of its edge together, or to bend a straight edge.
+        const edgeBaseIdOfEl = (el) => {
+            const base = el?.getAttribute?.('data-base-edge-id') || '';
+            if (base) return String(base);
+            const edgeId = el?.getAttribute?.('data-edge-id') || '';
+            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
+            return meta ? String(meta.baseEdgeId) : '';
+        };
+        const edgeGrabCoordNear = (root, baseEdgeId, point) => {
+            const metaAll = S.editorGeometryMeta;
+            if (!root || !metaAll || !point) return null;
+            let best = null;
+            for (const el of root.querySelectorAll('polyline.metro-edge')) {
+                if (edgeBaseIdOfEl(el) !== String(baseEdgeId)) continue;
+                const near = editorNearestOnPolyline(point, editorPolylinePoints(el));
+                if (!near) continue;
+                if (!best || near.d < best.d) best = { ...near, edgeId: el.getAttribute('data-edge-id') || '' };
+            }
+            if (!best) return null;
+            const sm = metaAll.segmentMeta ? metaAll.segmentMeta[best.edgeId] : null;
+            if (!sm || !sm.coords || sm.coords.length < 2) return null;
+            const u = Math.max(0, Math.min(1, Number(best.t) || 0));
+            const a = sm.coords[0], b = sm.coords[1];
+            return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+        };
+
+        // Move segments mode: click or Shift+click segments, stops and waypoint
+        // nodes to select them, then drag any selected item to move the whole
+        // selection together. Relative positions inside the selection stay put.
         editorCanvas.addEventListener('pointerdown', (e) => {
             if (!canEditScheme() || !S.segmentMoveMode || e.button !== 0) return;
-            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const root = editorSvg();
+            if (!root) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
-            const hit = editorFindEdgeAt(editorCanvas, e, p);
-            if (!hit || !hit.el) return;
-            const edgeId = hit.el.getAttribute('data-edge-id') || '';
-            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
-            const edgeMeta = meta && S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
-            if (!meta || !edgeMeta) return;
-            const u = hit.nearest ? hit.nearest.t : 0;
-            const a = meta.coords[0], b = meta.coords[1];
-            const grab = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+            const markerEl = e.target?.closest?.('.scheme-stop, .metro-stop');
+            let picked = null;
+            if (markerEl && editorCanvas.contains(markerEl)) {
+                const key = markerEl.getAttribute('data-node-key') || markerEl.getAttribute('data-stop-id');
+                if (key) picked = { type: 'node', key: String(key) };
+            }
+            let hit = null;
+            if (!picked) {
+                hit = editorFindEdgeAt(editorCanvas, e, p);
+                if (!hit || !hit.el) {
+                    if (clearSegmentSelection(root)) {
+                        syncEditUi();
+                        setStatus('');
+                    }
+                    return;
+                }
+                const baseEdgeId = edgeBaseIdOfEl(hit.el);
+                if (!baseEdgeId) return;
+                picked = { type: 'edge', baseEdgeId, edgeId: hit.el.getAttribute('data-edge-id') || '', hit };
+            }
+            const isSelected = picked.type === 'edge'
+                ? S.selectedSegmentEdges.includes(picked.baseEdgeId)
+                : S.selectedSegmentNodes.includes(picked.key);
+            if (e.shiftKey) {
+                if (picked.type === 'edge') toggleInList(S.selectedSegmentEdges, picked.baseEdgeId);
+                else toggleInList(S.selectedSegmentNodes, picked.key);
+                paintSegmentSelection(root);
+                syncEditUi();
+                setStatus(segmentSelectionStatus());
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            if (!isSelected) {
+                S.selectedSegmentEdges = picked.type === 'edge' ? [picked.baseEdgeId] : [];
+                S.selectedSegmentNodes = picked.type === 'node' ? [picked.key] : [];
+                paintSegmentSelection(root);
+                syncEditUi();
+            }
+            setStatus(segmentSelectionStatus());
+            let refStart = { x: p.x, y: p.y };
+            if (picked.type === 'node') {
+                const center = markerCurrentPositions(root).find((m) => m.key === picked.key);
+                if (center) refStart = { x: center.x, y: center.y };
+            } else if (hit && hit.nearest) {
+                refStart = { x: hit.nearest.x, y: hit.nearest.y };
+            }
             segmentDrag = {
                 pointerId: e.pointerId,
-                baseEdgeId: meta.baseEdgeId,
-                edgeMeta,
-                grab,
                 start: p,
-                snapshot: null,
+                refStart,
+                primary: picked,
                 moved: false,
                 historyPushed: false,
+                sheetWidth: sheetWidthOf(root),
             };
             try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
             e.preventDefault();
             e.stopImmediatePropagation();
+        }, true);
+
+        // Equalize lengths mode: click two stop markers; the stops between them
+        // move to equal straight-line segment lengths.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || !S.equalizeMode || e.button !== 0) return;
+            const root = editorSvg();
+            if (!root) return;
+            const el = e.target?.closest?.('.scheme-stop, .metro-stop');
+            if (!el || !editorCanvas.contains(el)) {
+                if (S.equalizeFrom) {
+                    S.equalizeFrom = null;
+                    paintSegmentSelection(root);
+                    syncEditUi();
+                    setStatus(t('ui.schemes.status67'));
+                }
+                return;
+            }
+            const key = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+            if (!key) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (markerIsWaypoint(root, key)) {
+                setStatus(t('ui.schemes.status67'), true);
+                return;
+            }
+            if (!S.equalizeFrom || String(S.equalizeFrom) === String(key)) {
+                S.equalizeFrom = S.equalizeFrom && String(S.equalizeFrom) === String(key) ? null : String(key);
+                paintSegmentSelection(root);
+                syncEditUi();
+                if (S.equalizeFrom) {
+                    setStatus(t('ui.schemes.status68', { name: markerDisplayName(root, S.equalizeFrom) || S.equalizeFrom }));
+                } else {
+                    setStatus(t('ui.schemes.status67'));
+                }
+                return;
+            }
+            applyEqualizeStops(String(S.equalizeFrom), String(key));
         }, true);
 
         // Direction arrows mode: click a line segment to add or update its
@@ -3229,7 +3348,14 @@ function wireEvents() {
         }, true);
 
         wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null, {
-            onBlankClick: () => selectSchemeStop(null),
+            onBlankClick: () => {
+                const root = editorSvg();
+                if ((S.segmentMoveMode || S.equalizeMode) && clearSegmentSelection(root)) {
+                    syncEditUi();
+                    if (S.segmentMoveMode) setStatus('');
+                }
+                selectSchemeStop(null);
+            },
         });
 
         // D5: drag an entry from the Missing stops shelf onto the editor map.
@@ -3499,6 +3625,7 @@ function wireEvents() {
                 pointerId: e.pointerId,
                 key, el, base: draggedBase, start: p,
                 isWaypoint: isWaypointDrag, snapPoints, snapSegments, alignTargets,
+                lineTargets: alignSegments, lineSnap: null,
                 angleReference, anglePivots, angleSnap: null,
                 sheetWidth,
                 group: groupKeys.map((m) => {
@@ -3533,21 +3660,111 @@ function wireEvents() {
                     dx = Math.round(rawDx / 8) * 8;
                     dy = Math.round(rawDy / 8) * 8;
                 }
-                if (!segmentDrag.snapshot && dx === 0 && dy === 0) {
+                if (!segmentDrag.edgeSnapshots && dx === 0 && dy === 0) {
                     e.preventDefault();
                     return;
                 }
-                if (!segmentDrag.snapshot) {
+                if (!segmentDrag.edgeSnapshots) {
+                    const root = editorSvg();
+                    const meta = S.editorGeometryMeta;
+                    if (!root || !meta) return;
+                    const selectedEdges = (Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges : [])
+                        .map(String).filter((id) => meta.edgeMeta && meta.edgeMeta[id]);
+                    const knownMarkers = new Set(markerCurrentPositions(root).map((m) => m.key));
+                    const selectedNodes = (Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes : [])
+                        .map(String).filter((key) => knownMarkers.has(key));
+                    S.selectedSegmentEdges = selectedEdges;
+                    S.selectedSegmentNodes = selectedNodes;
+                    if (!selectedEdges.length && !selectedNodes.length) return;
                     if (!segmentDrag.historyPushed) {
                         pushEditHistory();
                         segmentDrag.historyPushed = true;
                     }
-                    const bendId = `gw:seg:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
-                    segmentDrag.snapshot = beginGeometryEdgeMove(S.geometryEdits, segmentDrag.edgeMeta, segmentDrag.baseEdgeId, segmentDrag.grab, bendId);
-                    if (!segmentDrag.snapshot) {
+                    const selectedEdgeSet = new Set(selectedEdges);
+                    const moveNodeKeys = selectedNodes.filter((key) => {
+                        const wp = meta.waypointMeta && meta.waypointMeta[key];
+                        if (wp && wp.type === 'vertex' && selectedEdgeSet.has(String(wp.baseEdgeId))) return false;
+                        return true;
+                    });
+                    const edgeSnapshots = [];
+                    for (const baseId of selectedEdges) {
+                        const edgeMeta = meta.edgeMeta[baseId];
+                        if (!edgeMeta) continue;
+                        let grabCoord = null;
+                        if (segmentDrag.primary && segmentDrag.primary.type === 'edge' && segmentDrag.primary.baseEdgeId === baseId) {
+                            const sm = meta.segmentMeta ? meta.segmentMeta[segmentDrag.primary.edgeId] : null;
+                            const near = segmentDrag.primary.hit && segmentDrag.primary.hit.nearest;
+                            if (sm && sm.coords && sm.coords.length >= 2 && near) {
+                                const u = Math.max(0, Math.min(1, Number(near.t) || 0));
+                                const a = sm.coords[0], b = sm.coords[1];
+                                grabCoord = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+                            }
+                        }
+                        if (!grabCoord) grabCoord = edgeGrabCoordNear(root, baseId, segmentDrag.start);
+                        const bendId = `gw:seg:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
+                        const snapshot = beginGeometryEdgeMove(S.geometryEdits, edgeMeta, baseId, grabCoord, bendId);
+                        if (snapshot) edgeSnapshots.push(snapshot);
+                    }
+                    if (!edgeSnapshots.length && !moveNodeKeys.length) {
                         if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
                         segmentDrag.historyPushed = false;
                         return;
+                    }
+                    const baseByKey = new Map(markerPositions(root).map((m) => [String(m.key), m.base]));
+                    const nodeSnapshots = moveNodeKeys.map((key) => {
+                        const cur = (S.editedMarkers || {})[key] || {};
+                        return {
+                            key,
+                            prevDx: offsetPxFromShare(cur.dx, segmentDrag.sheetWidth),
+                            prevDy: offsetPxFromShare(cur.dy, segmentDrag.sheetWidth),
+                            base: baseByKey.get(key) || null,
+                        };
+                    });
+                    const movingKeys = new Set(moveNodeKeys);
+                    for (const id of selectedEdges) {
+                        const edgeMeta = meta.edgeMeta[id];
+                        const ids = edgeMeta && Array.isArray(edgeMeta.ids) ? edgeMeta.ids : [];
+                        for (let i = 1; i < ids.length - 1; i++) {
+                            if (ids[i]) movingKeys.add(String(ids[i]));
+                        }
+                    }
+                    const alignPoints = markerCurrentPositions(root)
+                        .filter((m) => !movingKeys.has(String(m.key)))
+                        .map((m) => ({ x: m.x, y: m.y }));
+                    const alignSegments = [...root.querySelectorAll('polyline.metro-edge')]
+                        .filter((el) => !selectedEdgeSet.has(edgeBaseIdOfEl(el)))
+                        .filter((el) => !movingKeys.has(String(el.getAttribute('data-from') || ''))
+                            && !movingKeys.has(String(el.getAttribute('data-to') || '')))
+                        .map((el) => editorPolylinePoints(el))
+                        .filter((pts) => pts.length >= 2)
+                        .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })));
+                    segmentDrag.edgeSnapshots = edgeSnapshots;
+                    segmentDrag.nodeSnapshots = nodeSnapshots;
+                    segmentDrag.alignTargets = alignmentTargets(alignPoints, alignSegments);
+                    segmentDrag.alignSegments = alignSegments;
+                }
+                const rawRef = {
+                    x: segmentDrag.refStart.x + dx,
+                    y: segmentDrag.refStart.y + dy,
+                };
+                let align = null;
+                let lineSnap = null;
+                if (!e.altKey && S.alignEnabled !== false) {
+                    align = snapAxisAlignment(rawRef, {
+                        targets: segmentDrag.alignTargets || [],
+                        threshold: 6,
+                        alignX: S.alignX !== false,
+                        alignY: S.alignY !== false,
+                    });
+                    if (align.snappedX || align.snappedY) {
+                        dx += align.x - rawRef.x;
+                        dy += align.y - rawRef.y;
+                    } else if ((segmentDrag.alignSegments || []).length) {
+                        lineSnap = snapLineAlignment(rawRef, { segments: segmentDrag.alignSegments, threshold: 8 });
+                        if (lineSnap) {
+                            dx += lineSnap.x - rawRef.x;
+                            dy += lineSnap.y - rawRef.y;
+                        }
                     }
                 }
                 let geoDx = dx;
@@ -3561,9 +3778,41 @@ function wireEvents() {
                     if (Number.isFinite(kx) && kx !== 0) geoDx = dx / kx;
                     if (Number.isFinite(ky) && ky !== 0) geoDy = dy / ky;
                 }
-                if (updateGeometryEdgeMove(S.geometryEdits, segmentDrag.snapshot, geoDx, geoDy)) {
-                    saveCurrentEdits();
-                    renderEditorCanvas();
+                for (const snapshot of segmentDrag.edgeSnapshots || []) {
+                    updateGeometryEdgeMove(S.geometryEdits, snapshot, geoDx, geoDy);
+                }
+                for (const ns of segmentDrag.nodeSnapshots || []) {
+                    const nextDx = Math.round((ns.prevDx + dx) * 100) / 100;
+                    const nextDy = Math.round((ns.prevDy + dy) * 100) / 100;
+                    const cur = { ...((S.editedMarkers || {})[ns.key] || {}) };
+                    delete cur.autoPlaced;
+                    const shareX = Math.abs(nextDx) < 0.01 ? 0 : offsetShareFromPx(nextDx, segmentDrag.sheetWidth);
+                    const shareY = Math.abs(nextDy) < 0.01 ? 0 : offsetShareFromPx(nextDy, segmentDrag.sheetWidth);
+                    if (shareX) cur.dx = shareX; else delete cur.dx;
+                    if (shareY) cur.dy = shareY; else delete cur.dy;
+                    if (Object.keys(cur).length) S.editedMarkers[ns.key] = cur;
+                    else delete S.editedMarkers[ns.key];
+                }
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const rootNow = editorSvg();
+                if (rootNow) {
+                    if (align && (align.snappedX || align.snappedY)) {
+                        renderAlignmentGuides(rootNow, {
+                            x: align.snappedX ? align.targetX : null,
+                            y: align.snappedY ? align.targetY : null,
+                        });
+                    } else {
+                        clearAlignmentGuides(rootNow);
+                    }
+                    if (lineSnap) {
+                        renderLineAlignmentGuide(rootNow, {
+                            point: { x: rawRef.x + (lineSnap.x - rawRef.x), y: rawRef.y + (lineSnap.y - rawRef.y) },
+                            line: lineSnap.line,
+                        });
+                    } else {
+                        clearLineAlignGuide(rootNow);
+                    }
                 }
                 e.preventDefault();
                 return;
@@ -3671,7 +3920,17 @@ function wireEvents() {
                     align = null;
                 }
             }
+            let lineSnap = null;
+            if (!angleSnap && alignOn && !(align && (align.snappedX || align.snappedY)) && (stopDrag.lineTargets || []).length) {
+                lineSnap = snapLineAlignment({ x: rawX, y: rawY }, { segments: stopDrag.lineTargets, threshold: 8 });
+                if (lineSnap) {
+                    targetDx = lineSnap.x - stopDrag.base.x;
+                    targetDy = lineSnap.y - stopDrag.base.y;
+                    align = null;
+                }
+            }
             stopDrag.angleSnap = angleSnap;
+            stopDrag.lineSnap = lineSnap;
             const moveDx = targetDx - stopDrag.prevDx;
             const moveDy = targetDy - stopDrag.prevDy;
             const root = editorSvg();
@@ -3694,6 +3953,14 @@ function wireEvents() {
                     });
                 } else {
                     clearAngleAlignGuide(root);
+                }
+                if (lineSnap) {
+                    renderLineAlignmentGuide(root, {
+                        point: { x: lineSnap.x, y: lineSnap.y },
+                        line: lineSnap.line,
+                    });
+                } else {
+                    clearLineAlignGuide(root);
                 }
             }
             if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
@@ -3724,7 +3991,14 @@ function wireEvents() {
             if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
                 const sd = segmentDrag;
                 segmentDrag = null;
-                if (sd.moved && sd.snapshot) {
+                const root = editorSvg();
+                if (root) {
+                    clearAlignmentGuides(root);
+                    clearLineAlignGuide(root);
+                    clearDragGuides(root);
+                    clearAngleAlignGuide(root);
+                }
+                if (sd.moved && sd.historyPushed && sd.edgeSnapshots) {
                     const baseGeo = S.editorGeometryMeta && S.editorGeometryMeta.baseGeojson;
                     S.geometryEdits = pruneGeometryEdits(baseGeo, S.geometryEdits);
                     const octiNote = S.octilinearMode
@@ -3751,6 +4025,7 @@ function wireEvents() {
             const root = editorSvg();
             if (root) {
                 clearDragGuides(root);
+                clearLineAlignGuide(root);
                 clearAngleAlignGuide(root);
             }
             if (!sd.moved) return;
@@ -3778,9 +4053,19 @@ function wireEvents() {
             if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
                 const sd = segmentDrag;
                 segmentDrag = null;
+                const root = editorSvg();
+                if (root) {
+                    clearAlignmentGuides(root);
+                    clearLineAlignGuide(root);
+                    clearDragGuides(root);
+                    clearAngleAlignGuide(root);
+                }
                 if (sd.historyPushed && S.editHistory && S.editHistory.undo.length) {
                     const snap = S.editHistory.undo.pop();
-                    if (snap) S.geometryEdits = sanitizeGeometryEdits(snap.geometryEdits);
+                    if (snap) {
+                        S.geometryEdits = sanitizeGeometryEdits(snap.geometryEdits);
+                        S.editedMarkers = sanitizeMarkerEdits(snap.editedMarkers);
+                    }
                     saveCurrentEdits();
                     renderEditorCanvas();
                 }
@@ -3804,6 +4089,7 @@ function wireEvents() {
                 const root = editorSvg();
                 if (root) {
                     clearDragGuides(root);
+                    clearLineAlignGuide(root);
                     clearAngleAlignGuide(root);
                 }
             }
@@ -4118,6 +4404,10 @@ function resetEditSessionState() {
     S.editorUnproject = null;
     S.waypointAddMode = false;
     S.segmentMoveMode = false;
+    S.equalizeMode = false;
+    S.equalizeFrom = null;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
     S.reorderMarkersMode = false;
     S.angleAlignMode = false;
     S.angleRef = null;
@@ -5273,6 +5563,104 @@ function paintWaypointMultiSelection(root) {
     }
 }
 
+function toggleInList(list, value) {
+    const id = String(value);
+    const at = list.indexOf(id);
+    if (at >= 0) list.splice(at, 1);
+    else list.push(id);
+}
+
+function segmentSelectionCount() {
+    return (Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges.length : 0)
+        + (Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes.length : 0);
+}
+
+function segmentSelectionStatus() {
+    const n = segmentSelectionCount();
+    return n ? t('ui.schemes.status66', { n }) : '';
+}
+
+function paintSegmentSelection(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.edit-segment-selected')) el.classList.remove('edit-segment-selected');
+    const edges = new Set((Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges : []).map(String));
+    if (edges.size) {
+        for (const el of root.querySelectorAll('polyline.metro-edge')) {
+            const baseId = el.getAttribute('data-base-edge-id') || '';
+            if (baseId && edges.has(String(baseId))) el.classList.add('edit-segment-selected');
+        }
+    }
+    const nodes = new Set((Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes : []).map(String));
+    if (S.equalizeFrom) nodes.add(String(S.equalizeFrom));
+    if (nodes.size) {
+        for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+            const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+            if (k && nodes.has(String(k))) el.classList.add('edit-segment-selected');
+        }
+    }
+}
+
+function clearSegmentSelection(root) {
+    const had = segmentSelectionCount() > 0 || !!S.equalizeFrom;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
+    S.equalizeFrom = null;
+    if (root) paintSegmentSelection(root);
+    return had;
+}
+
+function applyEqualizeStops(fromKey, toKey) {
+    if (!canEditScheme()) return false;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (!root) return false;
+    const path = [String(fromKey), ...stopsBetweenMarkers(root, fromKey, toKey)];
+    const stopKeys = [];
+    const seen = new Set();
+    for (const key of path.map(String)) {
+        if (!key || seen.has(key) || markerIsWaypoint(root, key)) continue;
+        seen.add(key);
+        stopKeys.push(key);
+    }
+    if (stopKeys.length < 2 || stopKeys[stopKeys.length - 1] !== String(toKey)) {
+        setStatus(t('ui.schemes.status71'), true);
+        return false;
+    }
+    const middle = stopKeys.slice(1, -1);
+    if (!middle.length) {
+        setStatus(t('ui.schemes.status70'), true);
+        return false;
+    }
+    const current = new Map(markerCurrentPositions(root).map((m) => [String(m.key), m]));
+    const baseByKey = new Map(markerPositions(root).map((m) => [String(m.key), m.base]));
+    const plan = equalizeStopsAlongLine(current.get(String(fromKey)), current.get(String(toKey)), middle);
+    if (!plan) {
+        setStatus(t('ui.schemes.status71'), true);
+        return false;
+    }
+    pushEditHistory();
+    const sheetWidth = sheetWidthOf(root);
+    for (const key of middle) {
+        const base = baseByKey.get(key);
+        const target = plan.positions[key];
+        if (!base || !target) continue;
+        const dxPx = Math.round((target.x - base.x) * 100) / 100;
+        const dyPx = Math.round((target.y - base.y) * 100) / 100;
+        const cur = { ...((S.editedMarkers || {})[key] || {}) };
+        delete cur.autoPlaced;
+        if (Math.abs(dxPx) < 0.01) delete cur.dx;
+        else cur.dx = offsetShareFromPx(dxPx, sheetWidth);
+        if (Math.abs(dyPx) < 0.01) delete cur.dy;
+        else cur.dy = offsetShareFromPx(dyPx, sheetWidth);
+        if (Object.keys(cur).length) S.editedMarkers[key] = cur;
+        else delete S.editedMarkers[key];
+    }
+    S.equalizeFrom = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.status69', { n: middle.length }));
+    return true;
+}
+
 function selectedStopRangeIds() {
     const root = document.querySelector('#schemeEditCanvas svg');
     const ids = [];
@@ -5928,6 +6316,7 @@ function finishEditorCanvas(root, bounds) {
     renderDirectionArrows(root, S.directionArrows || []);
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
+    paintSegmentSelection(root);
     paintSelectedTransferLink(root);
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
@@ -5995,12 +6384,19 @@ function renderEditorCanvasBody() {
     syncEditUi();
 }
 
-const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'reorder', 'transfer', 'arrows', 'angle'];
+const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle'];
 const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle']);
+
+function editorToolUnavailable(toolId) {
+    if (METRO_ONLY_EDITOR_TOOLS.has(toolId)) return S.mode !== 'metro';
+    if (toolId === 'equalize') return S.mode === 'thermometer';
+    return false;
+}
 
 function activeEditorTool() {
     if (S.waypointAddMode) return 'waypoint';
     if (S.segmentMoveMode) return 'segment';
+    if (S.equalizeMode) return 'equalize';
     if (S.reorderMarkersMode) return 'reorder';
     if (S.transferMode) return 'transfer';
     if (S.directionArrowMode) return 'arrows';
@@ -6011,9 +6407,15 @@ function activeEditorTool() {
 function selectEditorTool(tool) {
     if (!canEditScheme()) return;
     const next = EDITOR_TOOL_IDS.includes(tool) ? tool : 'select';
-    if (METRO_ONLY_EDITOR_TOOLS.has(next) && S.mode !== 'metro') return;
+    if (editorToolUnavailable(next)) return;
+    if (next !== 'segment') {
+        S.selectedSegmentEdges = [];
+        S.selectedSegmentNodes = [];
+    }
+    if (next !== 'equalize') S.equalizeFrom = null;
     S.waypointAddMode = next === 'waypoint';
     S.segmentMoveMode = next === 'segment';
+    S.equalizeMode = next === 'equalize';
     S.reorderMarkersMode = next === 'reorder';
     S.transferMode = next === 'transfer';
     S.directionArrowMode = next === 'arrows';
@@ -6027,6 +6429,7 @@ function selectEditorTool(tool) {
     syncEditUi();
     if (next === 'waypoint') setStatus(t('ui.schemes.status15'));
     else if (next === 'segment') setStatus(t('ui.schemes.status16'));
+    else if (next === 'equalize') setStatus(t('ui.schemes.status67'));
     else if (next === 'reorder') setStatus(t('ui.schemes.status17'));
     else if (next === 'transfer') setStatus(t('ui.schemes.status18'));
     else if (next === 'arrows') setStatus(t('ui.schemes.status21'));
@@ -6069,7 +6472,7 @@ function syncEditUi() {
     const editorTool = activeEditorTool();
     for (const btn of document.querySelectorAll('#schemeToolPicker [data-scheme-tool]')) {
         const toolId = btn.getAttribute('data-scheme-tool') || 'select';
-        const unavailable = METRO_ONLY_EDITOR_TOOLS.has(toolId) && S.mode !== 'metro';
+        const unavailable = editorToolUnavailable(toolId);
         btn.disabled = unavailable;
         btn.title = unavailable ? t('ui.schemes.toolUnavailable') : '';
         const active = toolId === editorTool;
@@ -6082,6 +6485,7 @@ function syncEditUi() {
             select: t('ui.schemes.toolSelectHint'),
             waypoint: t('ui.schemes.toolWaypointHint'),
             segment: t('ui.schemes.toolSegmentHint'),
+            equalize: t('ui.schemes.toolEqualizeHint'),
             reorder: t('ui.schemes.toolReorderHint'),
         };
         toolHintEl.textContent = hints[editorTool] || '';
@@ -6122,6 +6526,7 @@ function syncEditUi() {
     if (editorCanvasEl) {
         editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
         editorCanvasEl.classList.toggle('is-moving-segments', !!S.segmentMoveMode);
+        editorCanvasEl.classList.toggle('is-equalizing-segments', !!S.equalizeMode);
         editorCanvasEl.classList.toggle('is-reordering-markers', !!S.reorderMarkersMode);
         editorCanvasEl.classList.toggle('is-adding-transfer-links', !!S.transferMode);
         editorCanvasEl.classList.toggle('is-angle-aligning', !!S.angleAlignMode);
@@ -6136,6 +6541,7 @@ function syncEditUi() {
     }
     renderChangesList();
     paintWaypointMultiSelection(root);
+    paintSegmentSelection(root);
     paintSelectedTransferLink(root);
     paintSelectedRouteMarker(root);
     if (root && typeof root.querySelectorAll === 'function') {

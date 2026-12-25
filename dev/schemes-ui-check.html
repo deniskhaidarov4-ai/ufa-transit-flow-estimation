@@ -578,15 +578,15 @@ async function run() {
         const picker = document.getElementById('schemeToolPicker');
         assert(picker, 'missing #schemeToolPicker');
         const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
-        assert(buttons.length === 7, `expected 7 tool buttons, got ${buttons.length}`);
+        assert(buttons.length === 8, `expected 8 tool buttons, got ${buttons.length}`);
         const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
-        assert(labels.join(',') === 'select,waypoint,segment,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
+        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
         assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
         assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
         for (const btn of buttons.slice(1)) {
             assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
         }
-        return '6 checkboxes removed, 7 tool buttons present';
+        return '6 checkboxes removed, 8 tool buttons present';
     });
 
     record('one tool is active at a time and only its options show', () => {
@@ -600,8 +600,9 @@ async function run() {
         const press = (tool) => document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).click();
         const active = () => buttons.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.schemeTool);
         const flags = () => ({
-            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, reorder: !!S.reorderMarkersMode,
-            transfer: !!S.transferMode, arrows: !!S.directionArrowMode, angle: !!S.angleAlignMode,
+            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, equalize: !!S.equalizeMode,
+            reorder: !!S.reorderMarkersMode, transfer: !!S.transferMode, arrows: !!S.directionArrowMode,
+            angle: !!S.angleAlignMode,
         });
         const one = (name) => {
             const f = flags();
@@ -629,7 +630,7 @@ async function run() {
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
-        for (const tool of ['waypoint', 'segment', 'reorder', 'arrows', 'angle']) {
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
         press('waypoint');
@@ -639,6 +640,10 @@ async function run() {
         press('segment');
         one('segment');
         assert(visible('schemeEditorToolHint'), 'segment hint must show');
+        press('equalize');
+        one('equalize');
+        assert(visible('schemeEditorToolHint'), 'equalize hint must show');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'equalize shows no option rows');
         press('reorder');
         one('reorder');
         assert(visible('schemeEditorToolHint'), 'reorder hint must show');
@@ -652,7 +657,7 @@ async function run() {
         assert(active().join(',') === 'select', 'Select / move must return after metro tools');
         assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
         assert(visible('schemeEditorToolHint'), 'select hint must show');
-        return '7 exclusive tools; only active tool options show';
+        return '8 exclusive tools; only active tool options show';
     });
 
     record('sheet orientation and capsule marker row controls are wired', () => {
