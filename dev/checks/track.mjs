@@ -1465,12 +1465,29 @@ check('double track end loops join the two tracks and follow the set depth and f
     assert.ok(widestS > 25 * 0.35 && widestS < 25 * 0.65,
         `the flare must be widest around half the depth, got ${widestS} m from the line end`);
     const shifted = lineEndConnectorPolylines({ ...line, endLoops: { end: { depthM: 25, flareM: 10, offsetM: 8 } } }, geometry)[0].points;
-    const farPoint = shifted.reduce((best, p) =>
-        ((p[1] - node(1000, 0).lon) * M_PER_LON > (best[1] - node(1000, 0).lon) * M_PER_LON ? p : best), shifted[0]);
-    const farLateralM = (farPoint[0] - node(1000, 0).lat) * M_PER_LAT;
-    assert.ok(Math.abs(farLateralM + 8) < 0.05, `offsetM must move the turning point 8 m to the right of outward, got ${farLateralM} m`);
+    const loopSteps = (shifted.length - 1) / 2;
+    const shiftedNose = shifted[loopSteps];
+    const noseLateralM = (shiftedNose[0] - node(1000, 0).lat) * M_PER_LAT;
+    const noseEastM = (shiftedNose[1] - node(1000, 0).lon) * M_PER_LON;
+    assert.ok(Math.abs(noseLateralM + 8) < 0.05, `offsetM must move the turning point 8 m to the right of outward, got ${noseLateralM} m`);
+    assert.ok(Math.abs(noseEastM - 25) < 0.05, `the turning point must stay 25 m past the end, got ${noseEastM} m`);
     assert.ok(dist(shifted[0], tracks[1][tracks[1].length - 1]) < 0.05, 'an offset loop still joins the right track end');
     assert.ok(dist(shifted[shifted.length - 1], tracks[0][tracks[0].length - 1]) < 0.05, 'an offset loop still joins the left track end');
+    const chordX = (shiftedNose[1] - node(1000, 0).lon) * M_PER_LON;
+    const chordY = (shiftedNose[0] - node(1000, 0).lat) * M_PER_LAT;
+    const chordLen = Math.hypot(chordX, chordY);
+    const rightPts = shifted.slice(0, loopSteps + 1);
+    const leftPts = shifted.slice(loopSteps + 1).reverse();
+    let wideX = 0, wideY = 0, wideLen = 0;
+    for (let i = 0; i < leftPts.length; i++) {
+        const dx = (rightPts[i][1] - leftPts[i][1]) * M_PER_LON;
+        const dy = (rightPts[i][0] - leftPts[i][0]) * M_PER_LAT;
+        const width = Math.hypot(dx, dy);
+        if (width > wideLen) { wideX = dx; wideY = dy; wideLen = width; }
+    }
+    const flareCos = Math.abs(wideX * chordX + wideY * chordY) / (wideLen * chordLen);
+    assert.ok(flareCos < 0.01, `the flare must grow at a right angle to the handle line, got cosine ${flareCos}`);
+    assert.ok(Math.abs(wideLen - (DOUBLE_TRACK_SPACING_M + 20)) < 0.25, `an offset loop must keep its flare width, got ${wideLen} m`);
     // Both loops with offsets still join the four track ends into one closed circuit.
     const circuitLine = {
         ...line,
@@ -1492,10 +1509,10 @@ check('double track end loops join the two tracks and follow the set depth and f
         dist(circStart[circStart.length - 1], circuitTracks[1][0])
     ];
     assert.ok(joints.every(gap => gap < 0.05), `both offset loops must join the track ends, gaps ${joints.map(g => g.toFixed(3))}`);
-    const startFar = circStart.reduce((best, p) => (p[1] < best[1] ? p : best), circStart[0]);
-    const endFar = circEnd.reduce((best, p) => (p[1] > best[1] ? p : best), circEnd[0]);
-    assert.ok(Math.abs((startFar[0] - node(0, 0).lat) * M_PER_LAT - 5) < 0.05, 'the start loop turns 5 m off the axis');
-    assert.ok(Math.abs((endFar[0] - node(1000, 0).lat) * M_PER_LAT + 7) < 0.05, 'the end loop turns 7 m off the axis');
+    const startNose = circStart[(circStart.length - 1) / 2];
+    const endNose = circEnd[(circEnd.length - 1) / 2];
+    assert.ok(Math.abs((startNose[0] - node(0, 0).lat) * M_PER_LAT - 5) < 0.05, 'the start loop turns 5 m off the axis');
+    assert.ok(Math.abs((endNose[0] - node(1000, 0).lat) * M_PER_LAT + 7) < 0.05, 'the end loop turns 7 m off the axis');
     const single = normalizeTrackLines([{ ...line, doubleTrack: false }]);
     assert.equal(single[0].endLoops, undefined, 'a single track line drops end loops');
     const cleaned = normalizeTrackLines([{ ...line, endLoops: { start: { depthM: 20, flareM: 5 }, end: {} } }]);
@@ -1503,7 +1520,7 @@ check('double track end loops join the two tracks and follow the set depth and f
         start: { depthM: 20, flareM: 5, offsetM: 0 },
         end: { depthM: DOUBLE_TRACK_LOOP_DEPTH_M, flareM: DOUBLE_TRACK_LOOP_FLARE_M, offsetM: 0 }
     }, 'end loops are kept and missing size fields use defaults');
-    return 'joins the track ends exactly, reaches the set depth, flare is widest at half depth, offset keeps a closed circuit; normalizer keeps endLoops';
+    return 'joins the track ends exactly, reaches the set depth, flare is widest halfway along the handle line and is square to it, offset keeps a closed circuit; normalizer keeps endLoops';
 });
 
 check('double track crossovers join the two tracks at a chosen chainage and keep chainage unchanged', () => {
