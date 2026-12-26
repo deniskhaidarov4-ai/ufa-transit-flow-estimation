@@ -117,7 +117,7 @@ function cleanupAnchoredMetroEditor(debug) {
     S.mode = 'geographic'; S.checked = new Set();
     S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
     S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
-    S.directionArrows = []; S.routePills = []; S.routePillMode = false; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.directionArrows = []; S.routePills = []; S.routePillMode = false; S.endStopPills = {}; S.endStopLists = []; S.endStopListMode = false; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
     S.geometryEdits = { edges: {}, removedWaypoints: [] }; S.editorGeometryMeta = null;
     S.segmentMoveMode = false; S.equalizeMode = false; S.equalizeFrom = null;
     S.selectedSegmentEdges = []; S.selectedSegmentNodes = []; S.segmentSelectionAnchor = null;
@@ -648,15 +648,15 @@ async function run() {
         const picker = document.getElementById('schemeToolPicker');
         assert(picker, 'missing #schemeToolPicker');
         const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
-        assert(buttons.length === 10, `expected 10 tool buttons, got ${buttons.length}`);
+        assert(buttons.length === 11, `expected 11 tool buttons, got ${buttons.length}`);
         const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
-        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle,routeAngle,routePill', `tools are ${labels.join(', ')}`);
+        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle,routeAngle,routePill,endStopList', `tools are ${labels.join(', ')}`);
         assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
         assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
         for (const btn of buttons.slice(1)) {
             assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
         }
-        return '6 checkboxes removed, 10 tool buttons present';
+        return '6 checkboxes removed, 11 tool buttons present';
     });
 
     record('one tool is active at a time and only its options show', () => {
@@ -673,6 +673,7 @@ async function run() {
             waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, equalize: !!S.equalizeMode,
             reorder: !!S.reorderMarkersMode, transfer: !!S.transferMode, arrows: !!S.directionArrowMode,
             angle: !!S.angleAlignMode, routeAngle: !!S.routeAngleMode, routePill: !!S.routePillMode,
+            endStopList: !!S.endStopListMode,
         });
         const one = (name) => {
             const f = flags();
@@ -685,7 +686,7 @@ async function run() {
         };
 
         assert(active().join(',') === 'select', `initial tool is ${active().join(',')}`);
-        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow') && !visible('schemeRoutePillRow'), 'tool options must start hidden');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow') && !visible('schemeRoutePillRow') && !visible('schemeEndStopListRow'), 'tool options must start hidden');
         press('transfer');
         one('transfer');
         assert(active().join(',') === 'transfer', 'transfer button must be active');
@@ -700,7 +701,7 @@ async function run() {
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
-        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']) {
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
         press('waypoint');
@@ -728,12 +729,15 @@ async function run() {
         assert(visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'routeAngle shows only its hint row');
         press('routePill');
         one('routePill');
-        assert(visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'routePill shows only its hint row');
+        assert(visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEndStopListRow') && !visible('schemeEditorToolHint'), 'routePill shows only its hint row');
+        press('endStopList');
+        one('endStopList');
+        assert(visible('schemeEndStopListRow') && !visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'endStopList shows only its hint row');
         press('select');
         assert(active().join(',') === 'select', 'Select / move must return after metro tools');
         assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
         assert(visible('schemeEditorToolHint'), 'select hint must show');
-        return '9 exclusive tools; only active tool options show';
+        return '10 exclusive tools; only active tool options show';
     });
 
     record('sheet orientation and capsule marker row controls are wired', () => {
@@ -2088,6 +2092,152 @@ async function run() {
         } finally {
             state.currentUserRole = prevRole;
             if (state.operators.TestOp.routes.T1) state.operators.TestOp.routes.T1.mode = 'tram';
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('End-stop route pills are separate from the label and can be dragged', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_end_pills', twoRoutes: true });
+            document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').click();
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const marker = markerFor(setup.cs1);
+            assert(marker && marker.querySelector('.metro-stop-square'), 'the end-stop has a square route marker');
+            const label = [...document.querySelectorAll('#schemeEditCanvas .metro-label')].find((el) => el.getAttribute('data-stop-id') === setup.cs1);
+            assert(label, 'the end-stop has a name label');
+            const pillGroup = [...document.querySelectorAll('#schemeEditCanvas .metro-route-pills')]
+                .find((el) => (el.getAttribute('data-stop-id') || el.getAttribute('data-node-key')) === setup.cs1);
+            assert(pillGroup, 'the end-stop has a route pill group');
+            assert(pillGroup.querySelectorAll('.route-pill').length === 2, 'both routes ending here have a pill');
+            assert(getComputedStyle(pillGroup).pointerEvents === 'all', 'end-stop pills accept pointer events in the editor');
+            assert(!label.contains(pillGroup), 'the pills are not inside the label');
+            const mr = marker.getBoundingClientRect();
+            const pr = pillGroup.getBoundingClientRect();
+            assert(pr.top >= mr.bottom - 2, 'pills sit near the stop marker, below it');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const startX = pr.left + pr.width / 2, startY = pr.top + pr.height / 2;
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            fire(pillGroup, 'pointerdown', 401, startX, startY);
+            fire(canvas, 'pointermove', 401, startX + 35, startY + 22);
+            assert(S.endStopPills[setup.cs1], 'dragging the pills stores an offset for this end-stop');
+            assert(S.endStopPills[setup.cs1].dx > 0 && S.endStopPills[setup.cs1].dy > 0, 'the stored offset follows the drag');
+            fire(canvas, 'pointerup', 401, startX + 35, startY + 22);
+            const movedGroup = [...document.querySelectorAll('#schemeEditCanvas .metro-route-pills')]
+                .find((el) => (el.getAttribute('data-stop-id') || el.getAttribute('data-node-key')) === setup.cs1);
+            const movedRect = movedGroup.getBoundingClientRect();
+            assert(Math.hypot(movedRect.left - pr.left, movedRect.top - pr.top) > 5, 'the end-stop pills move on the canvas');
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="endStopPills"]');
+            assert(revertBtn, 'Changes lists the moved end-stop pills');
+            revertBtn.click();
+            assert(!S.endStopPills[setup.cs1], 'Changes revert returns the pills to the default place');
+            return 'pills near the marker are independent of the label; dragging stores an offset; Changes reverts it';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record("End-stop's route list tool places a linked table with heading and route rows", () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_end_list', twoRoutes: true });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]');
+            assert(tool && !tool.disabled, "the End-stop's route list tool is available in Metro mode");
+            tool.click();
+            assert(S.endStopListMode === true, 'the End-stop route list tool turns on');
+            assert(document.getElementById('schemeEndStopListRow').style.display !== 'none', 'the tool note row shows');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            const marker = markerFor(setup.cs1);
+            const mc = marker.getBoundingClientRect();
+            fire(marker, 'pointerdown', 402, mc.left + mc.width / 2, mc.top + mc.height / 2);
+            assert(S.endStopLists.length === 1, 'clicking an end-stop adds one route list');
+            assert(S.endStopLists[0].stopId === setup.cs1, 'the list is linked to the clicked end-stop');
+            const markerTranslate = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(marker.getAttribute('transform') || '');
+            assert(markerTranslate, 'the end-stop marker has a centroid transform');
+            const centroX = Number(markerTranslate[1]), centroY = Number(markerTranslate[2]);
+            const table = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const pointer = document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer');
+            assert(table && pointer, 'the table and its gray pointer line are drawn');
+            assert(getComputedStyle(table).pointerEvents === 'all', 'the table accepts pointer events in the editor');
+            assert(pointer.getAttribute('stroke') === '#868e96', 'the pointer line is gray');
+            assert(Math.abs(Number(pointer.getAttribute('x1')) - centroX) < 0.05 && Math.abs(Number(pointer.getAttribute('y1')) - centroY) < 0.05,
+                'the pointer line starts at the end-stop centroid');
+            const card = table.querySelector('.scheme-end-stop-card');
+            const tableTranslate = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(table.getAttribute('transform') || '');
+            const tableCx = Number(tableTranslate[1]) + Number(card.getAttribute('width')) / 2;
+            const tableCy = Number(tableTranslate[2]) + Number(card.getAttribute('height')) / 2;
+            assert(Math.abs(Number(pointer.getAttribute('x2')) - tableCx) < 0.05 && Math.abs(Number(pointer.getAttribute('y2')) - tableCy) < 0.05,
+                'the pointer line ends at the table centre, hidden by the card');
+            assert(card.getAttribute('fill') === '#ffffff', 'the table card is opaque so the line hides under it');
+            const pointerLayer = pointer.parentNode, tableLayer = table.parentNode;
+            const stations = document.querySelector('#schemeEditCanvas .metro-stations');
+            assert(pointerLayer.compareDocumentPosition(stations) & Node.DOCUMENT_POSITION_FOLLOWING, 'pointer line sits under the stop markers');
+            assert(tableLayer.compareDocumentPosition(stations) & Node.DOCUMENT_POSITION_PRECEDING, 'table layer sits above the stop markers');
+            const label = [...document.querySelectorAll('#schemeEditCanvas .metro-label')].find((el) => el.getAttribute('data-stop-id') === setup.cs1);
+            assert(table.querySelector('.scheme-end-stop-heading').textContent === label.textContent.trim(), 'the heading is the end-stop name');
+            const modes = [...table.querySelectorAll('.scheme-end-stop-mode')];
+            assert(modes.length === 2, 'one row per route that ends at this stop');
+            assert(modes.every((el) => /^(Tram|Трамвай)$/.test(el.textContent)), 'each row names the route mode');
+            const numbers = [...table.querySelectorAll('.scheme-end-stop-number')];
+            assert(numbers.length === 2, 'each row has a route number pill');
+            assert(numbers.map((el) => el.querySelector('.scheme-end-stop-number-text').textContent).join(',') === 'T1,T2', 'number pills show route numbers');
+            assert(numbers.every((el) => el.getAttribute('data-shape') === 'rectangle'), 'tram route numbers are rectangles');
+            const names = [...table.querySelectorAll('.scheme-end-stop-route-name')].map((el) => el.textContent);
+            assert(names.join(',') === 'Check route,Second route', 'each row shows the route name');
+            // Clicking a stop without a square marker does not add a table.
+            const nonEnd = markerFor(setup.cs3);
+            const nc = nonEnd.getBoundingClientRect();
+            fire(nonEnd, 'pointerdown', 403, nc.left + nc.width / 2, nc.top + nc.height / 2);
+            assert(S.endStopLists.length === 1, 'a stop without square markers does not get a table');
+            // Drag the table with Select; the pointer line keeps its stop centroid.
+            document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').click();
+            assert(S.endStopListMode === false, 'Select turns off the end-stop list tool');
+            const tableRect = table.getBoundingClientRect();
+            const tx0 = tableRect.left + tableRect.width / 2, ty0 = tableRect.top + tableRect.height / 2;
+            fire(table, 'pointerdown', 404, tx0, ty0);
+            fire(canvas, 'pointermove', 404, tx0 + 45, ty0 + 30);
+            fire(canvas, 'pointerup', 404, tx0 + 45, ty0 + 30);
+            const movedTable = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const movedPointer = document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer');
+            const movedCard = movedTable.querySelector('.scheme-end-stop-card');
+            const mt = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(movedTable.getAttribute('transform') || '');
+            const movedCx = Number(mt[1]) + Number(movedCard.getAttribute('width')) / 2;
+            const movedCy = Number(mt[2]) + Number(movedCard.getAttribute('height')) / 2;
+            assert(Math.abs(movedCx - tableCx) > 5 || Math.abs(movedCy - tableCy) > 5, 'the table moves across the scheme');
+            assert(Math.abs(Number(movedPointer.getAttribute('x1')) - centroX) < 0.05 && Math.abs(Number(movedPointer.getAttribute('y1')) - centroY) < 0.05,
+                'the pointer line stays on the same end-stop centroid');
+            assert(Math.abs(Number(movedPointer.getAttribute('x2')) - movedCx) < 0.05 && Math.abs(Number(movedPointer.getAttribute('y2')) - movedCy) < 0.05,
+                'the pointer line follows the moved table');
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="endStopList"]');
+            assert(revertBtn, 'Changes lists the end-stop route list');
+            revertBtn.click();
+            assert(S.endStopLists.length === 0, 'Changes revert removes the table');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-end-stop-list'), 'the table leaves the canvas');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer'), 'the pointer line leaves the canvas');
+            return 'click end-stop adds table; heading, mode, number pill and name rows; gray line to centroid; drag moves table; Changes reverts';
+        } finally {
+            state.currentUserRole = prevRole;
             if (setup) setup.restore();
             cleanupAnchoredMetroEditor(debug);
         }

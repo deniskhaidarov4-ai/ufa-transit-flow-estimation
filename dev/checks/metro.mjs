@@ -825,10 +825,20 @@ check('renderer: end-stop name pills show only routes with square markers in the
     assert.deepEqual(pills.map((r) => r.getAttribute('data-route-id')), ['R1', 'R3'], 'only ending routes get pills');
     assert.deepEqual(pillTexts.map((t) => t.textContent), ['1', '3'], 'pills use route names, not stop route list');
     assert.deepEqual(pills.map((r) => r.getAttribute('fill')), ['#ff0000', '#00aa00'], 'pills use their route colors');
+    assert.ok(pills.every((r) => Number(r.getAttribute('y')) > 0), 'pills sit below the stop marker, apart from the label');
     const squares = out.stops.get('S').glyph.children
         .filter((c) => hasClass(c, 'metro-stop-square'))
         .map((c) => c.getAttribute('data-route-id'));
     assert.deepEqual(squares, ['R1', 'R3'], 'pill routes match the square end markers in the capsule');
+    // A label nudge or side change must not move the pills.
+    const moved = renderSvg(gj, { manual: { S: { side: 'left', hiddenLabel: true } }, labelDx: 24, labelDy: -12 });
+    const movedGroup = moved.pillGroups.find((g) => g.getAttribute('data-stop-id') === 'S');
+    const movedPills = movedGroup.children.filter((c) => hasClass(c, 'route-pill'));
+    assert.deepEqual(movedPills.map((r) => r.getAttribute('x')), pills.map((r) => r.getAttribute('x')), 'pill x does not follow the label side');
+    assert.deepEqual(movedPills.map((r) => r.getAttribute('y')), pills.map((r) => r.getAttribute('y')), 'pill y does not follow the label nudge');
+    assert.ok(movedGroup && movedGroup.children.filter((c) => hasClass(c, 'route-pill')).length === 2, 'hidden label still keeps its independent pills');
+    const hiddenLabel = moved.labels.find((t) => t.getAttribute('data-stop-id') === 'S');
+    assert.ok(hiddenLabel && hiddenLabel.getAttribute('visibility') === 'hidden', 'the stop label stays hidden');
 });
 
 // Branch the helper above: shape classes are stored on the fake node, not on the returned world object.

@@ -1090,16 +1090,6 @@ export function renderMetro(container, geojson, options = {}) {
             color: colorOf(info.color || it.color),
           };
         });
-      const pillH = Math.max(11, Math.round(fs * 0.95));
-      const pillFs = Math.max(8, Math.round(fs * 0.72));
-      const pillGap = 3;
-      const nameGap = 5;
-      const pillWidth = (routeName) => Math.max(pillH + 2, 7 + String(routeName || '').length * 5.5);
-      const pillWidths = endRoutes.map((e) => pillWidth(e.name));
-      const pillTotal = pillWidths.reduce((a, b) => a + b, 0) + pillGap * Math.max(0, endRoutes.length - 1);
-      const hasPills = endRoutes.length > 0;
-      const textW = Math.max(10, 0.62 * fs * String(labelText || '').length);
-      const blockW = hasPills ? pillTotal + nameGap + textW : textW;
       let padX = 9, padY = 9;
       if (markerExtent) {
         const c = Math.abs(Math.cos(markerExtent.rot));
@@ -1115,48 +1105,62 @@ export function renderMetro(container, geojson, options = {}) {
       let lx = coord.x + padX;
       let ly = coord.y + 4;
       let anchor = 'start';
-      let blockLeft = hasPills ? lx : null;
       if (labelAngle != null) {
         // Label rotation around the marker: 0° right, 90° below, 180° left,
         // 270° above. Text rotation stays independent below.
-        const w = Math.max(10, blockW);
+        const w = Math.max(10, 0.62 * fs * String(labelText || '').length);
         const h = fs * 1.3;
         const ur = labelAngle * Math.PI / 180;
         const ux = Math.cos(ur), uy = Math.sin(ur);
         const dist = Math.max(padX, padY) + Math.max((w * Math.abs(ux)) / 2, (h * Math.abs(uy)) / 2);
         const cx = coord.x + ux * dist;
         const cy = coord.y + uy * dist;
-        blockLeft = hasPills ? cx - blockW / 2 : null;
-        lx = hasPills ? blockLeft + pillTotal + nameGap + textW / 2 : cx;
+        lx = cx;
         ly = cy + fs * 0.35;
         anchor = 'middle';
       } else if (side === 'left') {
         lx = coord.x - padX; anchor = 'end';
-        blockLeft = hasPills ? lx - textW - nameGap - pillTotal : null;
       } else if (side === 'above') {
         lx = coord.x; ly = coord.y - padY; anchor = 'middle';
-        if (hasPills) {
-          blockLeft = lx - blockW / 2;
-          lx = blockLeft + pillTotal + nameGap + textW / 2;
-        }
       } else if (side === 'below') {
         lx = coord.x; ly = coord.y + padY + fs; anchor = 'middle';
-        if (hasPills) {
-          blockLeft = lx - blockW / 2;
-          lx = blockLeft + pillTotal + nameGap + textW / 2;
-        }
-      } else if (hasPills) {
-        blockLeft = lx;
-        lx += pillTotal + nameGap;
       }
       const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
-      if (hasPills && !rm.hiddenLabel) {
+      const textX = lx + labelDxGlobal;
+      const textY = ly + labelDyGlobal;
+      const lxStr = textX.toFixed(2);
+      const lyStr = textY.toFixed(2);
+      text.setAttribute('x', lxStr);
+      text.setAttribute('y', lyStr);
+      if (anchor !== 'start') text.setAttribute('text-anchor', anchor);
+      text.setAttribute('class', 'metro-label');
+      text.setAttribute('data-stop-id', id);
+      if (labelAngle != null) text.setAttribute('data-label-angle', String(labelAngle));
+      const weight = rm.highlight ? '700' : '';
+      const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
+      text.setAttribute('style', style);
+      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + lxStr + " " + lyStr + ")"); }
+      text.textContent = labelText;
+      // hide label if marked
+      if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
+      labelLayer.appendChild(text);
+
+      // End-stop route pills are a separate element near the marker. They do
+      // not depend on the label side, nudge, rotation or hidden state.
+      if (endRoutes.length) {
+        const pillH = Math.max(11, Math.round(fs * 0.95));
+        const pillFs = Math.max(8, Math.round(fs * 0.72));
+        const pillGap = 3;
+        const pillWidth = (routeName) => Math.max(pillH + 2, 7 + String(routeName || '').length * 5.5);
+        const pillWidths = endRoutes.map((e) => pillWidth(e.name));
+        const pillTotal = pillWidths.reduce((a, b) => a + b, 0) + pillGap * Math.max(0, endRoutes.length - 1);
+        const pillTop = coord.y + padY + 2;
+        let px = coord.x - pillTotal / 2;
         const pillGroup = document.createElementNS(SVG_NS, 'g');
         pillGroup.setAttribute('class', 'route-pills metro-route-pills');
         pillGroup.setAttribute('data-stop-id', id);
         pillGroup.setAttribute('data-node-key', id);
-        const pillTop = ly - pillH + pillFs * 0.28;
-        let px = blockLeft;
+        pillGroup.setAttribute('pointer-events', 'none');
         endRoutes.forEach((e, i) => {
           const w = pillWidths[i];
           const rect = document.createElementNS(SVG_NS, 'rect');
@@ -1184,24 +1188,6 @@ export function renderMetro(container, geojson, options = {}) {
         });
         labelLayer.appendChild(pillGroup);
       }
-      const textX = lx + labelDxGlobal;
-      const textY = ly + labelDyGlobal;
-      const lxStr = textX.toFixed(2);
-      const lyStr = textY.toFixed(2);
-      text.setAttribute('x', lxStr);
-      text.setAttribute('y', lyStr);
-      if (anchor !== 'start') text.setAttribute('text-anchor', anchor);
-      text.setAttribute('class', 'metro-label');
-      text.setAttribute('data-stop-id', id);
-      if (labelAngle != null) text.setAttribute('data-label-angle', String(labelAngle));
-      const weight = rm.highlight ? '700' : '';
-      const style = 'font-family:' + fontFamily + '; font-size:' + fontSize + '; font-weight:' + fontBold + weight + ';';
-      text.setAttribute('style', style);
-      if (rot) { text.setAttribute("transform", "rotate(" + rot + " " + lxStr + " " + lyStr + ")"); }
-      text.textContent = labelText;
-      // hide label if marked
-      if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
-      labelLayer.appendChild(text);
     }
   }
 

@@ -18,12 +18,12 @@
 
 import { state } from './state.js';
 import { t } from './i18n.js';
-import { routeTitle, normalizeRouteNumber } from './routeIdentity.js';
+import { routeTitle, normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 
 import { buildRouteProfile, routeSpeed } from './routeProfile.js';
 
 import { getSegmentGeometry } from './api.js';
-import { isCustomGeometryMode, normalizeMode, modePillHtml } from './transitModes.js';
+import { isCustomGeometryMode, normalizeMode, modeLabel, modePillHtml } from './transitModes.js';
 import { bindRouteSelectModePill } from './routeModePill.js';
 import { customRoutePathResolver } from './trackCurves.js';
 
@@ -69,6 +69,7 @@ import {
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
     sanitizeRoutePills, routePillFromEdgeHit, routePillShapeForMode, renderRoutePills,
     routePillPointAtFraction, routePillFractionFromNearest,
+    sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists,
     stampChangesNewestFirst,
     normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
@@ -250,6 +251,9 @@ const S = {
     directionArrows: [],         // editor-only segment arrows: { id, edgeId, from, to, direction }
     routePillMode: false,
     routePills: [],              // editor-only mid-route number pills: { id, routeId, edgeId, from, to, t, x, y, angle }
+    endStopListMode: false,
+    endStopPills: {},            // stop key -> { dx, dy } offset of its pill group from the default place
+    endStopLists: [],            // end-stop route tables: { id, stopId, dx, dy } from stop centroid to table centre
 
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
     haloWidth: DEFAULT_LINE_STYLE_OPTIONS.haloWidth,
@@ -1801,6 +1805,8 @@ function exportEditorWork() {
         transferLinks: S.transferLinks,
         directionArrows: S.directionArrows,
         routePills: S.routePills,
+        endStopPills: S.endStopPills,
+        endStopLists: S.endStopLists,
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1853,11 +1859,14 @@ async function importEditorWorkFile(file) {
     S.transferLinks = sanitizeTransferLinks(edits.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(edits.directionArrows);
     S.routePills = sanitizeRoutePills(edits.routePills);
+    S.endStopPills = sanitizeEndStopPills(edits.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(edits.endStopLists);
     S.transferMode = false;
     S.transferFrom = null;
     S.angleAlignMode = false;
     S.routeAngleMode = false;
     S.routePillMode = false;
+    S.endStopListMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.segmentMoveMode = false;
@@ -1912,7 +1921,7 @@ function markerRowsByStop(edits = S.editedMarkers) {
 }
 
 const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
-const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
+const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border', 'is-dragging'];
 
 function stripEditorExportMarks(svg) {
     svg.removeAttribute?.('data-sheet-width');
@@ -1967,10 +1976,11 @@ function metroSvgExport() {
 
     if (!out || !out.svg) return null;
 
-    applyEditsToSvg(out.svg, S.editedMarkers);
+    applyEditsToSvg(out.svg, S.editedMarkers, { endStopPills: S.endStopPills || {} });
     renderTransferLinks(out.svg, S.transferLinks);
     renderDirectionArrows(out.svg, S.directionArrows || []);
     renderRoutePills(out.svg, S.routePills || [], routePillOptions());
+    renderEndStopLists(out.svg, S.endStopLists || [], endStopListOptions());
 
     const svg = out.svg.cloneNode(true);
 
@@ -1994,10 +2004,11 @@ function exportSvgMarkup(svgText) {
         const root = doc.documentElement;
         if (root && root.nodeName.toLowerCase() !== 'parsererror') {
             stripEditorExportMarks(root);
-            applyEditsToSvg(root, S.editedMarkers);
+            applyEditsToSvg(root, S.editedMarkers, { endStopPills: S.endStopPills || {} });
             renderTransferLinks(root, S.transferLinks);
             renderDirectionArrows(root, S.directionArrows || []);
             renderRoutePills(root, S.routePills || [], routePillOptions());
+            renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
             return new XMLSerializer().serializeToString(root);
         }
     } catch (e) {
@@ -3170,6 +3181,8 @@ function wireEvents() {
         let markerDrag = null;
         let segmentDrag = null;
         let routePillDrag = null;
+        let endStopPillDrag = null;
+        let endStopListDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
 
         // Waypoint addition mode: capture a click on a line segment before the
@@ -3592,6 +3605,204 @@ function wireEvents() {
                 if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
                 S.routePills = sanitizeRoutePills((S.routePills || []).map((item) => (
                     String(item.id) === drag.pillId ? drag.original : item
+                )));
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // End-stop route pills: a separate element near each end-stop. Drag it
+        // with the Select tool; its offset is stored per stop for this scheme.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0 || activeEditorTool() !== 'select') return;
+            const groupEl = e.target?.closest?.('.metro-route-pills');
+            if (!groupEl || !editorCanvas.contains(groupEl)) return;
+            const key = groupEl.getAttribute('data-stop-id') || groupEl.getAttribute('data-node-key') || '';
+            if (!key) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            const root = editorSvg();
+            if (!p || !root) return;
+            const sheetWidth = sheetWidthOf(root);
+            const cur = (S.endStopPills || {})[key];
+            endStopPillDrag = {
+                pointerId: e.pointerId, key, start: p, sheetWidth,
+                startDx: offsetPxFromShare(cur && cur.dx, sheetWidth),
+                startDy: offsetPxFromShare(cur && cur.dy, sheetWidth),
+                moved: false, historyPushed: false,
+                original: cur ? { ...cur } : null,
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = endStopPillDrag.startDx + (p.x - endStopPillDrag.start.x);
+            const dy = endStopPillDrag.startDy + (p.y - endStopPillDrag.start.y);
+            if (!endStopPillDrag.moved && Math.hypot(dx - endStopPillDrag.startDx, dy - endStopPillDrag.startDy) <= 2) return;
+            if (!endStopPillDrag.historyPushed) {
+                pushEditHistory();
+                endStopPillDrag.historyPushed = true;
+            }
+            endStopPillDrag.moved = true;
+            const shareX = Math.abs(dx) < 0.01 ? 0 : offsetShareFromPx(dx, endStopPillDrag.sheetWidth);
+            const shareY = Math.abs(dy) < 0.01 ? 0 : offsetShareFromPx(dy, endStopPillDrag.sheetWidth);
+            const next = { ...(S.endStopPills || {}) };
+            if (shareX || shareY) next[endStopPillDrag.key] = { dx: shareX, dy: shareY };
+            else delete next[endStopPillDrag.key];
+            S.endStopPills = sanitizeEndStopPills(next);
+            const root = editorSvg();
+            if (root) {
+                const group = [...root.querySelectorAll('.metro-route-pills')]
+                    .find((el) => String(el.getAttribute('data-stop-id') || el.getAttribute('data-node-key') || '') === String(endStopPillDrag.key));
+                if (group) {
+                    const markerEdit = (S.editedMarkers || {})[endStopPillDrag.key] || {};
+                    const mx = offsetPxFromShare(markerEdit.dx, endStopPillDrag.sheetWidth);
+                    const my = offsetPxFromShare(markerEdit.dy, endStopPillDrag.sheetWidth);
+                    group.setAttribute('transform', `translate(${(mx + dx).toFixed(2)} ${(my + dy).toFixed(2)})`);
+                    group.classList.add('is-dragging');
+                }
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const drag = endStopPillDrag;
+            endStopPillDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const root = editorSvg();
+                const name = markerDisplayName(root, drag.key) || drag.key;
+                setStatus(t('ui.schemes.statusEndStopPillsMoved', { name }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const drag = endStopPillDrag;
+            endStopPillDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                const next = { ...(S.endStopPills || {}) };
+                if (drag.original) next[drag.key] = drag.original;
+                else delete next[drag.key];
+                S.endStopPills = sanitizeEndStopPills(next);
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // End-stop route list tool: click an end-stop (a stop with a square
+        // marker) to place its route table. Drag a table with Select or with
+        // this tool; its gray pointer line stays on the stop centroid.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0) return;
+            const listEl = e.target?.closest?.('.scheme-end-stop-list');
+            if (listEl && editorCanvas.contains(listEl) && (activeEditorTool() === 'select' || S.endStopListMode)) {
+                const id = listEl.getAttribute('data-list-id') || '';
+                const list = (S.endStopLists || []).find((item) => String(item.id) === String(id));
+                const root = editorSvg();
+                const p = svgPointFromEvent(editorCanvas, e);
+                if (list && root && p) {
+                    const sheetWidth = sheetWidthOf(root);
+                    endStopListDrag = {
+                        pointerId: e.pointerId, id: String(list.id), stopId: String(list.stopId),
+                        start: p, sheetWidth,
+                        startDx: offsetPxFromShare(list.dx, sheetWidth),
+                        startDy: offsetPxFromShare(list.dy, sheetWidth),
+                        moved: false, historyPushed: false,
+                        original: { ...list },
+                    };
+                    try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+                return;
+            }
+            if (!S.endStopListMode) return;
+            const markerEl = e.target?.closest?.('.metro-stop, .scheme-stop');
+            if (!markerEl || !editorCanvas.contains(markerEl)) return;
+            const key = markerEl.getAttribute('data-stop-id') || markerEl.getAttribute('data-node-key') || '';
+            if (!key) return;
+            const root = editorSvg();
+            const name = markerDisplayName(root, key) || key;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const hasSquare = typeof markerEl.querySelector === 'function' && !!markerEl.querySelector('.metro-stop-square');
+            if (!hasSquare) {
+                setStatus(t('ui.schemes.statusEndStopListNotEnd'), true);
+                return;
+            }
+            if ((S.endStopLists || []).some((item) => String(item.stopId) === String(key))) {
+                setStatus(t('ui.schemes.statusEndStopListExists', { name }));
+                return;
+            }
+            const sheetWidth = sheetWidthOf(root);
+            const list = {
+                id: `endstop:${key}`, stopId: String(key),
+                dx: offsetShareFromPx(130, sheetWidth),
+                dy: offsetShareFromPx(-40, sheetWidth),
+            };
+            pushEditHistory();
+            S.endStopLists = sanitizeEndStopLists([...(S.endStopLists || []), list]);
+            saveCurrentEdits();
+            renderEditorCanvas();
+            setStatus(t('ui.schemes.statusEndStopListAdded', { name }));
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = endStopListDrag.startDx + (p.x - endStopListDrag.start.x);
+            const dy = endStopListDrag.startDy + (p.y - endStopListDrag.start.y);
+            if (!endStopListDrag.moved && Math.hypot(dx - endStopListDrag.startDx, dy - endStopListDrag.startDy) <= 2) return;
+            if (!endStopListDrag.historyPushed) {
+                pushEditHistory();
+                endStopListDrag.historyPushed = true;
+            }
+            endStopListDrag.moved = true;
+            S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((item) => (
+                String(item.id) === endStopListDrag.id
+                    ? { ...item, dx: offsetShareFromPx(dx, endStopListDrag.sheetWidth), dy: offsetShareFromPx(dy, endStopListDrag.sheetWidth) }
+                    : item
+            )));
+            const root = editorSvg();
+            if (root) {
+                renderEndStopLists(root, S.endStopLists, endStopListOptions());
+                const moved = [...root.querySelectorAll('.scheme-end-stop-list')]
+                    .find((el) => el.getAttribute('data-list-id') === endStopListDrag.id);
+                if (moved) moved.classList.add('is-dragging');
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const drag = endStopListDrag;
+            endStopListDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const root = editorSvg();
+                const name = markerDisplayName(root, drag.stopId) || drag.stopId;
+                setStatus(t('ui.schemes.statusEndStopListMoved', { name }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const drag = endStopListDrag;
+            endStopListDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((item) => (
+                    String(item.id) === drag.id ? drag.original : item
                 )));
                 saveCurrentEdits();
                 renderEditorCanvas();
@@ -4384,6 +4595,7 @@ function wireEvents() {
                 if ((S.transferLinks || []).length) renderTransferLinks(root, S.transferLinks);
                 if ((S.directionArrows || []).length) renderDirectionArrows(root, S.directionArrows);
                 if ((S.routePills || []).length) renderRoutePills(root, S.routePills, routePillOptions());
+                if ((S.endStopLists || []).length) renderEndStopLists(root, S.endStopLists, endStopListOptions());
                 if (S.showGuides !== false) {
                     updateDragGuideAngles(root, { showAngles: S.showAngles !== false });
                 } else {
@@ -4522,13 +4734,10 @@ const EDITS_STORAGE_KEY = 'schemeEdits.v2';
 let editsStore = null;
 
 function normalizeStoreEntry(entry) {
-
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [] };
+        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [], endStopPills: {}, endStopLists: [] };
     }
-
     if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
-
         return {
             markers: sanitizeMarkerEdits(entry.markers),
             anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null,
@@ -4536,14 +4745,12 @@ function normalizeStoreEntry(entry) {
             transferLinks: sanitizeTransferLinks(entry.transferLinks),
             directionArrows: sanitizeDirectionArrows(entry.directionArrows),
             routePills: sanitizeRoutePills(entry.routePills),
+            endStopPills: sanitizeEndStopPills(entry.endStopPills),
+            endStopLists: sanitizeEndStopLists(entry.endStopLists),
         };
-
     }
-
     // v1 stored a bare marker map.
-
-    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [] };
-
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [], endStopPills: {}, endStopLists: [] };
 }
 
 function readEditsStore() {
@@ -4831,6 +5038,7 @@ function resetEditSessionState() {
     S.angleAlignMode = false;
     S.routeAngleMode = false;
     S.routePillMode = false;
+    S.endStopListMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.selectedWaypoints = [];
@@ -4852,6 +5060,8 @@ function applyEditorWorkFields(work) {
     S.transferLinks = sanitizeTransferLinks(clean.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(clean.directionArrows);
     S.routePills = sanitizeRoutePills(clean.routePills);
+    S.endStopPills = sanitizeEndStopPills(clean.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(clean.endStopLists);
     S.nodeOrders = JSON.parse(JSON.stringify(clean.nodeOrders || {}));
     S.chainBorders = clean.chainBorders ? { ...clean.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(clean.manual || {}));
@@ -4964,6 +5174,8 @@ function currentRawEditorWork() {
         transferLinks: S.transferLinks || [],
         directionArrows: S.directionArrows || [],
         routePills: S.routePills || [],
+        endStopPills: S.endStopPills || {},
+        endStopLists: S.endStopLists || [],
     };
 }
 
@@ -5023,6 +5235,8 @@ function legacyWorkForKey(key) {
         transferLinks: entry.transferLinks,
         directionArrows: entry.directionArrows,
         routePills: entry.routePills,
+        endStopPills: entry.endStopPills,
+        endStopLists: entry.endStopLists,
     });
 }
 
@@ -5887,7 +6101,7 @@ function routePillInfo(routeId) {
     const route = hit.route || {};
     const label = normalizeRouteNumber(route.number, hit.rte) || hit.rte || id;
     const color = '#' + (normalizeRouteColor((S.colors && S.colors[id]) || route.color || '') || '0d6efd');
-    return { label, color, mode: normalizeMode(route.mode) };
+    return { label, color, mode: normalizeMode(route.mode), name: normalizeRouteName(route.name) };
 }
 
 function routePillOptions() {
@@ -5895,6 +6109,15 @@ function routePillOptions() {
         fontFamily: effectiveFont(),
         fontSize: S.fontSize,
         resolveRoute: (routeId) => routePillInfo(routeId),
+    };
+}
+
+function endStopListOptions() {
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        resolveRoute: (routeId) => routePillInfo(routeId),
+        modeLabel: (mode) => modeLabel(mode),
     };
 }
 
@@ -5986,6 +6209,8 @@ function editHistorySnapshot() {
         transferLinks: JSON.parse(JSON.stringify(S.transferLinks || [])),
         directionArrows: JSON.parse(JSON.stringify(S.directionArrows || [])),
         routePills: JSON.parse(JSON.stringify(S.routePills || [])),
+        endStopPills: JSON.parse(JSON.stringify(S.endStopPills || {})),
+        endStopLists: JSON.parse(JSON.stringify(S.endStopLists || [])),
         colorEdits: JSON.parse(JSON.stringify(S.colorEdits || {})),
 
     };
@@ -6014,6 +6239,8 @@ function restoreEditSnapshot(snap) {
     S.transferLinks = sanitizeTransferLinks(snap && snap.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(snap && snap.directionArrows);
     S.routePills = sanitizeRoutePills(snap && snap.routePills);
+    S.endStopPills = sanitizeEndStopPills(snap && snap.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(snap && snap.endStopLists);
     const previousColorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     const targetColorEdits = snap && snap.colorEdits && typeof snap.colorEdits === 'object' ? JSON.parse(JSON.stringify(snap.colorEdits)) : {};
     const colorKeys = new Set([...Object.keys(previousColorEdits), ...Object.keys(targetColorEdits)]);
@@ -6469,6 +6696,8 @@ function resetAllEdits() {
         S.transferLinks = [];
         S.directionArrows = [];
         S.routePills = [];
+        S.endStopPills = {};
+        S.endStopLists = [];
     }
     const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     if (Object.keys(colorEdits).length) {
@@ -6592,6 +6821,23 @@ function collectEditorChanges() {
             detail: `${routePillShapeForMode(info.mode)} shape · on ${nameOf(pill.from)} → ${nameOf(pill.to)}`,
         });
     }
+    for (const [key, entry] of Object.entries(S.endStopPills || {})) {
+        if (!entry || (!entry.dx && !entry.dy)) continue;
+        const dxPx = Math.round(offsetPxFromShare(entry.dx, sheetWidth));
+        const dyPx = Math.round(offsetPxFromShare(entry.dy, sheetWidth));
+        changes.push({
+            kind: 'endStopPills', key,
+            label: `End-stop route pills · ${nameOf(key)}`,
+            detail: `moved ${dxPx}, ${dyPx} px`,
+        });
+    }
+    for (const list of S.endStopLists || []) {
+        changes.push({
+            kind: 'endStopList', key: list.id,
+            label: `End-stop route list · ${nameOf(list.stopId)}`,
+            detail: 'table linked to the stop centroid',
+        });
+    }
     return changes;
 }
 
@@ -6650,6 +6896,12 @@ function revertEditorChange(kind, key) {
         S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
     } else if (kind === 'routePill') {
         S.routePills = sanitizeRoutePills((S.routePills || []).filter((pill) => pill.id !== k));
+    } else if (kind === 'endStopPills') {
+        const next = { ...(S.endStopPills || {}) };
+        delete next[k];
+        S.endStopPills = sanitizeEndStopPills(next);
+    } else if (kind === 'endStopList') {
+        S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).filter((list) => list.id !== k));
     } else if (kind === 'color') {
         if (!revertColorEdit(k)) {
             if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
@@ -6838,10 +7090,11 @@ function finishEditorCanvas(root, bounds) {
     root.setAttribute('data-sheet-width', String(bounds.width));
     if (!S.editorView) S.editorView = { x: 0, y: 0, w: bounds.width, h: bounds.height };
     applyEditorView();
-    applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width });
+    applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width, endStopPills: S.endStopPills || {} });
     renderTransferLinks(root, S.transferLinks || []);
     renderDirectionArrows(root, S.directionArrows || []);
     renderRoutePills(root, S.routePills || [], routePillOptions());
+    renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     paintSegmentSelection(root);
@@ -6912,8 +7165,8 @@ function renderEditorCanvasBody() {
     syncEditUi();
 }
 
-const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle', 'routePill'];
-const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']);
+const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList'];
+const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList']);
 
 function editorToolUnavailable(toolId) {
     if (METRO_ONLY_EDITOR_TOOLS.has(toolId)) return S.mode !== 'metro';
@@ -6931,6 +7184,7 @@ function activeEditorTool() {
     if (S.angleAlignMode) return 'angle';
     if (S.routeAngleMode) return 'routeAngle';
     if (S.routePillMode) return 'routePill';
+    if (S.endStopListMode) return 'endStopList';
     return 'select';
 }
 
@@ -6953,6 +7207,7 @@ function selectEditorTool(tool) {
     S.angleAlignMode = next === 'angle';
     S.routeAngleMode = next === 'routeAngle';
     S.routePillMode = next === 'routePill';
+    S.endStopListMode = next === 'endStopList';
     S.transferFrom = null;
     if (next !== 'angle' && next !== 'routeAngle') {
         S.angleRef = null;
@@ -6969,6 +7224,7 @@ function selectEditorTool(tool) {
     else if (next === 'angle') setStatus(t(S.angleRef ? 'ui.schemes.status19' : 'ui.schemes.status20'));
     else if (next === 'routeAngle') setStatus(t(S.angleRef ? 'ui.schemes.statusRouteAngleRef' : 'ui.schemes.statusRouteAnglePick', S.angleRef ? { angle: (Number(S.angleRef.angleDeg) || 0).toFixed(1) } : undefined));
     else if (next === 'routePill') setStatus(t('ui.schemes.routePillNoteStatic'));
+    else if (next === 'endStopList') setStatus(t('ui.schemes.endStopListNoteStatic'));
     else setStatus('');
 }
 
@@ -7061,6 +7317,8 @@ function syncEditUi() {
     if (routeAngleRowEl) routeAngleRowEl.style.display = S.routeAngleMode ? 'flex' : 'none';
     const routePillRowEl = document.getElementById('schemeRoutePillRow');
     if (routePillRowEl) routePillRowEl.style.display = S.routePillMode ? 'flex' : 'none';
+    const endStopListRowEl = document.getElementById('schemeEndStopListRow');
+    if (endStopListRowEl) endStopListRowEl.style.display = S.endStopListMode ? 'flex' : 'none';
     const routeAngleNoteEl = document.getElementById('schemeRouteAlignNote');
     if (routeAngleNoteEl) {
         if (!S.angleRef) {
@@ -7081,6 +7339,7 @@ function syncEditUi() {
         editorCanvasEl.classList.toggle('is-route-angle-aligning', !!S.routeAngleMode);
         editorCanvasEl.classList.toggle('is-direction-arrows', !!S.directionArrowMode);
         editorCanvasEl.classList.toggle('is-adding-route-pills', !!S.routePillMode);
+        editorCanvasEl.classList.toggle('is-adding-end-stop-list', !!S.endStopListMode);
     }
     if (root && typeof root.querySelectorAll === 'function') {
         const refId = (S.angleAlignMode || S.routeAngleMode) && S.angleRef ? String(S.angleRef.edgeId || '') : '';

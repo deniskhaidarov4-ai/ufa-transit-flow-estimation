@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid, capsuleConnectedCells } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -3309,6 +3309,142 @@ check('scheme editor: mid-route number pills follow route mode, line angle and s
     assert.ok(held.includes('translate(40 0)'), 'a pill on another segment keeps its stored point instead of jumping');
     assert.ok(held.includes('rotate(0)'), 'a pill on another segment keeps its stored angle');
     return 'bus pill, trolleybus hexagon, tram rectangle; route colour text; scheme font; exact segment only';
+});
+
+check('scheme editor: end-stop pills are independent and end-stop route lists link to the stop centroid', () => {
+    const pills = sanitizeEndStopPills({ S: { dx: 0.05, dy: -0.02 }, bad: {}, junk: { dx: 'x', dy: 'y' } });
+    assert.deepEqual(pills, { S: { dx: 0.05, dy: -0.02 } }, 'pill offsets keep real moves and drop empty entries');
+    assert.deepEqual(sanitizeEndStopPills([{ dx: 1 }]), {}, 'pill offsets reject a list');
+    const lists = sanitizeEndStopLists([
+        { stopId: 'S', dx: 0.1, dy: -0.02 },
+        { id: 'dup', stopId: 'S', dx: 0.2, dy: 0.03 },
+        { id: 'bad' },
+    ]);
+    assert.equal(lists.length, 1, 'one table per end-stop');
+    assert.deepEqual(lists[0], { id: 'dup', stopId: 'S', dx: 0.2, dy: 0.03 }, 'the last valid table for a stop wins');
+    const work = sanitizeEditorWorkEdits({ endStopPills: pills, endStopLists: lists });
+    assert.deepEqual(work.endStopPills, pills, 'editor work keeps end-stop pill offsets');
+    assert.equal(work.endStopLists.length, 1, 'editor work keeps end-stop lists');
+    const exported = parseEditorWork(JSON.parse(JSON.stringify(buildEditorWork({ endStopPills: pills, endStopLists: lists }))));
+    assert.deepEqual(exported.edits.endStopPills, pills, 'export/import round-trip keeps pill offsets');
+    assert.equal(exported.edits.endStopLists[0].id, 'dup', 'export/import round-trip keeps lists');
+    const merged = mergeEditorWorkEdits({ endStopPills: { A: { dx: 0.01, dy: 0 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }] },
+        { endStopPills: { S: { dx: 0.05, dy: -0.02 } }, endStopLists: lists });
+    assert.equal(Object.keys(merged.endStopPills).length, 2, 'selection pill offsets merge with master');
+    assert.equal(merged.endStopLists.length, 2, 'selection lists merge with master');
+    const over = editorWorkOverride({ endStopPills: { A: { dx: 0.01, dy: 0 }, S: { dx: 0.05, dy: -0.02 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }, ...lists] },
+        { endStopPills: { A: { dx: 0.01, dy: 0 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }] });
+    assert.deepEqual(Object.keys(over.endStopPills), ['S'], 'override stores only its own pill offset');
+    assert.equal(over.endStopLists.length, 1, 'override stores only its own list');
+
+    const node = (tag, attrs = {}, classes = []) => {
+        const n = {
+            tagName: tag, attrs: { ...attrs }, classes: [...classes], children: [], parentNode: null,
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.classes = String(v).split(/\s+/).filter(Boolean); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+            removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
+            get firstChild() { return this.children[0] || null; },
+        };
+        n.classList = {
+            contains: (name) => n.classes.includes(name),
+            add: (name) => { if (!n.classes.includes(name)) n.classes.push(name); },
+            remove: (name) => { n.classes = n.classes.filter((c) => c !== name); },
+        };
+        return n;
+    };
+    const doc = { createElementNS: (_ns, tag) => node(tag) };
+    const marker = node('g', { transform: 'translate(100 80)', 'data-stop-id': 'S' }, ['metro-stop']);
+    const squares = [
+        node('rect', { 'data-route-id': 'Op||1' }, ['metro-stop-square']),
+        node('rect', { 'data-route-id': 'Op||2' }, ['metro-stop-square']),
+    ];
+    marker.querySelectorAll = (sel) => (sel.includes('metro-stop-square') ? squares : []);
+    const label = node('text', { 'data-stop-id': 'S' }, ['metro-label']);
+    label.textContent = 'Alpha';
+    const stations = node('g', {}, ['metro-stations']);
+    const root = node('g', { viewBox: '0 0 1000 600' });
+    root.ownerDocument = doc;
+    root.appendChild(stations);
+    root.insertBefore = (child, anchor) => {
+        const at = root.children.indexOf(anchor);
+        root.children.splice(at < 0 ? root.children.length : at, 0, child);
+        child.parentNode = root;
+        return child;
+    };
+    root.querySelector = (sel) => {
+        if (sel === '.metro-stations') return stations;
+        if (sel.startsWith('.')) return root.children.find((c) => c.classes.includes(sel.slice(1))) || null;
+        return null;
+    };
+    root.querySelectorAll = (sel) => {
+        if (sel === 'text.scheme-label, text.metro-label') return [label];
+        if (sel === '.scheme-stop, .metro-stop') return [marker];
+        return [];
+    };
+    const tableLayer = renderEndStopLists(root, lists, {
+        sheetWidth: 1000, fontFamily: 'Golos Text', fontSize: 13,
+        resolveRoute: (rid) => (rid === 'Op||1'
+            ? { label: '1', color: '#e03131', mode: 'bus', name: 'First route' }
+            : { label: '2', color: '#0d6efd', mode: 'tram', name: 'Second route' }),
+        modeLabel: (mode) => (mode === 'bus' ? 'Bus' : 'Tram'),
+    });
+    assert.ok(tableLayer && tableLayer.classes.includes('scheme-end-stop-lists'), 'table layer is added');
+    const pointerLayer = root.children.find((c) => c.classes.includes('scheme-end-stop-pointers'));
+    assert.ok(pointerLayer, 'pointer layer is added');
+    assert.ok(root.children.indexOf(pointerLayer) < root.children.indexOf(stations), 'pointer line sits below the stop markers');
+    assert.ok(root.children.indexOf(tableLayer) > root.children.indexOf(stations), 'tables sit above the stop markers');
+    const line = pointerLayer.children[0];
+    assert.equal(line.classes.includes('scheme-end-stop-pointer'), true, 'gray pointer line has its class');
+    assert.equal(line.getAttribute('stroke'), '#868e96', 'pointer line is gray');
+    assert.deepEqual([line.getAttribute('x1'), line.getAttribute('y1')], ['100', '80'], 'pointer line starts at the stop centroid');
+    assert.deepEqual([line.getAttribute('x2'), line.getAttribute('y2')], ['300', '110'], 'pointer line ends at the table centre');
+    const table = tableLayer.children[0];
+    assert.equal(table.getAttribute('data-list-id'), 'dup');
+    assert.equal(table.getAttribute('data-stop-id'), 'S');
+    const card = table.children[0];
+    assert.equal(card.getAttribute('fill'), '#ffffff', 'table has an opaque white card that hides the line under it');
+    const tr = /translate\((-?[\d.]+) (-?[\d.]+)\)/.exec(table.getAttribute('transform'));
+    assert.ok(tr, 'table has a position transform');
+    const centerX = Number(tr[1]) + Number(card.getAttribute('width')) / 2;
+    const centerY = Number(tr[2]) + Number(card.getAttribute('height')) / 2;
+    assert.ok(Math.abs(centerX - 300) < 0.05 && Math.abs(centerY - 110) < 0.05, 'table centre sits at the stop centroid plus its offset');
+    assert.equal(table.children.find((c) => c.classes.includes('scheme-end-stop-heading')).textContent, 'Alpha', 'heading is the end-stop name');
+    const modes = table.children.filter((c) => c.classes.includes('scheme-end-stop-mode'));
+    assert.deepEqual(modes.map((c) => c.textContent), ['Bus', 'Tram'], 'each row shows the route mode');
+    const numbers = table.children.filter((c) => c.classes.includes('scheme-end-stop-number'));
+    assert.deepEqual(numbers.map((c) => c.getAttribute('data-route-id')), ['Op||1', 'Op||2'], 'each row has one route-number pill');
+    assert.deepEqual(numbers.map((c) => c.getAttribute('data-shape')), ['pill', 'rectangle'], 'number pills follow route mode shape');
+    assert.deepEqual(numbers.map((c) => c.children[0].getAttribute('fill')), ['#e03131', '#0d6efd'], 'number pills use route colours');
+    assert.deepEqual(numbers.map((c) => c.children[1].textContent), ['1', '2'], 'number pills show route numbers');
+    const names = table.children.filter((c) => c.classes.includes('scheme-end-stop-route-name'));
+    assert.deepEqual(names.map((c) => c.textContent), ['First route', 'Second route'], 'each row shows the route name');
+    assert.equal(numbers[0].children[1].getAttribute('font-family'), 'Golos Text', 'table uses the scheme font');
+
+    // Dragging the list changes the table centre and the pointer line together.
+    renderEndStopLists(root, [{ ...lists[0], dx: 0.3, dy: 0.1 }], {
+        sheetWidth: 1000, fontSize: 13,
+        resolveRoute: (rid) => ({ label: rid.endsWith('1') ? '1' : '2', color: '#000000', mode: 'bus', name: 'R' }),
+    });
+    const movedLine = pointerLayer.children[0];
+    assert.deepEqual([movedLine.getAttribute('x1'), movedLine.getAttribute('y1')], ['100', '80'], 'moved table still points to the same stop centroid');
+    assert.deepEqual([movedLine.getAttribute('x2'), movedLine.getAttribute('y2')], ['400', '180'], 'pointer line follows the moved table');
+
+    // End-stop pill offsets add to the stop offset for the pill group only.
+    const pillGroup = node('g', {}, ['route-pills', 'metro-route-pills']);
+    pillGroup.setAttribute('data-node-key', 'S');
+    const pillRoot = node('g', {});
+    pillRoot.ownerDocument = doc;
+    pillRoot.querySelectorAll = (sel) => {
+        if (sel === '.scheme-stop, .metro-stop') return [marker];
+        if (sel === 'g.route-pills') return [pillGroup];
+        return [];
+    };
+    pillRoot.querySelector = () => null;
+    applyEditsToSvg(pillRoot, {}, { sheetWidth: 1000, endStopPills: { S: { dx: 0.05, dy: -0.02 } } });
+    assert.equal(pillGroup.getAttribute('transform'), 'translate(50 -20)', 'end-stop pill offset moves the pill group');
+    return 'pill offsets, one table per stop, heading/mode/pill/name rows, gray pointer to centroid, table stays linked when dragged';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);
