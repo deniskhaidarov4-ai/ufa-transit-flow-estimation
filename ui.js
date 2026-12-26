@@ -224,6 +224,7 @@ export function syncSlidersToDOM() {
     if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
     if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
     if (document.getElementById('allocation_sensitivity')) document.getElementById('allocation_sensitivity').value = state.allocationSensitivity;
+    if (document.getElementById('transferRoutingToggle')) document.getElementById('transferRoutingToggle').checked = state.transferRouting?.enabled === true;
 
     if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;

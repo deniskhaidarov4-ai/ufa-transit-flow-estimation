@@ -430,6 +430,9 @@ export const state = {
     placeCache: { result: null, sig: null },
     rawODCache: { result: null, sig: null },
     allocationSensitivity: 5,
+    // Session-only transfer-routing switch (no schema change). Disabled by default so a direct
+    // solve keeps its numbers. The calibration panel checkbox and setTransferRoutingEnabled() write it.
+    transferRouting: { enabled: false },
     // v25: the trip rate in trips per resident per day. NULL means "never chosen here" and the
     // demand wiring keeps its own default (2.0); a number is a deliberate model input and travels
     // with the workspace and with a scenario. Read it through getDemandRate(), never directly.

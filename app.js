@@ -10,7 +10,7 @@ import { recalculateModel, solveBeta0 } from './math.js';
 import { initTabs, refreshRolesTab, refreshHistoryTab } from './tabs.js';
 import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
-import { getNetworkSummary, getProposedMaximalDemand, allocationIsFresh } from './allocation.js';
+import { getNetworkSummary, getProposedMaximalDemand, allocationIsFresh, setTransferRoutingEnabled } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
 import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster, fetchDictionaryOverrides } from './firebase.js';
@@ -503,6 +503,11 @@ document.getElementById('allocation_sensitivity')?.addEventListener('change', (e
     if (state.allocationSensitivity === clamped) return;
     state.allocationSensitivity = clamped;
     saveState(); drawAllRoutes(); recalculateModel();
+});
+
+document.getElementById('transferRoutingToggle')?.addEventListener('change', (e) => {
+    setTransferRoutingEnabled(e.target.checked === true);
+    drawAllRoutes(); recalculateModel();
 });
 
 document.getElementById('tp_minKm')?.addEventListener('change', (e) => {

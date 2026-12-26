@@ -1247,6 +1247,11 @@
                         <span data-i18n="ui.calib.sensitivityLabel">Sensitivity (1–10)</span><input type="number" id="allocation_sensitivity" min="1" max="10" step="1" value="5">
                     </div>
                     <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.allocationHint">Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).</div>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12px; margin-top:6px; cursor:pointer;">
+                        <input type="checkbox" id="transferRoutingToggle" style="width:auto;">
+                        <span data-i18n="ui.calib.transferRouting">Allow transfers (up to 2)</span>
+                    </label>
+                    <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.transferHint">Trips can use up to 2 transfers. Each transfer walks between stops in the same place at 4.5 km/h; distance is the straight line × √2.</div>
 
                     <hr style="width:100%; border:0; border-top:1px solid #dee2e6; margin: 5px 0;">
                     <h4 style="margin: 0; font-size: 14px; color: #495057;" data-i18n="ui.calib.categoryHeading">🏢 Category Weights</h4>
