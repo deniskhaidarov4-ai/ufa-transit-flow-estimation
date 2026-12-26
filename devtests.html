@@ -2936,8 +2936,8 @@ check('schema v10', 'standing time moves onto the end stops, and nothing else mo
     // The version pins move with every schema bump (v17 pinned 16, v18 pinned 17, v20 pins 20): what
     // this check is about is that each step's own payload transform is additive, not the current
     // version number.
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
-    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40]', `migrations ${JSON.stringify(migrationVersions())}`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
+    assert(JSON.stringify(migrationVersions()) === '[4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41]', `migrations ${JSON.stringify(migrationVersions())}`);
 
     const before = {
         schemaVersion: 9,
@@ -3118,7 +3118,7 @@ check('schema v16', 'the observed loads get a home, and a workspace without one 
     // old payload has NO observations, so it must not gain a key — its load is byte-identical and no
     // model number can move, because nothing in the model reads the table.
     // (v21 pins this to 21 — the observation table itself still behaves exactly as below.)
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
 
     const legacy = migrateWorkspacePayload({
         schemaVersion: 15,
@@ -6733,7 +6733,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
     // The compatibility promise is the v15/v16 one: an old payload has NO duty rules, so it must not
     // gain a block — a v16 file loads byte-identically and runs on the engine's defaults in memory,
     // which is what makes this bump arithmetic-neutral (nothing in the model reads the rules at all).
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
 
     const legacy = migrateWorkspacePayload({ schemaVersion: 16, stopDatabase: {}, operators: {} });
     assert(legacy.schemaVersion === SCHEMA_VERSION, `schemaVersion ${legacy.schemaVersion}`);
@@ -6843,7 +6843,7 @@ check('schema v17', 'the shift rules get a home, the v21 block has ONE shape, an
 // timetable already gives). The gate is the migration: a v20 payload keeps the ten settings at the
 // figures it had, loses exactly those three keys, and an ABSENT block stays absent.
 check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block cap, the block stops and the relief stand, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
 
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v20 = migrateWorkspacePayload({
@@ -6914,7 +6914,7 @@ check('schema v21', 'a v20 payload keeps its ten shift rules, loses the block ca
 // is deleted. A route with no list gets the default pair (first stop starts, last stop ends). The
 // migration filters ids against the stops the route visits and never moves a minute.
 check('schema v23', 'a v22 boundary list splits into starting AND ending sets, the old key is deleted, and save/load moves no run', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
     const service = {
         mode: 'timetable', span: [420, 1380], vehicleId: 'v1',
         departures: [480, 420],
@@ -6977,7 +6977,7 @@ check('schema v23', 'a v22 boundary list splits into starting AND ending sets, t
 // explicit per-route map keeps each route's own list, including an empty one, and every id is
 // filtered to a stop that exists on some route. No timetable, block or duty figure moves.
 check('schema v24', 'a v23 workspace gains restStops=null, a per-route list survives deduped and filtered, and save/load moves nothing', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
     const operators = { Op: { routes: { R: { stopRefs: [{ id: 'a' }, { id: 'b', isEndStop: true }] } } } };
     const v23 = migrateWorkspacePayload({
         schemaVersion: 23, stopDatabase: {}, operators,
@@ -8990,7 +8990,7 @@ check('editors', 'the route service editor filters vehicles by route mode, defau
 });
 
 check('schema v31', 'every route and vehicle model gets mode bus, a valid mode survives, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
     const before = {
         schemaVersion: 30,
         stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
@@ -9041,7 +9041,7 @@ check('route identity', 'a route title shows the number first, then the name whe
 });
 
 check('schema v32', 'old route label becomes the number, the name starts empty, and nothing else moves', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
     const before = {
         schemaVersion: 31,
         stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
@@ -9071,7 +9071,7 @@ check('schema v32', 'old route label becomes the number, the name starts empty, 
 });
 
 check('schema v41', 'v40 routes gain rt_ uids, stored uids survive, the scenario base matches, and an absent schemes key stays absent', () => {
-    assert(SCHEMA_VERSION === 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 41`);
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
     const before = {
         schemaVersion: 40,
         stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
@@ -9140,6 +9140,40 @@ check('schema v41', 'v40 routes gain rt_ uids, stored uids survive, the scenario
     const junkSchemes = migrateWorkspacePayload({ schemaVersion: 40, operators: {}, schemes: 'junk' });
     assert(junkSchemes.schemes === null, 'a present junk schemes block becomes null');
     return 'v40 -> v41: route uid added, stored uid kept, scenario base matches, schemes repair, idempotent';
+});
+
+check('schema v42', 'every old route becomes municipal, including scenario copies, and intermunicipal survives at v42', () => {
+    assert(SCHEMA_VERSION === 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}, expected 42`);
+    const before = {
+        schemaVersion: 41,
+        operators: { Op: { routes: {
+            A: { stopRefs: [], mode: 'bus', number: 'A', name: '', color: '0d6efd', note: 'kept' },
+            B: { stopRefs: [] }
+        } } },
+        scenarioBase: { operators: { Op: { routes: { A: { stopRefs: [], scope: 'intermunicipal' } } } } },
+        scenarios: [{ id: 'sc1', name: 'Copy', patch: { operators: { Op: { routes: { A: { stopRefs: [] } } } } } }]
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert(after.operators.Op.routes.A.scope === 'municipal', 'an old route must become municipal');
+    assert(after.operators.Op.routes.B.scope === 'municipal', 'every old route must become municipal');
+    assert(after.scenarioBase.operators.Op.routes.A.scope === 'municipal', 'old scenario base routes must become municipal');
+    assert(after.scenarios[0].patch.operators.Op.routes.A.scope === 'municipal', 'old scenario patch routes must become municipal');
+    assert(after.operators.Op.routes.A.note === 'kept' && after.operators.Op.routes.A.mode === 'bus' && after.operators.Op.routes.A.color === '0d6efd',
+        'other route fields must survive');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert(JSON.stringify(twice) === JSON.stringify(after), 'a second v42 pass must change nothing');
+    const current = migrateWorkspacePayload({
+        schemaVersion: 42,
+        operators: { Op: { routes: {
+            A: { stopRefs: [], scope: 'intermunicipal' },
+            B: { stopRefs: [], scope: 'junk' },
+            C: { stopRefs: [] }
+        } } }
+    });
+    assert(current.operators.Op.routes.A.scope === 'intermunicipal', 'a v42 intermunicipal route must survive');
+    assert(current.operators.Op.routes.B.scope === 'municipal', 'junk scope on v42 is repaired to municipal');
+    assert(current.operators.Op.routes.C.scope === 'municipal', 'missing scope on v42 becomes municipal');
+    return 'v41 -> v42: all live and scenario routes become municipal; v42 keeps intermunicipal and repairs junk; idempotent';
 });
 
 accessorSuites().catch(e => {

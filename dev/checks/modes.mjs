@@ -18,7 +18,7 @@ import {
     normalizeVehicle, validateVehicle, vehiclesForMode, defaultVehicleForMode,
     vehicleMatchesMode, vehicleModeProblem
 } from '../../operatingModel.js';
-import { normalizeRouteNumber, normalizeRouteName, routeTitle } from '../../routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeTitle } from '../../routeIdentity.js';
 import { segmentKey, splitSegmentKey, normalizeSegmentTimes } from '../../segmentTimes.js';
 
 let passed = 0;
@@ -140,10 +140,10 @@ check('a route mode locks once the route has stops or a line', () => {
 });
 
 check('schema v31: every route and vehicle gets mode bus, and nothing else moves', () => {
-    assert.equal(SCHEMA_VERSION, 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     assert.equal(versions[0], 4);
-    assert.equal(versions[versions.length - 1], 40, 'the last migration key must be 40');
+    assert.equal(versions[versions.length - 1], 41, 'the last migration key must be 41');
     for (let i = 1; i < versions.length; i++) {
         assert.equal(versions[i], versions[i - 1] + 1, `gap in the migration history at ${versions[i]}`);
     }
@@ -260,6 +260,60 @@ check('schema v33: typed link times carry the mode, and a legacy key becomes bus
     const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
     assert.equal(JSON.stringify(twice), JSON.stringify(after), 'a second pass changes nothing');
     return 'legacy key -> bus|, mode keys kept separate, values unchanged, idempotent';
+});
+
+check('schema v42: old routes become municipal, intermunicipal survives at v42, and no other field moves', () => {
+    assert.equal(SCHEMA_VERSION, 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(normalizeRouteScope('municipal'), 'municipal');
+    assert.equal(normalizeRouteScope('intermunicipal'), 'intermunicipal');
+    assert.equal(normalizeRouteScope('junk'), 'municipal', 'junk scope falls back to municipal');
+    assert.equal(normalizeRouteScope(null), 'municipal', 'missing scope falls back to municipal');
+    const before = {
+        schemaVersion: 41,
+        stopDatabase: { s1: { lat: 54.7, lon: 55.9, name: 'A' } },
+        operators: { Op: { routes: {
+            A: { stopRefs: [{ id: 's1' }], mode: 'bus', number: 'A', name: '', fareCollection: 'exit', color: '0d6efd', note: 'kept' },
+            B: { stopRefs: [] }
+        } } },
+        scenarioBase: { operators: { Op: { routes: {
+            A: { stopRefs: [], scope: 'intermunicipal' },
+            B: { stopRefs: [] }
+        } } } },
+        scenarios: [{ id: 'sc1', name: 'Copy', patch: { operators: { Op: { routes: { A: { stopRefs: [] } } } } } }],
+        scenarioBar: { activeId: 'sc1', previous: { activeId: 'baseline', label: 'Base', patch: { operators: { Op: { routes: { B: { stopRefs: [] } } } } } } }
+    };
+    const after = migrateWorkspacePayload(JSON.parse(JSON.stringify(before)));
+    assert.equal(after.schemaVersion, SCHEMA_VERSION);
+    const route = after.operators.Op.routes.A;
+    assert.equal(route.scope, 'municipal', 'an old live route becomes municipal');
+    assert.equal(after.operators.Op.routes.B.scope, 'municipal', 'every old live route becomes municipal');
+    assert.equal(route.note, 'kept', 'other route fields survive');
+    assert.equal(route.mode, 'bus');
+    assert.equal(route.number, 'A');
+    assert.equal(route.fareCollection, 'exit');
+    assert.equal(route.color, '0d6efd');
+    assert.equal(after.scenarioBase.operators.Op.routes.A.scope, 'municipal', 'old scenario base routes become municipal even with another value');
+    assert.equal(after.scenarioBase.operators.Op.routes.B.scope, 'municipal');
+    assert.equal(after.scenarios[0].patch.operators.Op.routes.A.scope, 'municipal', 'old scenario patch routes become municipal');
+    assert.equal(after.scenarioBar.previous.patch.operators.Op.routes.B.scope, 'municipal', 'old scenario rollback routes become municipal');
+    assert.equal(JSON.stringify(after.stopDatabase), JSON.stringify(before.stopDatabase), 'stop data must not move');
+    const twice = migrateWorkspacePayload(JSON.parse(JSON.stringify(after)));
+    assert.equal(JSON.stringify(twice), JSON.stringify(after), 'a second v42 pass must change nothing');
+
+    const current = migrateWorkspacePayload({
+        schemaVersion: 42,
+        operators: { Op: { routes: {
+            A: { stopRefs: [], scope: 'intermunicipal' },
+            B: { stopRefs: [], scope: 'junk' },
+            C: { stopRefs: [] }
+        } } },
+        scenarioBase: { operators: { Op: { routes: { A: { stopRefs: [], scope: 'intermunicipal' } } } } }
+    });
+    assert.equal(current.operators.Op.routes.A.scope, 'intermunicipal', 'a v42 intermunicipal route must survive');
+    assert.equal(current.operators.Op.routes.B.scope, 'municipal', 'junk scope on v42 is repaired to municipal');
+    assert.equal(current.operators.Op.routes.C.scope, 'municipal', 'missing scope on v42 becomes municipal');
+    assert.equal(current.scenarioBase.operators.Op.routes.A.scope, 'intermunicipal', 'scenario base intermunicipal survives at v42');
+    return 'v41 -> v42: all live, scenario base, scenario and rollback routes become municipal; v42 keeps intermunicipal and repairs junk; idempotent';
 });
 
 if (!passed && process.exitCode) console.log('\nFAILED');

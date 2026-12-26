@@ -4,7 +4,7 @@ import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
-import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope } from './routeIdentity.js';
 import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions, lineStopOf } from './trackModel.js';
 import { projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems } from './trackCurves.js';
 import { newRouteUid } from './schemeLibrary.js';
@@ -72,7 +72,10 @@ window.openRouteSettings = function(op, rte) {
     document.getElementById('rs_name').value = normalizeRouteNumber(route.number, rte);
     const routeNameInput = document.getElementById('rs_label');
     if (routeNameInput) routeNameInput.value = normalizeRouteName(route.name);
-    document.getElementById('rs_category').value = route.category || "current"; document.getElementById('rs_color').value = '#' + String(route.color || '0d6efd').replace(/^#/, '');
+    document.getElementById('rs_category').value = route.category || "current";
+    const scopeSelect = document.getElementById('rs_scope');
+    if (scopeSelect) scopeSelect.value = normalizeRouteScope(route.scope);
+    document.getElementById('rs_color').value = '#' + String(route.color || '0d6efd').replace(/^#/, '');
     const locked = routeModeLocked(route);
     const modeSelect = document.getElementById('rs_mode');
     fillModeSelect(modeSelect, route.mode);
@@ -515,6 +518,7 @@ window.forkRoute = function(op, rte) {
         visible: true,
         creator: state.currentUserEmail || "",
         category: "proposed",
+        scope: normalizeRouteScope(sourceRoute.scope),
         color: String(sourceRoute.color || '0d6efd').replace(/^#/, ''),
         annualRidership: 0,
         // A fork keeps the source mode: its stops and geometry belong to that mode.
@@ -620,6 +624,7 @@ window.confirmNewRoute = function() {
         visible: true,
         creator: state.currentUserEmail || "",
         category: "current",
+        scope: 'municipal',
         color: '0d6efd',
         annualRidership: 0,
         mode: newMode,
@@ -666,6 +671,7 @@ window.createNewOperator = function() {
                 visible: true,
                 creator: state.currentUserEmail || "",
                 category: "current",
+                scope: "municipal",
                 color: '0d6efd',
                 annualRidership: 0,
                 mode: DEFAULT_TRANSIT_MODE,

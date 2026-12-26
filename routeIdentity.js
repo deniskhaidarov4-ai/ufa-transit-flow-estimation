@@ -17,6 +17,15 @@ export function normalizeRouteName(value) {
     return typeof value === 'string' ? value.trim() : '';
 }
 
+// Route scope: a municipal route stays inside one municipality; an intermunicipal route
+// connects municipalities. Old routes and junk values read as municipal.
+export const ROUTE_SCOPE_MUNICIPAL = 'municipal';
+export const ROUTE_SCOPE_INTERMUNICIPAL = 'intermunicipal';
+
+export function normalizeRouteScope(value) {
+    return value === ROUTE_SCOPE_INTERMUNICIPAL ? ROUTE_SCOPE_INTERMUNICIPAL : ROUTE_SCOPE_MUNICIPAL;
+}
+
 export function routeTitle(route, routeKey = '') {
     const number = normalizeRouteNumber(route && route.number, routeKey) || String(routeKey || '?');
     const name = normalizeRouteName(route && route.name);

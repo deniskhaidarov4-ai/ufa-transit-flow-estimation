@@ -199,7 +199,10 @@ export { POI_CATEGORIES };
 //      `uid` so a scheme selection follows the route after a rename or move. The optional
 //      `schemes` block holds the master edits and saved selection items. Old routes get a uid
 //      from their operator and route key; no model number moves.
-export const SCHEMA_VERSION = 41;
+// v42 = ROUTE SCOPE (owner, 2026-12-26). Every route carries `scope`: `municipal` or
+//      `intermunicipal`. Old routes become `municipal`; no route geometry, service or model
+//      number moves.
+export const SCHEMA_VERSION = 42;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -284,7 +287,7 @@ export const state = {
     stopDatabase: {}, 
     nextStopId: 1,
     operators: {
-        "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+        "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } }
     },
     activeRouteName: null,
     activeOperatorName: null,

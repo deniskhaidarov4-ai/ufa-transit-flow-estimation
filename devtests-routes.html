@@ -50,6 +50,7 @@ the switch state between neighbouring lines, reorders and removes rows in the dr
             <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
         </div>
         <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
+        <div><label>Route type</label><select id="rs_scope"><option value="municipal">Municipal</option><option value="intermunicipal">Intermunicipal</option></select></div>
         <div><label>Operator</label><select id="rs_operator"></select></div>
         <div><label>Color</label><input type="color" id="rs_color"></div>
         <div class="modal-actions">
@@ -221,6 +222,19 @@ const openSettings = () => {
 
 function run() {
     window.__harnessBoot && (window.__harnessBoot.stage = 'fixtures ready');
+
+    record('Route Settings offers Municipal and Intermunicipal route types and defaults old routes to Municipal', () => {
+        makeFixture();
+        openSettings();
+        const scope = q('#rs_scope');
+        assert(scope, 'Route Settings must offer the route type select');
+        assert(JSON.stringify([...scope.options].map(o => o.value)) === '["municipal","intermunicipal"]', 'the route type options must be municipal and intermunicipal');
+        assert(scope.value === 'municipal', `a route without a stored type must open as municipal, got "${scope.value}"`);
+        state.operators.Op.routes.T1.scope = 'intermunicipal';
+        window.openRouteSettings('Op', 'T1');
+        assert(scope.value === 'intermunicipal', `a stored intermunicipal type must open selected, got "${scope.value}"`);
+        return 'select offers municipal and intermunicipal; old route opens municipal; stored intermunicipal opens selected';
+    });
 
     record('a legacy single-line route opens as a one-line sequence and offers only lines of the route mode', () => {
         makeFixture();

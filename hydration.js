@@ -159,11 +159,11 @@ export function applyHydratedWorkspace(parsed) {
         if (Object.keys(state.stopDatabase).length > 0) {
             const allStops = Object.keys(state.stopDatabase);
             state.operators = {
-                "Recovered Operator": { visible: true, routes: { "Recovered Route": { uid: newRouteUid(), stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+                "Recovered Operator": { visible: true, routes: { "Recovered Route": { uid: newRouteUid(), stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } }
             };
             state.activeRouteName = "Recovered Route"; state.activeOperatorName = "Recovered Operator";
         } else {
-            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } } };
+            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } } };
             state.activeRouteName = null; state.activeOperatorName = null;
         }
     } else {

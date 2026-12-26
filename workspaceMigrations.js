@@ -46,7 +46,7 @@ import { normalizeMode } from './transitModes.js';
 import { normalizeCurveRules, normalizeTrackLines, normalizeRouteLineSequence, normalizeRouteStopPositions } from './trackModel.js';
 import { convertCornerLineToSegments } from './trackCurves.js';
 import { MODE_DUTY_RULE_MODES } from './modeDutyRules.js';
-import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, ROUTE_SCOPE_MUNICIPAL } from './routeIdentity.js';
 import { normalizeSegmentTimes } from './segmentTimes.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeStopDwell, endStopIds } from './stopDwell.js';
@@ -134,6 +134,33 @@ export function normalizeUnmergedStops(raw) {
     if (Array.isArray(raw)) raw.forEach(take);
     else if (raw && typeof raw === 'object') Object.keys(raw).forEach(take);
     return ids;
+}
+
+// Every operators block in a payload: the live network, the scenario base and any scenario
+// patch that carries its own operators copy.
+function routeOperatorBags(payload) {
+    const bags = [];
+    const addOperators = (operators) => { if (operators && typeof operators === 'object' && !Array.isArray(operators)) bags.push(operators); };
+    if (payload.operators) addOperators(payload.operators);
+    if (payload.scenarioBase) addOperators(payload.scenarioBase.operators);
+    if (Array.isArray(payload.scenarios)) payload.scenarios.forEach((item) => { if (item && item.patch) addOperators(item.patch.operators); });
+    if (payload.scenarioBar && payload.scenarioBar.previous && payload.scenarioBar.previous.patch) {
+        addOperators(payload.scenarioBar.previous.patch.operators);
+    }
+    return bags;
+}
+
+function setRouteScopeOnRoutes(payload, scopeOf) {
+    for (const operators of routeOperatorBags(payload)) {
+        for (const op of Object.values(operators)) {
+            const routes = op && op.routes;
+            if (!routes || typeof routes !== 'object' || Array.isArray(routes)) continue;
+            for (const route of Object.values(routes)) {
+                if (!route || typeof route !== 'object' || Array.isArray(route)) continue;
+                route.scope = typeof scopeOf === 'function' ? scopeOf(route) : scopeOf;
+            }
+        }
+    }
 }
 
 // v41: route uid repair. Every route in the live operators and the scenario base gets a stable
@@ -663,6 +690,13 @@ const PAYLOAD_MIGRATIONS = {
         repairRouteUids(payload);
         if ('schemes' in payload) payload.schemes = normalizeSchemeLibrary(payload.schemes);
         return payload;
+    },
+    // v41 -> v42: every route in the live operators, scenario base and scenario patches becomes
+    // municipal. No route geometry, service or model figure moves.
+    41: (payload) => {
+        if (!payload || typeof payload !== 'object') return payload;
+        setRouteScopeOnRoutes(payload, ROUTE_SCOPE_MUNICIPAL);
+        return payload;
     }
 };
 
@@ -765,6 +799,9 @@ export function migrateWorkspacePayload(parsed) {
     // schemes key stays absent, and a junk uid is replaced even on a payload already at v41.
     repairRouteUids(parsed);
     if ('schemes' in parsed) parsed.schemes = normalizeSchemeLibrary(parsed.schemes);
+    // v42: every route in every operators block carries a valid scope. A missing or junk value
+    // becomes municipal, and an intermunicipal value survives on every load path.
+    setRouteScopeOnRoutes(parsed, (route) => normalizeRouteScope(route.scope));
     // Route colours are stored without '#'. Strip a leading '#' on every load
     // path, so an old workspace stored as '#0d6efd' arrives as '0d6efd' at once,
     // without waiting for a re-save. An absent colour stays absent.

@@ -263,7 +263,7 @@ function blankPayload(name) {
                     "Route 1": {
                         uid: newRouteUid(),
                         stopRefs: [], visible: true, creator: DEV_EMAIL,
-                        category: 'current', color: '0d6efd', annualRidership: 0
+                        category: 'current', scope: 'municipal', color: '0d6efd', annualRidership: 0
                     }
                 }
             }

@@ -234,7 +234,7 @@ check('a departure the service does not produce is refused, and so is a stop off
 });
 
 check('a v15 payload loads byte-identically: the migration does not invent the key', () => {
-    assert.equal(SCHEMA_VERSION, 41, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     // The chain is contiguous from v4 to the step below the current schema: a
     // missing step would strand every payload saved before it.
@@ -275,6 +275,7 @@ check('a v15 payload loads byte-identically: the migration does not invent the k
                     delete route.mode;
                     delete route.number;
                     delete route.name;
+                    delete route.scope;
                     delete route.uid;
                 }
             }

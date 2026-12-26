@@ -831,6 +831,7 @@ function metroPrepareWorkspace() {
 
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id), isEndStop: !!r.isEndStop })),
             ...(route.mode ? { mode: route.mode } : {}),
+            ...(route.scope ? { scope: route.scope } : {}),
             ...(route.number ? { number: route.number } : {}),
             ...(route.name ? { name: route.name } : {}),
         };

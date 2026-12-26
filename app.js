@@ -1,6 +1,6 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
-import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope } from './routeIdentity.js';
 import { openGeometryEditor, closeGeometryEditor, hasUnsavedTrackDraft } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
@@ -410,6 +410,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const newName = normalizeRouteNumber(document.getElementById('rs_name').value);
     const newLabel = normalizeRouteName(document.getElementById('rs_label')?.value || '');
     const newCategory = document.getElementById('rs_category').value;
+    const newScope = normalizeRouteScope(document.getElementById('rs_scope')?.value);
     const newOperator = document.getElementById('rs_operator').value;
         const newColor = document.getElementById('rs_color').value;
     // Strip # prefix so route.color is stored without it (Task 4).
@@ -436,7 +437,7 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     route.mode = requestedMode;
     route.number = newName;
     route.name = newLabel;
-    route.category = newCategory; route.color = cleanColor;
+    route.category = newCategory; route.scope = newScope; route.color = cleanColor;
     // v37: the route runs along an ordered sequence of lines. Each stop stores its line and
     // chainage. A stop farther than 40 m from every selected line stays off-line and is reported.
     applyRouteSettingsLineDraft(op, rte, route, requestedMode, previousMode);
