@@ -41,7 +41,7 @@ import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 import { normalizeSchemeLibrary } from '../schemeLibrary.js';
 import { buildCanonicalStops } from '../metroAdapter.js';
 import { renderMetro } from '../metroView.js';
-import { applyEditsToSvg } from '../schemeEditor.js';
+import { applyEditsToSvg, sheetOverflowElements } from '../schemeEditor.js';
 import { setLanguage } from '../i18n.js';
 
 const rows = document.getElementById('rows');
@@ -118,6 +118,7 @@ function cleanupAnchoredMetroEditor(debug) {
     S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
     S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
     S.directionArrows = []; S.routePills = []; S.routePillMode = false; S.endStopPills = {}; S.endStopLists = []; S.endStopListMode = false; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.sheetExtras = {}; S.selectedSheetItem = null; S.schemeCheckIssues = null; S.selectedTransferLink = null; S.selectedStop = null; S.view = null; S.editorView = null;
     S.geometryEdits = { edges: {}, removedWaypoints: [] }; S.editorGeometryMeta = null;
     S.segmentMoveMode = false; S.equalizeMode = false; S.equalizeFrom = null;
     S.selectedSegmentEdges = []; S.selectedSegmentNodes = []; S.segmentSelectionAnchor = null;
@@ -245,7 +246,10 @@ async function run() {
     const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
     const panel = doc.getElementById('tabPanel-schemes');
     if (!panel) throw new Error('index.html has no Schemes tab panel');
-    document.getElementById('schemeHost').appendChild(document.importNode(panel, true));
+    const importedPanel = document.importNode(panel, true);
+    importedPanel.classList.add('is-active');
+    importedPanel.setAttribute('aria-hidden', 'false');
+    document.getElementById('schemeHost').appendChild(importedPanel);
     mountSchemesTab();
     await wait(60);
 
@@ -560,7 +564,7 @@ async function run() {
         assert(toolbar.querySelectorAll('.scheme-editor-toolbar-group').length === 3, 'toolbar must group actions into three groups');
 
         const sectionIds = [
-            'schemeEditorSectionTools', 'schemeEditorSectionRoutes', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionChanges',
+            'schemeEditorSectionTools', 'schemeEditorSectionRoutes', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionChanges', 'schemeEditorSectionCheck',
             'schemeEditorSectionLineStyles', 'schemeEditorSectionSheet', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
         ];
         const actualSections = [...sidebar.querySelectorAll('details.scheme-editor-section')]
@@ -569,6 +573,7 @@ async function run() {
         assert(actualSections.join(',') === sectionIds.join(','), `Editor sections are ${actualSections.join(', ')}`);
         const openState = {
             schemeEditorSectionChanges: true,
+            schemeEditorSectionCheck: true,
             schemeEditorSectionSelectedStop: true,
             schemeEditorSectionRoutes: true,
             schemeEditorSectionLineStyles: false,
@@ -698,9 +703,18 @@ async function run() {
         assert(!visible('schemeTransferRow'), 'transfer options must hide');
 
         // Metro-only tools: enable by using the metro mode state, then check the exclusive picker.
+        S.mode = 'geographic';
+        document.getElementById('schemeModeSel').dispatchEvent(new Event('change', { bubbles: true }));
+        assert(!document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]').disabled, 'endStopList must be enabled in geographic mode');
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']) {
+            assert(document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must stay disabled in geographic mode`);
+        }
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
+        S.mode = 'metro';
+        document.getElementById('schemeModeSel').value = 'metro';
+        document.getElementById('schemeModeSel').dispatchEvent(new Event('change', { bubbles: true }));
         for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
@@ -2709,6 +2723,179 @@ async function run() {
             state.currentUserRole = prevRole;
             const input = document.getElementById('schemeEditorImportWorkInput');
             if (input) input.value = '';
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    await recordAsync('Sheet title block and legend are movable; filenames use the scheme name; outside items block download', async () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevPicker = window.showSaveFilePicker;
+        const picked = [];
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item, cs1 } = setupAnchoredMetroEditor(debug, { id: 'sch_extras', name: 'North Tram: 7' });
+            const titleEl = document.querySelector('#schemeEditCanvas .scheme-sheet-title');
+            const legendEl = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            assert(titleEl && legendEl, 'title block and legend draw by default in the editor');
+            const oldTitle = document.querySelector('#schemeEditCanvas #title');
+            if (oldTitle) assert(oldTitle.getAttribute('display') === 'none', 'old generated title is hidden');
+            const titleInput = document.getElementById('sheetTitleInput');
+            const showLegend = document.getElementById('sheetShowLegend');
+            assert(titleInput && showLegend, 'title and legend controls exist');
+            titleInput.value = 'Uyo Tram Map';
+            titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+            assert(S.sheetExtras.title === 'Uyo Tram Map', 'typing a title stores sheetExtras.title');
+            assert(item.edits.sheetExtras && item.edits.sheetExtras.title === 'Uyo Tram Map', 'title saves in the selection edits');
+            assert(document.querySelector('#schemeEditCanvas .scheme-sheet-title-text').textContent === 'Uyo Tram Map', 'title block shows the typed title');
+            showLegend.checked = false;
+            showLegend.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(S.sheetExtras.showLegend === false, 'unchecking legend stores showLegend false');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-sheet-legend'), 'legend leaves the canvas when hidden');
+            showLegend.checked = true;
+            showLegend.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(!S.sheetExtras.showLegend && document.querySelector('#schemeEditCanvas .scheme-sheet-legend'), 'checking legend brings it back');
+            // Drag the legend with Select.
+            const canvas = document.getElementById('schemeEditCanvas');
+            const legend = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            const lr = legend.getBoundingClientRect();
+            const lx = lr.left + lr.width / 2, ly = lr.top + lr.height / 2;
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            fire(legend, 'pointerdown', 501, lx, ly);
+            fire(canvas, 'pointermove', 501, lx + 30, ly - 20);
+            fire(canvas, 'pointerup', 501, lx + 30, ly - 20);
+            assert(S.sheetExtras.legendDx || S.sheetExtras.legendDy, 'dragging the legend stores offsets');
+            assert(item.edits.sheetExtras && (item.edits.sheetExtras.legendDx || item.edits.sheetExtras.legendDy), 'legend offset saves in the selection edits');
+            const legendAfter = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            assert(legendAfter, 'legend is redrawn after the drag');
+            // Filenames include the scheme name; the picker is aborted so no file writes.
+            window.showSaveFilePicker = async (opts) => {
+                picked.push(opts.suggestedName);
+                const err = new Error('abort'); err.name = 'AbortError'; throw err;
+            };
+            document.getElementById('schemeEditorDownloadSvg').click();
+            await wait(40);
+            document.getElementById('schemeEditorDownloadPng').click();
+            await wait(40);
+            if (picked.length !== 2) {
+                document.getElementById('schemeRunCheckBtn').click();
+                const dbgRoot = document.querySelector('#schemeEditCanvas svg');
+                const dbgOut = sheetOverflowElements(dbgRoot, S.editorBounds).map((o) => `${o.tag}.${o.cls}@${o.x.toFixed(1)},${o.y.toFixed(1)},${o.width.toFixed(1)}x${o.height.toFixed(1)}`);
+                throw new Error(`both download clicks reach the save picker while the sheet is clean (picked=${picked.length}, status=${document.getElementById('schemeEditorStatus').textContent}, check=${document.getElementById('schemeCheckList').textContent}, bounds=${JSON.stringify(S.editorBounds)}, out=${dbgOut.join(' | ')})`);
+            }
+            assert(/^North_Tram_7-\d{4}-\d{2}-\d{2}\.svg$/.test(picked[0]), `SVG filename carries the scheme name: ${picked[0]}`);
+            assert(/^North_Tram_7-\d{4}-\d{2}-\d{2}\.png$/.test(picked[1]), `PNG filename carries the scheme name: ${picked[1]}`);
+            // Put a route table outside the sheet: check panel reports it and download is blocked.
+            S.endStopLists = [{ id: 'outside_list', stopId: cs1, dx: 1.5, dy: 0.2 }];
+            debug.render();
+            const outsideTable = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            assert(outsideTable, 'the outside table is drawn');
+            document.getElementById('schemeRunCheckBtn').click();
+            const checkText = document.getElementById('schemeCheckList').textContent;
+            assert(/outside the sheet/i.test(checkText), 'Check scheme reports the item outside the sheet');
+            const locate = document.querySelector('#schemeCheckList [data-check-focus-kind]');
+            assert(locate, 'the overflow issue has a Locate button');
+            picked.length = 0;
+            document.getElementById('schemeEditorDownloadSvg').click();
+            await wait(40);
+            assert(picked.length === 0, 'SVG download does not open the save picker when an item hangs outside');
+            assert(/blocked/i.test(document.getElementById('schemeEditorStatus').textContent), 'SVG download shows the blocked status');
+            document.getElementById('schemeEditorDownloadPng').click();
+            await wait(40);
+            assert(picked.length === 0, 'PNG download does not open the save picker when an item hangs outside');
+            locate.click();
+            assert(S.editorView && (S.editorView.x !== 0 || S.editorView.y !== 0), 'Locate centres the editor view on the item');
+            return 'title/legend controls and drag save; filenames include scheme name; overflow is reported and blocks SVG and PNG download';
+        } finally {
+            window.showSaveFilePicker = prevPicker;
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Keyboard hotkeys switch tools, and arrows nudge or Delete removes the selected sheet item', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            document.activeElement?.blur?.();
+            const { cs1 } = setupAnchoredMetroEditor(debug, { id: 'sch_keys' });
+            const press = (key, opts = {}) => document.dispatchEvent(new KeyboardEvent('keydown', {
+                key, bubbles: true, cancelable: true, ...opts,
+            }));
+            press('p');
+            if (S.routePillMode !== true) {
+                const dbgPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+                throw new Error(`P turns on the mid-route pill tool (mode=${S.mode}, subview=${S.activeSubview}, panel=${dbgPanel && dbgPanel.className}, active=${document.activeElement && document.activeElement.tagName}, buttonDisabled=${document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]').disabled}, modal=${!!document.querySelector('.modal-backdrop, dialog[open]')})`);
+            }
+            const pillBtn = document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]');
+            assert(pillBtn.getAttribute('aria-keyshortcuts') === 'P' && /Shortcut: P/.test(pillBtn.title), 'tool button shows its shortcut');
+            press('Escape');
+            assert(S.routePillMode === false && S.endStopListMode === false, 'Escape returns to Select');
+            press('k');
+            assert(S.endStopListMode === true, 'K turns on the end-stop route list tool');
+            press('Escape');
+            assert(document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').getAttribute('aria-pressed') === 'true', 'Escape again keeps Select');
+            document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]').click();
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const marker = markerFor(cs1);
+            const mr = marker.getBoundingClientRect();
+            marker.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 601, clientX: mr.left + mr.width / 2, clientY: mr.top + mr.height / 2 }));
+            assert(S.endStopLists.length === 1, 'end-stop table added');
+            press('Escape');
+            const table = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const tr = table.getBoundingClientRect();
+            const tx = tr.left + tr.width / 2, ty = tr.top + tr.height / 2;
+            table.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 602, clientX: tx, clientY: ty }));
+            document.getElementById('schemeEditCanvas').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 602, clientX: tx, clientY: ty }));
+            assert(S.selectedSheetItem && S.selectedSheetItem.kind === 'endStopList', 'clicking the table selects it');
+            const beforeDx = S.endStopLists[0].dx || 0;
+            press('ArrowRight');
+            assert(Math.abs((S.endStopLists[0].dx || 0) - beforeDx) > 0, 'ArrowRight nudges the selected table');
+            const afterDx = S.endStopLists[0].dx || 0;
+            const beforeDy = S.endStopLists[0].dy || 0;
+            press('ArrowDown', { shiftKey: true });
+            assert(Math.abs((S.endStopLists[0].dy || 0) - beforeDy) > Math.abs(afterDx - beforeDx), 'Shift+Arrow moves by the larger step');
+            press('Delete');
+            assert(S.endStopLists.length === 0 && !S.selectedSheetItem, 'Delete removes the selected table');
+            document.getElementById('schemeUndoBtn').click();
+            assert(S.endStopLists.length === 1, 'Undo restores the deleted table');
+            return 'hotkeys and Escape switch tools; arrow nudge and Delete work on the selected table; Undo restores';
+        } finally {
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Refresh from workspace removes stale pills and tables and saves the result', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item } = setupAnchoredMetroEditor(debug, { id: 'sch_refresh' });
+            S.endStopPills = { gone_stop: { dx: 0.1, dy: 0 } };
+            S.endStopLists = [{ id: 'stale_list', stopId: 'gone_stop' }];
+            S.routePills = [{ id: 'stale_pill', routeId: 'gone_route', edgeId: 'e_gone', t: 0.5, x: 10, y: 10, angle: 0 }];
+            debug.saveCurrentEdits();
+            debug.render();
+            document.getElementById('schemeRefreshDataBtn').click();
+            assert(!S.endStopPills.gone_stop, 'stale end-stop pills are removed');
+            assert(S.endStopLists.length === 0, 'stale route tables are removed');
+            assert(S.routePills.length === 0, 'stale route pills are removed');
+            assert(!(item.edits.endStopLists || []).some((l) => l.id === 'stale_list'), 'saved selection drops the stale table');
+            assert(/refreshed/i.test(document.getElementById('schemeEditorStatus').textContent), 'refresh reports its result');
+            return 'stale stop and route items are dropped and saved';
+        } finally {
+            state.currentUserRole = prevRole;
             cleanupAnchoredMetroEditor(debug);
         }
     });

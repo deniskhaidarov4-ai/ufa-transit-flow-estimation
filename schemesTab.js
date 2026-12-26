@@ -52,6 +52,7 @@ import { getLayoutOptions } from './metroConfig.js';
 import { renderMetro } from './metroView.js';
 import {
     DEFAULT_LINE_STYLE_OPTIONS, LINE_STYLES, ROUTE_LINE_STYLES, sanitizeLineStyleState, sanitizeLineStyleOptions, segmentKey,
+    colorContrastRatio, readableTextColor,
 } from './schemeStyles.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
@@ -69,7 +70,8 @@ import {
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
     sanitizeRoutePills, routePillFromEdgeHit, routePillShapeForMode, renderRoutePills,
     routePillPointAtFraction, routePillFractionFromNearest,
-    sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists,
+    sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, endStopRouteIds,
+    sanitizeSheetExtras, sheetExtrasState, renderSheetExtras, sheetOverflowElements, measureSvgOverflow,
     stampChangesNewestFirst,
     normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
@@ -254,6 +256,9 @@ const S = {
     endStopListMode: false,
     endStopPills: {},            // stop key -> { dx, dy } offset of its pill group from the default place
     endStopLists: [],            // end-stop route tables: { id, stopId, dx, dy } from stop centroid to table centre
+    sheetExtras: {},             // sparse title block / legend overrides: showTitle, showLegend, title, subtitle, offsets
+    selectedSheetItem: null,     // selected draggable sheet item: { kind, id }
+    schemeCheckIssues: null,     // last "Check scheme" result
 
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
     haloWidth: DEFAULT_LINE_STYLE_OPTIONS.haloWidth,
@@ -1771,8 +1776,9 @@ async function writeSavedFile(target, blob, filename) {
 function slug() {
 
     const d = new Date().toISOString().slice(0, 10);
-
-    return `scheme-${S.mode}-${d}`;
+    const name = openSchemeItem() ? openSchemeItem().name : currentSchemeLabel();
+    const safe = String(name || 'scheme').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'scheme';
+    return `${safe}-${d}`;
 
 }
 
@@ -1807,6 +1813,7 @@ function exportEditorWork() {
         routePills: S.routePills,
         endStopPills: S.endStopPills,
         endStopLists: S.endStopLists,
+        sheetExtras: S.sheetExtras,
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1861,6 +1868,8 @@ async function importEditorWorkFile(file) {
     S.routePills = sanitizeRoutePills(edits.routePills);
     S.endStopPills = sanitizeEndStopPills(edits.endStopPills);
     S.endStopLists = sanitizeEndStopLists(edits.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(edits.sheetExtras);
+    S.selectedSheetItem = null;
     S.transferMode = false;
     S.transferFrom = null;
     S.angleAlignMode = false;
@@ -1921,7 +1930,7 @@ function markerRowsByStop(edits = S.editedMarkers) {
 }
 
 const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
-const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border', 'is-dragging'];
+const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border', 'is-dragging', 'scheme-item-selected'];
 
 function stripEditorExportMarks(svg) {
     svg.removeAttribute?.('data-sheet-width');
@@ -1981,6 +1990,7 @@ function metroSvgExport() {
     renderDirectionArrows(out.svg, S.directionArrows || []);
     renderRoutePills(out.svg, S.routePills || [], routePillOptions());
     renderEndStopLists(out.svg, S.endStopLists || [], endStopListOptions());
+    renderSheetExtras(out.svg, S.sheetExtras || {}, sheetExtrasOptions({ sheetWidth: out.width, sheetHeight: out.height }));
 
     const svg = out.svg.cloneNode(true);
 
@@ -2009,6 +2019,7 @@ function exportSvgMarkup(svgText) {
             renderDirectionArrows(root, S.directionArrows || []);
             renderRoutePills(root, S.routePills || [], routePillOptions());
             renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
+            renderSheetExtras(root, S.sheetExtras || {}, sheetExtrasOptions());
             return new XMLSerializer().serializeToString(root);
         }
     } catch (e) {
@@ -2021,13 +2032,15 @@ async function downloadSvg() {
 
     setStatus(t('ui.schemes.status06'));
 
-    let text;
+    let text, width, height;
 
     // In the Editor, export the live drawing so the file matches the canvas.
     const editorOut = editorSvgExport();
     // Otherwise render the Build scheme.
     if (editorOut) {
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${editorOut.markup}`;
+        width = editorOut.width;
+        height = editorOut.height;
     } else if (S.mode === 'metro' && S.metroGeojson) {
 
         const out = metroSvgExport();
@@ -2035,6 +2048,10 @@ async function downloadSvg() {
         if (!out) { setStatus(t('ui.schemes.status07'), true); return; }
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
+
+        width = out.width;
+
+        height = out.height;
 
     } else {
 
@@ -2044,6 +2061,16 @@ async function downloadSvg() {
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
+        width = result.bounds.width;
+
+        height = result.bounds.height;
+
+    }
+
+    const overflow = measureSvgOverflow(text, width, height);
+    if (overflow.length) {
+        setStatus(t('ui.schemes.statusOverflow', { count: overflow.length }), true);
+        return;
     }
 
     const filename = `${slug()}.svg`;
@@ -2167,6 +2194,12 @@ async function downloadPng() {
 
     }
 
+    const overflow = measureSvgOverflow(svgText, width, height);
+    if (overflow.length) {
+        setStatus(t('ui.schemes.statusOverflow', { count: overflow.length }), true);
+        return;
+    }
+
     const filename = `${slug()}.png`;
 
     // Ask the save dialog before the async rasterise, while the click is a user gesture.
@@ -2272,6 +2305,13 @@ function wireEvents() {
             revertEditorChange(revertBtn.getAttribute('data-revert-kind'), revertBtn.getAttribute('data-revert-key'));
             return;
         }
+        const focusBtn = t.closest?.('[data-check-focus-kind]');
+        if (focusBtn) {
+            focusSchemeIssue(focusBtn.getAttribute('data-check-focus-kind'), focusBtn.getAttribute('data-check-focus-key'));
+            return;
+        }
+        if (t.id === 'schemeRunCheckBtn') { runSchemeCheck(); return; }
+        if (t.id === 'schemeRefreshDataBtn') { refreshSchemeFromWorkspace(); return; }
         const toolBtn = t.closest?.('#schemeToolPicker [data-scheme-tool]');
         if (toolBtn) {
             if (!toolBtn.disabled) selectEditorTool(toolBtn.getAttribute('data-scheme-tool'));
@@ -2348,6 +2388,16 @@ function wireEvents() {
         if (!canEditScheme()) return;
         const t = e.target;
 
+        if (t.id === 'sheetShowTitle' || t.id === 'sheetShowLegend') {
+            const next = { ...(S.sheetExtras || {}) };
+            if (t.id === 'sheetShowTitle') { if (t.checked) delete next.showTitle; else next.showTitle = false; }
+            else { if (t.checked) delete next.showLegend; else next.showLegend = false; }
+            pushEditHistory();
+            S.sheetExtras = sanitizeSheetExtras(next);
+            saveCurrentEdits();
+            render();
+            return;
+        }
         if (t.dataset?.schemeEditorRoute) {
             const key = t.dataset.schemeEditorRoute;
             const row = allRouteRows().find((r) => r.key === key);
@@ -2510,7 +2560,7 @@ function wireEvents() {
         if (!canEditScheme()) return;
         if (S.activeSubview !== 'editor' || !(e.ctrlKey || e.metaKey) || e.isComposing || e.altKey) return;
         const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
-        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
         const key = String(e.key || '').toLowerCase();
         const redo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
         if (!redo && key !== 'z') return;
@@ -2531,10 +2581,15 @@ function wireEvents() {
         const keyName = String(e.key || '');
         if (keyName !== 'Delete' && keyName !== 'Backspace') return;
         const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
-        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
         const target = e.target instanceof Element ? e.target : document.activeElement;
         if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
         if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        if (S.selectedSheetItem) {
+            e.preventDefault();
+            deleteSelectedSheetItem();
+            return;
+        }
         if (S.selectedTransferLink) {
             e.preventDefault();
             deleteSelectedTransferLink();
@@ -2546,6 +2601,39 @@ function wireEvents() {
         }
     });
 
+    // Tool hotkeys, Esc to Select, and arrow-key nudge for the selected sheet item.
+    document.addEventListener('keydown', (e) => {
+        if (!canEditScheme()) return;
+        if (S.activeSubview !== 'editor' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
+        if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        const keyName = String(e.key || '');
+        if (keyName === 'Escape') {
+            if (activeEditorTool() !== 'select') {
+                selectEditorTool('select');
+                e.preventDefault();
+            } else if (S.selectedSheetItem) {
+                S.selectedSheetItem = null;
+                paintSelectedSheetItem(editorRootEl());
+                syncEditUi();
+                e.preventDefault();
+            }
+            return;
+        }
+        if (keyName.startsWith('Arrow') && S.selectedSheetItem) {
+            if (nudgeSelectedSheetItem(e)) e.preventDefault();
+            return;
+        }
+        if (keyName.length !== 1) return;
+        const tool = TOOL_KEYS[keyName.toLowerCase()];
+        if (!tool || editorToolUnavailable(tool)) return;
+        selectEditorTool(tool);
+        e.preventDefault();
+    });
+
     editorControls?.addEventListener('input', (e) => {
         const t = e.target;
         if (t?.id === 'schemeEditorRouteFilter') {
@@ -2553,6 +2641,15 @@ function wireEvents() {
             return;
         }
         if (!canEditScheme()) return;
+        if (t?.id === 'sheetTitleInput' || t?.id === 'sheetSubtitleInput') {
+            const next = { ...(S.sheetExtras || {}) };
+            if (t.id === 'sheetTitleInput') { if (t.value.trim()) next.title = t.value; else delete next.title; }
+            else { if (t.value.trim()) next.subtitle = t.value; else delete next.subtitle; }
+            S.sheetExtras = sanitizeSheetExtras(next);
+            saveCurrentEdits();
+            render();
+            return;
+        }
         if (t?.dataset?.lineStyleOption) {
             applyLineStyleOption(t.dataset.lineStyleOption, t.value);
             return;
@@ -3183,6 +3280,7 @@ function wireEvents() {
         let routePillDrag = null;
         let endStopPillDrag = null;
         let endStopListDrag = null;
+        let sheetExtrasDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
 
         // Waypoint addition mode: capture a click on a line segment before the
@@ -3521,6 +3619,8 @@ function wireEvents() {
                 const root = editorSvg();
                 const lineEl = pill ? routePillLineFor(root, pill) : null;
                 if (pill && lineEl) {
+                    S.selectedSheetItem = { kind: 'routePill', id: String(pill.id) };
+                    paintSelectedSheetItem(root);
                     routePillDrag = {
                         pointerId: e.pointerId,
                         pillId: String(pill.id),
@@ -3576,9 +3676,11 @@ function wireEvents() {
             )));
             const root = editorSvg();
             if (root) {
-                renderRoutePills(root, S.routePills, routePillOptions());
                 const mark = root.querySelector(`.scheme-route-pill[data-pill-id="${CSS.escape ? CSS.escape(routePillDrag.pillId) : routePillDrag.pillId}"]`);
-                if (mark) mark.classList.add('is-dragging');
+                if (mark) {
+                    mark.setAttribute('transform', `translate(${point.x.toFixed(2)} ${point.y.toFixed(2)}) rotate(${Number(point.angle).toFixed(2)})`);
+                    mark.classList.add('is-dragging');
+                }
             }
             e.preventDefault();
             e.stopImmediatePropagation();
@@ -3623,6 +3725,8 @@ function wireEvents() {
             const root = editorSvg();
             if (!p || !root) return;
             const sheetWidth = sheetWidthOf(root);
+            S.selectedSheetItem = { kind: 'endStopPills', id: String(key) };
+            paintSelectedSheetItem(root);
             const cur = (S.endStopPills || {})[key];
             endStopPillDrag = {
                 pointerId: e.pointerId, key, start: p, sheetWidth,
@@ -3709,6 +3813,8 @@ function wireEvents() {
                 const root = editorSvg();
                 const p = svgPointFromEvent(editorCanvas, e);
                 if (list && root && p) {
+                    S.selectedSheetItem = { kind: 'endStopList', id: String(list.id) };
+                    paintSelectedSheetItem(root);
                     const sheetWidth = sheetWidthOf(root);
                     endStopListDrag = {
                         pointerId: e.pointerId, id: String(list.id), stopId: String(list.stopId),
@@ -3727,14 +3833,14 @@ function wireEvents() {
             if (!S.endStopListMode) return;
             const markerEl = e.target?.closest?.('.metro-stop, .scheme-stop');
             if (!markerEl || !editorCanvas.contains(markerEl)) return;
-            const key = markerEl.getAttribute('data-stop-id') || markerEl.getAttribute('data-node-key') || '';
+            const key = markerEl.getAttribute('data-node-key') || markerEl.getAttribute('data-stop-id') || '';
             if (!key) return;
             const root = editorSvg();
             const name = markerDisplayName(root, key) || key;
             e.preventDefault();
             e.stopImmediatePropagation();
-            const hasSquare = typeof markerEl.querySelector === 'function' && !!markerEl.querySelector('.metro-stop-square');
-            if (!hasSquare) {
+            const hasSquare = typeof markerEl.querySelector === 'function' && !!markerEl.querySelector('.metro-stop-square, .stop-end');
+            if (!hasSquare || !endStopRouteIds(root, key).length) {
                 setStatus(t('ui.schemes.statusEndStopListNotEnd'), true);
                 return;
             }
@@ -3773,10 +3879,23 @@ function wireEvents() {
             )));
             const root = editorSvg();
             if (root) {
-                renderEndStopLists(root, S.endStopLists, endStopListOptions());
                 const moved = [...root.querySelectorAll('.scheme-end-stop-list')]
                     .find((el) => el.getAttribute('data-list-id') === endStopListDrag.id);
-                if (moved) moved.classList.add('is-dragging');
+                const pointer = [...root.querySelectorAll('.scheme-end-stop-pointer')]
+                    .find((el) => el.getAttribute('data-list-id') === endStopListDrag.id);
+                if (moved && pointer) {
+                    const w = Number(moved.getAttribute('data-table-width')) || 0;
+                    const h = Number(moved.getAttribute('data-table-height')) || 0;
+                    const stopX = Number(pointer.getAttribute('x1')) || 0;
+                    const stopY = Number(pointer.getAttribute('y1')) || 0;
+                    const cx = stopX + dx, cy = stopY + dy;
+                    moved.setAttribute('transform', `translate(${(cx - w / 2).toFixed(2)} ${(cy - h / 2).toFixed(2)})`);
+                    moved.classList.add('is-dragging');
+                    pointer.setAttribute('x2', cx.toFixed(2));
+                    pointer.setAttribute('y2', cy.toFixed(2));
+                } else {
+                    renderEndStopLists(root, S.endStopLists, endStopListOptions());
+                }
             }
             e.preventDefault();
             e.stopImmediatePropagation();
@@ -3804,6 +3923,84 @@ function wireEvents() {
                 S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((item) => (
                     String(item.id) === drag.id ? drag.original : item
                 )));
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // Movable title block and legend on the sheet. Drag them with Select.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0 || activeEditorTool() !== 'select') return;
+            const extraEl = e.target?.closest?.('.scheme-sheet-title, .scheme-sheet-legend');
+            if (!extraEl || !editorCanvas.contains(extraEl)) return;
+            const kind = extraEl.getAttribute('data-sheet-extra') === 'legend' ? 'legend' : 'title';
+            const root = editorSvg();
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!root || !p) return;
+            const state = sheetExtrasState(S.sheetExtras);
+            sheetExtrasDrag = {
+                pointerId: e.pointerId, kind, start: p,
+                startDx: kind === 'legend' ? state.legendDx : state.titleDx,
+                startDy: kind === 'legend' ? state.legendDy : state.titleDy,
+                moved: false, historyPushed: false,
+                original: { ...(S.sheetExtras || {}) },
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = sheetExtrasDrag.startDx + (p.x - sheetExtrasDrag.start.x);
+            const dy = sheetExtrasDrag.startDy + (p.y - sheetExtrasDrag.start.y);
+            if (!sheetExtrasDrag.moved && Math.hypot(dx - sheetExtrasDrag.startDx, dy - sheetExtrasDrag.startDy) <= 2) return;
+            if (!sheetExtrasDrag.historyPushed) {
+                pushEditHistory();
+                sheetExtrasDrag.historyPushed = true;
+            }
+            sheetExtrasDrag.moved = true;
+            const root = editorSvg();
+            if (!root) return;
+            const sheetWidth = sheetWidthOf(root);
+            const shareX = Math.abs(dx) < 0.01 ? 0 : offsetShareFromPx(dx, sheetWidth);
+            const shareY = Math.abs(dy) < 0.01 ? 0 : offsetShareFromPx(dy, sheetWidth);
+            const next = { ...(S.sheetExtras || {}) };
+            if (sheetExtrasDrag.kind === 'legend') {
+                if (shareX) next.legendDx = shareX; else delete next.legendDx;
+                if (shareY) next.legendDy = shareY; else delete next.legendDy;
+            } else {
+                if (shareX) next.titleDx = shareX; else delete next.titleDx;
+                if (shareY) next.titleDy = shareY; else delete next.titleDy;
+            }
+            S.sheetExtras = sanitizeSheetExtras(next);
+            renderSheetExtras(root, S.sheetExtras, sheetExtrasOptions({ sheetWidth: S.editorBounds?.width, sheetHeight: S.editorBounds?.height }));
+            const moved = [...root.querySelectorAll('[data-sheet-extra]')]
+                .find((el) => el.getAttribute('data-sheet-extra') === sheetExtrasDrag.kind);
+            if (moved) moved.classList.add('is-dragging');
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const drag = sheetExtrasDrag;
+            sheetExtrasDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                setStatus(t(drag.kind === 'legend' ? 'ui.schemes.statusLegendMoved' : 'ui.schemes.statusTitleMoved'));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const drag = sheetExtrasDrag;
+            sheetExtrasDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.sheetExtras = sanitizeSheetExtras(drag.original);
                 saveCurrentEdits();
                 renderEditorCanvas();
             }
@@ -5039,6 +5236,8 @@ function resetEditSessionState() {
     S.routeAngleMode = false;
     S.routePillMode = false;
     S.endStopListMode = false;
+    S.selectedSheetItem = null;
+    S.schemeCheckIssues = null;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.selectedWaypoints = [];
@@ -5062,6 +5261,7 @@ function applyEditorWorkFields(work) {
     S.routePills = sanitizeRoutePills(clean.routePills);
     S.endStopPills = sanitizeEndStopPills(clean.endStopPills);
     S.endStopLists = sanitizeEndStopLists(clean.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(clean.sheetExtras);
     S.nodeOrders = JSON.parse(JSON.stringify(clean.nodeOrders || {}));
     S.chainBorders = clean.chainBorders ? { ...clean.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(clean.manual || {}));
@@ -5176,6 +5376,7 @@ function currentRawEditorWork() {
         routePills: S.routePills || [],
         endStopPills: S.endStopPills || {},
         endStopLists: S.endStopLists || [],
+        sheetExtras: S.sheetExtras || {},
     };
 }
 
@@ -5237,6 +5438,7 @@ function legacyWorkForKey(key) {
         routePills: entry.routePills,
         endStopPills: entry.endStopPills,
         endStopLists: entry.endStopLists,
+        sheetExtras: entry.sheetExtras,
     });
 }
 
@@ -6121,6 +6323,40 @@ function endStopListOptions() {
     };
 }
 
+function schemeLegendItems() {
+    const keys = S.mode === 'thermometer'
+        ? (S.thermoKey ? [S.thermoKey] : [])
+        : [...(S.checked || [])];
+    const byKey = new Map(allRouteRows().map((row) => [row.key, row]));
+    const out = [];
+    for (const key of keys) {
+        const row = byKey.get(key);
+        if (!row || !row.route) continue;
+        const color = '#' + (normalizeRouteColor((S.colors && S.colors[key]) || row.route.color || '') || '0d6efd');
+        out.push({
+            routeKey: key,
+            label: routeTitle(row.route, row.name),
+            color,
+            modeText: modeLabel(normalizeMode(row.route.mode)),
+        });
+    }
+    return out;
+}
+
+function sheetExtrasOptions(extra = {}) {
+    const item = openSchemeItem();
+    const fallbackTitle = item && item.name ? item.name : currentSchemeLabel();
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        title: fallbackTitle,
+        subtitle: '',
+        date: new Date().toISOString().slice(0, 10),
+        legendItems: schemeLegendItems(),
+        ...extra,
+    };
+}
+
 function canEditRouteColor() {
     if (!canEditRole(state.currentUserRole)) return false;
     if (state.isViewingShared || state.isWorkspaceLocked) return false;
@@ -6211,6 +6447,7 @@ function editHistorySnapshot() {
         routePills: JSON.parse(JSON.stringify(S.routePills || [])),
         endStopPills: JSON.parse(JSON.stringify(S.endStopPills || {})),
         endStopLists: JSON.parse(JSON.stringify(S.endStopLists || [])),
+        sheetExtras: JSON.parse(JSON.stringify(S.sheetExtras || {})),
         colorEdits: JSON.parse(JSON.stringify(S.colorEdits || {})),
 
     };
@@ -6241,6 +6478,9 @@ function restoreEditSnapshot(snap) {
     S.routePills = sanitizeRoutePills(snap && snap.routePills);
     S.endStopPills = sanitizeEndStopPills(snap && snap.endStopPills);
     S.endStopLists = sanitizeEndStopLists(snap && snap.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(snap && snap.sheetExtras);
+    S.selectedSheetItem = null;
+    S.selectedSheetItem = null;
     const previousColorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     const targetColorEdits = snap && snap.colorEdits && typeof snap.colorEdits === 'object' ? JSON.parse(JSON.stringify(snap.colorEdits)) : {};
     const colorKeys = new Set([...Object.keys(previousColorEdits), ...Object.keys(targetColorEdits)]);
@@ -6483,6 +6723,7 @@ function selectTransferLink(id, root) {
     const next = id ? String(id) : null;
     S.selectedTransferLink = next;
     if (next) {
+        S.selectedSheetItem = null;
         S.selectedStop = null;
         S.selectedRouteMarker = null;
         S.selectedWaypoints = [];
@@ -6518,6 +6759,7 @@ function deleteSelectedTransferLink() {
 function selectSchemeStop(key, routeMarker) {
     const next = key || null;
     const changed = String(next ?? '') !== String(S.selectedStop ?? '');
+    S.selectedSheetItem = null;
     S.selectedTransferLink = null;
     S.selectedStop = next;
     if (!next || changed || routeMarker === null) S.selectedRouteMarker = null;
@@ -6536,6 +6778,7 @@ function selectSchemeStop(key, routeMarker) {
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     paintSelectedTransferLink(root);
+    paintSelectedSheetItem(root);
     syncEditUi();
 }
 
@@ -6698,7 +6941,10 @@ function resetAllEdits() {
         S.routePills = [];
         S.endStopPills = {};
         S.endStopLists = [];
+        S.sheetExtras = {};
     }
+    S.selectedSheetItem = null;
+    S.schemeCheckIssues = null;
     const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     if (Object.keys(colorEdits).length) {
         for (const [colorKey, entry] of Object.entries(colorEdits)) {
@@ -6838,6 +7084,21 @@ function collectEditorChanges() {
             detail: 'table linked to the stop centroid',
         });
     }
+    const sheetExtras = sanitizeSheetExtras(S.sheetExtras);
+    if (Object.keys(sheetExtras).length) {
+        const parts = [];
+        if (sheetExtras.showTitle === false) parts.push('title hidden');
+        if (sheetExtras.showLegend === false) parts.push('legend hidden');
+        if (sheetExtras.title) parts.push(`title "${sheetExtras.title}"`);
+        if (sheetExtras.subtitle) parts.push(`subtitle "${sheetExtras.subtitle}"`);
+        if (sheetExtras.titleDx || sheetExtras.titleDy) parts.push('title moved');
+        if (sheetExtras.legendDx || sheetExtras.legendDy) parts.push('legend moved');
+        changes.push({
+            kind: 'sheetExtras', key: 'sheetExtras',
+            label: t('ui.schemes.changeSheetExtras'),
+            detail: parts.join(' · ') || 'edited',
+        });
+    }
     return changes;
 }
 
@@ -6902,6 +7163,9 @@ function revertEditorChange(kind, key) {
         S.endStopPills = sanitizeEndStopPills(next);
     } else if (kind === 'endStopList') {
         S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).filter((list) => list.id !== k));
+        if (S.selectedSheetItem && S.selectedSheetItem.kind === 'endStopList' && String(S.selectedSheetItem.id) === k) S.selectedSheetItem = null;
+    } else if (kind === 'sheetExtras') {
+        S.sheetExtras = {};
     } else if (kind === 'color') {
         if (!revertColorEdit(k)) {
             if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
@@ -6914,6 +7178,333 @@ function revertEditorChange(kind, key) {
     saveCurrentEdits();
     render();
     setStatus(t('ui.schemes.status45'));
+}
+
+function editorRootEl() {
+    return document.querySelector('#schemeEditCanvas svg');
+}
+
+function markerKeysInRoot(root) {
+    const keys = new Set();
+    if (!root || typeof root.querySelectorAll !== 'function') return keys;
+    for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+        const key = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+        if (key) keys.add(String(key));
+    }
+    return keys;
+}
+
+function elementBox(el) {
+    if (!el) return null;
+    if (typeof el.getBBox === 'function') {
+        try {
+            const b = el.getBBox();
+            if (b && (b.width || b.height)) return { x: Number(b.x) || 0, y: Number(b.y) || 0, width: Number(b.width) || 0, height: Number(b.height) || 0 };
+        } catch (e) { /* fall back */ }
+    }
+    if (el.getAttribute && el.getAttribute('data-table-width')) {
+        const tr = /translate\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/.exec(String(el.getAttribute('transform') || ''));
+        if (tr) return {
+            x: Number(tr[1]) || 0, y: Number(tr[2]) || 0,
+            width: Number(el.getAttribute('data-table-width')) || 0,
+            height: Number(el.getAttribute('data-table-height')) || 0,
+        };
+    }
+    return null;
+}
+
+function collectSchemeIssues() {
+    const root = editorRootEl();
+    const issues = [];
+    if (!root) return issues;
+    const bounds = S.editorBounds || {
+        x: 0, y: 0, width: sheetWidthOf(root),
+        height: Number(root.getAttribute('height')) || Number(root.getAttribute('viewBox')?.split(/\s+/)[3]) || 1,
+    };
+    const add = (type, message, focusKind = null, focusKey = null) => {
+        issues.push({ id: `${type}:${focusKey || ''}:${issues.length}`, type, message, focusKind, focusKey: focusKey == null ? null : String(focusKey) });
+    };
+    const overflow = sheetOverflowElements(root, bounds);
+    if (overflow.length) add('overflow', t('ui.schemes.issueOverflow', { count: overflow.length }), 'overflow', '0');
+    const keys = markerKeysInRoot(root);
+    const nameOf = (key) => markerDisplayName(root, key) || shortId(key);
+
+    const tables = [];
+    for (const el of root.querySelectorAll('.scheme-end-stop-list')) {
+        const box = elementBox(el);
+        if (box) tables.push({ el, box, id: el.getAttribute('data-list-id') || '' });
+    }
+    for (let i = 0; i < tables.length; i++) {
+        for (let j = i + 1; j < tables.length; j++) {
+            const a = tables[i], b = tables[j];
+            const ox = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - Math.max(a.box.x, b.box.x);
+            const oy = Math.min(a.box.y + a.box.height, b.box.y + b.box.height) - Math.max(a.box.y, b.box.y);
+            if (ox > 1 && oy > 1) {
+                const nameA = markerDisplayName(root, a.el.getAttribute('data-stop-id')) || a.id;
+                const nameB = markerDisplayName(root, b.el.getAttribute('data-stop-id')) || b.id;
+                add('overlap', t('ui.schemes.issueTableOverlap', { a: nameA, b: nameB }), 'list', b.id);
+            }
+        }
+    }
+
+    for (const list of S.endStopLists || []) {
+        const stopKey = String(list.stopId);
+        const name = nameOf(stopKey);
+        if (!keys.has(stopKey)) {
+            add('missingStopList', t('ui.schemes.issueMissingStopList', { name }), null, null);
+            continue;
+        }
+        const routeIds = endStopRouteIds(root, stopKey);
+        if (!routeIds.length) {
+            add('emptyList', t('ui.schemes.issueEmptyList', { name }), 'list', list.id);
+            continue;
+        }
+        for (const rid of routeIds) {
+            const info = routePillInfo(rid);
+            if (!info) add('missingListRoute', t('ui.schemes.issueMissingListRoute', { name, route: shortId(rid) }), 'list', list.id);
+            else if (!info.name) add('emptyRouteName', t('ui.schemes.issueEmptyRouteName', { name, route: info.label || shortId(rid) }), 'list', list.id);
+        }
+    }
+    for (const key of Object.keys(S.endStopPills || {})) {
+        if (!keys.has(String(key))) add('missingStopPills', t('ui.schemes.issueMissingEndPills', { name: shortId(key) }));
+    }
+    for (const pill of S.routePills || []) {
+        if (!routePillInfo(pill.routeId)) {
+            add('missingRoutePill', t('ui.schemes.issueMissingRoutePill', { route: shortId(pill.routeId), name: nameOf(pill.from) }), 'pill', pill.id);
+        }
+    }
+    const item = openSchemeItem();
+    const missingRefs = item && Array.isArray(item.routeRefs) ? item.routeRefs.filter((ref) => !schemeRefExists(ref)) : [];
+    if (missingRefs.length) add('missingRefs', t(missingRefs.length === 1 ? 'ui.schemes.issueMissingRefOne' : 'ui.schemes.issueMissingRefMany', { count: missingRefs.length }));
+    if (S.mode !== 'thermometer') {
+        const missingSelected = [...(S.checked || [])].filter((key) => !routeBySchemeKey(key));
+        if (missingSelected.length) add('missingSelected', t('ui.schemes.issueMissingSelected', { count: missingSelected.length }));
+    }
+    const seenContrast = new Set();
+    for (const it of schemeLegendItems()) {
+        if (seenContrast.has(it.routeKey)) continue;
+        seenContrast.add(it.routeKey);
+        const ratio = colorContrastRatio(it.color, '#ffffff');
+        if (ratio < 2) add('contrast', t('ui.schemes.issueContrast', { route: it.label, ratio: ratio.toFixed(1) }));
+    }
+    return issues;
+}
+
+function renderSchemeCheckList() {
+    const host = document.getElementById('schemeCheckList');
+    if (!host) return;
+    const issues = Array.isArray(S.schemeCheckIssues) ? S.schemeCheckIssues : null;
+    if (!issues) {
+        host.innerHTML = `<div class="scheme-note">${esc(t('ui.schemes.checkHint'))}</div>`;
+        return;
+    }
+    if (!issues.length) {
+        host.innerHTML = `<div class="scheme-note">${esc(t('ui.schemes.checkClean'))}</div>`;
+        return;
+    }
+    host.innerHTML = issues.map((issue) => `<div class="scheme-change-row">`
+        + `<div class="scheme-change-text"><b>${esc(issue.message)}</b></div>`
+        + (issue.focusKind ? `<button type="button" class="scenario-btn" data-check-focus-kind="${esc(issue.focusKind)}" data-check-focus-key="${esc(issue.focusKey || '')}">${esc(t('ui.schemes.checkLocate'))}</button>` : '')
+        + `</div>`).join('');
+}
+
+function runSchemeCheck() {
+    if (!canEditScheme()) return;
+    S.schemeCheckIssues = collectSchemeIssues();
+    renderSchemeCheckList();
+    const n = S.schemeCheckIssues.length;
+    setStatus(n ? t('ui.schemes.statusCheckFound', { count: n }) : t('ui.schemes.statusCheckClean'), n > 0);
+}
+
+function screenBoxInRoot(root, el) {
+    if (!root || !el) return null;
+    try {
+        if (typeof el.getBoundingClientRect === 'function' && typeof root.getScreenCTM === 'function') {
+            const ctm = root.getScreenCTM();
+            const inv = ctm && typeof ctm.inverse === 'function' ? ctm.inverse() : null;
+            if (inv) {
+                const r = el.getBoundingClientRect();
+                const corners = [[r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]];
+                let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+                for (const [px, py] of corners) {
+                    const x = inv.a * px + inv.c * py + inv.e;
+                    const y = inv.b * px + inv.d * py + inv.f;
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+                if (maxX > minX || maxY > minY) return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+            }
+        }
+    } catch (e) { /* fall back */ }
+    return elementBox(el);
+}
+
+function focusSchemeIssue(kind, key) {
+    const root = editorRootEl();
+    if (!root || !kind) return;
+    let el = null;
+    if (kind === 'marker') {
+        el = [...root.querySelectorAll('.scheme-stop, .metro-stop')]
+            .find((node) => (node.getAttribute('data-node-key') || node.getAttribute('data-stop-id') || '') === String(key)) || null;
+    } else if (kind === 'list') {
+        el = [...root.querySelectorAll('.scheme-end-stop-list')]
+            .find((node) => node.getAttribute('data-list-id') === String(key)) || null;
+    } else if (kind === 'pill') {
+        el = [...root.querySelectorAll('.scheme-route-pill')]
+            .find((node) => node.getAttribute('data-pill-id') === String(key)) || null;
+    } else if (kind === 'extra') {
+        el = [...root.querySelectorAll('[data-sheet-extra]')]
+            .find((node) => node.getAttribute('data-sheet-extra') === String(key)) || null;
+    } else if (kind === 'overflow') {
+        const bounds = S.editorBounds || { x: 0, y: 0, width: sheetWidthOf(root), height: Number(root.getAttribute('height')) || 1 };
+        const overflow = sheetOverflowElements(root, bounds);
+        const hit = overflow[Number(key) || 0];
+        el = hit && hit.node ? hit.node : null;
+        if (el) {
+            const b = screenBoxInRoot(root, el);
+            if (b) {
+                const view = S.editorView || { x: 0, y: 0, w: bounds.width, h: bounds.height };
+                S.editorView = { x: b.x + b.width / 2 - view.w / 2, y: b.y + b.height / 2 - view.h / 2, w: view.w, h: view.h };
+                applyEditorView();
+                setStatus(t('ui.schemes.statusCheckLocated'));
+                return;
+            }
+        }
+    }
+    const box = elementBox(el);
+    if (!box) return;
+    const bounds = S.editorBounds || { x: 0, y: 0, width: sheetWidthOf(root), height: Number(root.getAttribute('height')) || 1 };
+    const view = S.editorView || { x: 0, y: 0, w: bounds.width, h: bounds.height };
+    S.editorView = { x: box.x + box.width / 2 - view.w / 2, y: box.y + box.height / 2 - view.h / 2, w: view.w, h: view.h };
+    applyEditorView();
+    if (kind === 'marker') selectSchemeStop(String(key));
+    setStatus(t('ui.schemes.statusCheckLocated'));
+}
+
+function refreshSchemeFromWorkspace() {
+    if (!canEditScheme()) return;
+    const root = editorRootEl();
+    if (!root) return;
+    const keys = markerKeysInRoot(root);
+    const nextEndStopPills = {};
+    for (const [key, value] of Object.entries(S.endStopPills || {})) {
+        if (keys.has(String(key))) nextEndStopPills[key] = value;
+    }
+    const nextEndStopLists = (S.endStopLists || []).filter((list) => {
+        if (!keys.has(String(list.stopId))) return false;
+        return endStopRouteIds(root, String(list.stopId)).some((rid) => routeBySchemeKey(rid));
+    });
+    const nextRoutePills = (S.routePills || []).filter((pill) => !!routeBySchemeKey(pill.routeId));
+    const removed = (Object.keys(S.endStopPills || {}).length - Object.keys(nextEndStopPills).length)
+        + ((S.endStopLists || []).length - nextEndStopLists.length)
+        + ((S.routePills || []).length - nextRoutePills.length);
+    const item = openSchemeItem();
+    if (removed) {
+        pushEditHistory();
+        S.endStopPills = sanitizeEndStopPills(nextEndStopPills);
+        S.endStopLists = sanitizeEndStopLists(nextEndStopLists);
+        S.routePills = sanitizeRoutePills(nextRoutePills);
+        S.selectedSheetItem = null;
+    }
+    if (item) item.routeRefs = refreshedSchemeRouteRefs(item.routeRefs);
+    saveCurrentEdits();
+    render();
+    S.schemeCheckIssues = collectSchemeIssues();
+    renderSchemeCheckList();
+    setStatus(t(removed ? 'ui.schemes.statusRefreshedRemoved' : 'ui.schemes.statusRefreshed', { count: removed }));
+}
+
+function deleteSelectedSheetItem() {
+    if (!canEditScheme()) return false;
+    const item = S.selectedSheetItem;
+    if (!item) return false;
+    const id = String(item.id || '');
+    let changed = false;
+    if (item.kind === 'endStopList') {
+        const next = (S.endStopLists || []).filter((list) => String(list.id) !== id);
+        changed = next.length !== (S.endStopLists || []).length;
+        if (changed) pushEditHistory();
+        S.endStopLists = sanitizeEndStopLists(next);
+    } else if (item.kind === 'routePill') {
+        const next = (S.routePills || []).filter((pill) => String(pill.id) !== id);
+        changed = next.length !== (S.routePills || []).length;
+        if (changed) pushEditHistory();
+        S.routePills = sanitizeRoutePills(next);
+    } else if (item.kind === 'endStopPills') {
+        if (S.endStopPills && Object.prototype.hasOwnProperty.call(S.endStopPills, id)) {
+            pushEditHistory();
+            const next = { ...(S.endStopPills || {}) };
+            delete next[id];
+            S.endStopPills = sanitizeEndStopPills(next);
+            changed = true;
+        }
+    }
+    if (!changed) { S.selectedSheetItem = null; return false; }
+    S.selectedSheetItem = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.statusItemDeleted'));
+    return true;
+}
+
+function nudgeSelectedSheetItem(e) {
+    const item = S.selectedSheetItem;
+    if (!item) return false;
+    const root = editorRootEl();
+    if (!root) return false;
+    const step = e.shiftKey ? 10 : 1;
+    const key = String(e.key || '');
+    const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+    const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+    if (!dx && !dy) return false;
+    const id = String(item.id || '');
+    const sheetWidth = sheetWidthOf(root);
+    if (item.kind === 'endStopList' || item.kind === 'endStopPills') {
+        pushEditHistory();
+        if (item.kind === 'endStopList') {
+            const list = (S.endStopLists || []).find((row) => String(row.id) === id);
+            if (!list) { S.editHistory.undo.pop(); return false; }
+            const nextDx = offsetPxFromShare(list.dx, sheetWidth) + dx;
+            const nextDy = offsetPxFromShare(list.dy, sheetWidth) + dy;
+            S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((row) => (
+                String(row.id) === id ? { ...row, dx: offsetShareFromPx(nextDx, sheetWidth), dy: offsetShareFromPx(nextDy, sheetWidth) } : row
+            )));
+        } else {
+            const cur = (S.endStopPills || {})[id];
+            if (!cur) { S.editHistory.undo.pop(); return false; }
+            const nextDx = offsetPxFromShare(cur.dx, sheetWidth) + dx;
+            const nextDy = offsetPxFromShare(cur.dy, sheetWidth) + dy;
+            const next = { ...(S.endStopPills || {}) };
+            const shareX = Math.abs(nextDx) < 0.01 ? 0 : offsetShareFromPx(nextDx, sheetWidth);
+            const shareY = Math.abs(nextDy) < 0.01 ? 0 : offsetShareFromPx(nextDy, sheetWidth);
+            if (shareX || shareY) next[id] = { dx: shareX, dy: shareY }; else delete next[id];
+            S.endStopPills = sanitizeEndStopPills(next);
+        }
+    } else if (item.kind === 'routePill') {
+        const pill = (S.routePills || []).find((row) => String(row.id) === id);
+        if (!pill) return false;
+        const lineEl = [...root.querySelectorAll('polyline.metro-edge')]
+            .find((el) => String(el.getAttribute('data-route-id') || '') === String(pill.routeId)
+                && String(el.getAttribute('data-edge-id') || '') === String(pill.edgeId));
+        if (!lineEl) return false;
+        const pts = editorPolylinePoints(lineEl);
+        const total = pts.slice(1).reduce((sum, p, i) => sum + Math.hypot(p.x - pts[i].x, p.y - pts[i].y), 0);
+        if (!(total > 1e-6)) return false;
+        const delta = (dx || dy) > 0 ? step : -step;
+        const t = Math.max(0, Math.min(1, Number(pill.t || 0) + delta / total));
+        const point = routePillPointAtFraction(pts, t);
+        if (!point) return false;
+        pushEditHistory();
+        S.routePills = sanitizeRoutePills((S.routePills || []).map((row) => (
+            String(row.id) === id ? { ...row, t, x: point.x, y: point.y, angle: point.angle } : row
+        )));
+    } else {
+        return false;
+    }
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.statusItemNudged'));
+    return true;
 }
 
 function deleteWaypointsFromSelection() {
@@ -7041,6 +7632,27 @@ function applyEditorView() {
     svg.setAttribute('viewBox', `${S.editorView.x} ${S.editorView.y} ${S.editorView.w} ${S.editorView.h}`);
 }
 
+function paintSelectedSheetItem(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.scheme-end-stop-list, .scheme-route-pill, .metro-route-pills, .scheme-sheet-title, .scheme-sheet-legend')) {
+        el.classList.remove('scheme-item-selected');
+    }
+    const item = S.selectedSheetItem;
+    if (!item) return;
+    let el = null;
+    if (item.kind === 'endStopList') {
+        el = [...root.querySelectorAll('.scheme-end-stop-list')]
+            .find((node) => node.getAttribute('data-list-id') === String(item.id)) || null;
+    } else if (item.kind === 'routePill') {
+        el = [...root.querySelectorAll('.scheme-route-pill')]
+            .find((node) => node.getAttribute('data-pill-id') === String(item.id)) || null;
+    } else if (item.kind === 'endStopPills') {
+        el = [...root.querySelectorAll('.metro-route-pills')]
+            .find((node) => (node.getAttribute('data-stop-id') || node.getAttribute('data-node-key') || '') === String(item.id)) || null;
+    }
+    if (el) el.classList.add('scheme-item-selected');
+}
+
 function applyOctilinearGeometry({ history = true, render = true } = {}) {
     if (!canEditScheme()) return '';
     const root = document.querySelector('#schemeEditCanvas svg');
@@ -7095,6 +7707,7 @@ function finishEditorCanvas(root, bounds) {
     renderDirectionArrows(root, S.directionArrows || []);
     renderRoutePills(root, S.routePills || [], routePillOptions());
     renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
+    renderSheetExtras(root, S.sheetExtras || {}, sheetExtrasOptions({ sheetWidth: bounds.width, sheetHeight: bounds.height }));
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     paintSegmentSelection(root);
@@ -7102,6 +7715,7 @@ function finishEditorCanvas(root, bounds) {
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
     installEditorGrid(root);
+    paintSelectedSheetItem(root);
 }
 
 function renderEditorCanvas() {
@@ -7166,7 +7780,9 @@ function renderEditorCanvasBody() {
 }
 
 const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList'];
-const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList']);
+const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']);
+const TOOL_HOTKEYS = { select: 'v', waypoint: 'w', segment: 'm', equalize: 'e', reorder: 'r', transfer: 't', arrows: 'd', angle: 'a', routeAngle: 'l', routePill: 'p', endStopList: 'k' };
+const TOOL_KEYS = Object.fromEntries(Object.entries(TOOL_HOTKEYS).map(([tool, key]) => [key, tool]));
 
 function editorToolUnavailable(toolId) {
     if (METRO_ONLY_EDITOR_TOOLS.has(toolId)) return S.mode !== 'metro';
@@ -7198,6 +7814,11 @@ function selectEditorTool(tool) {
         S.segmentSelectionAnchor = null;
     }
     if (next !== 'equalize') S.equalizeFrom = null;
+    if (next !== 'select' && S.selectedSheetItem) {
+        S.selectedSheetItem = null;
+        const currentRoot = document.querySelector('#schemeEditCanvas svg');
+        if (currentRoot) paintSelectedSheetItem(currentRoot);
+    }
     S.waypointAddMode = next === 'waypoint';
     S.segmentMoveMode = next === 'segment';
     S.equalizeMode = next === 'equalize';
@@ -7265,7 +7886,9 @@ function syncEditUi() {
         const toolId = btn.getAttribute('data-scheme-tool') || 'select';
         const unavailable = editorToolUnavailable(toolId);
         btn.disabled = unavailable;
-        btn.title = unavailable ? t('ui.schemes.toolUnavailable') : '';
+        const hotkey = TOOL_HOTKEYS[toolId] ? TOOL_HOTKEYS[toolId].toUpperCase() : '';
+        btn.title = unavailable ? t('ui.schemes.toolUnavailable') : (hotkey ? t('ui.schemes.toolHotkey', { key: hotkey }) : '');
+        if (hotkey) btn.setAttribute('aria-keyshortcuts', hotkey); else btn.removeAttribute('aria-keyshortcuts');
         const active = toolId === editorTool;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -7359,6 +7982,16 @@ function syncEditUi() {
             el.classList.toggle('edit-transfer-from', !!S.transferFrom && String(k) === String(S.transferFrom));
         }
     }
+    const extraState = sheetExtrasState(S.sheetExtras);
+    const sheetTitleInput = document.getElementById('sheetTitleInput');
+    const sheetSubtitleInput = document.getElementById('sheetSubtitleInput');
+    const sheetShowTitle = document.getElementById('sheetShowTitle');
+    const sheetShowLegend = document.getElementById('sheetShowLegend');
+    if (sheetTitleInput) sheetTitleInput.value = extraState.title;
+    if (sheetSubtitleInput) sheetSubtitleInput.value = extraState.subtitle;
+    if (sheetShowTitle) sheetShowTitle.checked = extraState.showTitle;
+    if (sheetShowLegend) sheetShowLegend.checked = extraState.showLegend;
+    if (S.schemeCheckIssues !== null) renderSchemeCheckList();
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const alignToggle = document.getElementById('schemeAlignEnabled');

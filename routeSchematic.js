@@ -7,7 +7,7 @@
 // utils.js imports the state hub, and a pure module must not pull it in.
 
 import { getDistance, getMercatorY } from './geo.js';
-import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, segmentKey } from './schemeStyles.js';
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, segmentKey, readableTextColor } from './schemeStyles.js';
 import { routeTitle } from './routeIdentity.js';
 
 export const MERGE_MAX_KM = 1.0;
@@ -516,7 +516,7 @@ function badge(x, y, text, fill, o) {
 function stopGroup(node, o, extra = '') {
     const manual = (o.manual && o.manual[node.key]) || {};
     const r = node.radius || 5;
-    let s = `<g class="scheme-stop" data-node-key="${esc(node.key)}" data-stop-id="${esc(node.stopId || '')}" data-stop-ids="${esc((node.stopIds || [node.stopId || '']).join(','))}">`;
+    let s = `<g class="scheme-stop" data-node-key="${esc(node.key)}" data-stop-id="${esc(node.stopId || '')}" data-stop-name="${esc(node.label || '')}" data-end-routes="${esc(JSON.stringify(node.endRouteKeys || []))}" data-stop-ids="${esc((node.stopIds || [node.stopId || '']).join(','))}">`;
     if (manual.highlight || node.highlight) s += `<circle cx="${num(node.x)}" cy="${num(node.y)}" r="${num(r + 7)}" fill="none" stroke="#e03131" stroke-width="2.5"/>`;
     const fill = esc(node.fill || '#fff');
     if (node.bundleSpan && node.bundleSpan > 0 && !node.isEnd && !node.isHub && o.showMarks.interchange) {
@@ -821,7 +821,8 @@ function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
     entries.forEach((e, i) => {
         const w = widths[i];
         const text = String(e.name || '');
-        s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, ''))}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="#fff" font-weight="700">${esc(text)}</text></g>`;
+        const fill = e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, '');
+        s += `<g class="route-pill"><rect x="${num(x)}" y="${num(n.y + 14)}" width="${num(w)}" height="${num(pillH)}" rx="4" fill="${esc(fill)}"/><text x="${num(x + w / 2)}" y="${num(n.y + 14 + pillH * 0.72)}" text-anchor="middle" font-size="${num(fontPx)}" fill="${esc(readableTextColor(fill))}" font-weight="700">${esc(text)}</text></g>`;
         x += w + gap;
     });
     s += '</g>';
@@ -830,11 +831,12 @@ function routePillsSvg(n, routeKeys, list, pillH, fontPx) {
 // An end stop of a multi-route scheme names the routes that finish there. The
 // number is a ROUTE PILL, not part of the stop name: the name stays the name.
 function markEndRoutes(nodes, list) {
-    if (!list || list.length < 2) return;
     for (const n of nodes) {
         if (!n.isEnd) continue;
-        const entries = list.filter((e) => (n.routeKeys || []).includes(e.key));
-        if (entries.length) n.endRoutes = entries;
+        const entries = (list || []).filter((e) => (n.routeKeys || []).includes(e.key));
+        if (!entries.length) continue;
+        n.endRouteKeys = entries.map((e) => e.key);
+        if ((list || []).length >= 2) n.endRoutes = entries;
     }
 }
 function pillWidth(name, pillH) { return Math.max(pillH + 2, 7 + String(name || '').length * 5.5); }
@@ -860,8 +862,9 @@ function addEndPills(placements, nodes, list, o) {
         n.endRoutes.forEach((e, i) => {
             const w = widths[i];
             const top = p.y - pillH + pillFs * 0.28;
-            s += `<rect class="route-pill" x="${num(x)}" y="${num(top)}" width="${num(w)}" height="${num(pillH)}" rx="${num(pillH / 2)}" fill="${esc(e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, ''))}"/>`
-                + `<text x="${num(x + w / 2)}" y="${num(top + pillH * 0.74)}" text-anchor="middle" font-size="${num(pillFs)}" fill="#fff" font-weight="700" ${fontFamilyAttr(o)}>${esc(e.name || e.key)}</text>`;
+            const fill = e.color && String(e.color).startsWith('#') ? e.color : '#' + String(e.color || '0d6efd').replace(/^#/, '');
+            s += `<rect class="route-pill" x="${num(x)}" y="${num(top)}" width="${num(w)}" height="${num(pillH)}" rx="${num(pillH / 2)}" fill="${esc(fill)}"/>`
+                + `<text x="${num(x + w / 2)}" y="${num(top + pillH * 0.74)}" text-anchor="middle" font-size="${num(pillFs)}" fill="${esc(readableTextColor(fill))}" font-weight="700" ${fontFamilyAttr(o)}>${esc(e.name || e.key)}</text>`;
             x += w + gap;
         });
         s += '</g>';

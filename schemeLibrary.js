@@ -360,6 +360,7 @@ export function mergeEditorWorkEdits(masterRaw, overrideRaw) {
         routePills: mergeByItemId(base.routePills, over.routePills),
         endStopPills: { ...base.endStopPills, ...over.endStopPills },
         endStopLists: mergeByItemId(base.endStopLists, over.endStopLists),
+        sheetExtras: { ...base.sheetExtras, ...over.sheetExtras },
     });
 }
 
@@ -390,6 +391,7 @@ export function editorWorkOverride(fullRaw, masterRaw) {
         routePills: diffByItemId(full.routePills, base.routePills),
         endStopPills: diffEditMap(full.endStopPills, base.endStopPills),
         endStopLists: diffByItemId(full.endStopLists, base.endStopLists),
+        sheetExtras: diffEditMap(full.sheetExtras, base.sheetExtras),
     });
 }
 

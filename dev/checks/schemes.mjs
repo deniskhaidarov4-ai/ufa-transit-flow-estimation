@@ -12,7 +12,8 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
+const { colorContrastRatio, readableTextColor } = await import('../../schemeStyles.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, endStopRouteIds, sanitizeSheetExtras, sheetExtrasState, renderSheetExtras, sheetOverflowElements, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid, capsuleConnectedCells } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -3445,6 +3446,128 @@ check('scheme editor: end-stop pills are independent and end-stop route lists li
     applyEditsToSvg(pillRoot, {}, { sheetWidth: 1000, endStopPills: { S: { dx: 0.05, dy: -0.02 } } });
     assert.equal(pillGroup.getAttribute('transform'), 'translate(50 -20)', 'end-stop pill offset moves the pill group');
     return 'pill offsets, one table per stop, heading/mode/pill/name rows, gray pointer to centroid, table stays linked when dragged';
+});
+
+check('readable pill contrast helpers pick light or dark text and flag pale colours', () => {
+    assert.ok(Math.abs(colorContrastRatio('#000000', '#ffffff') - 21) < 0.01, 'black on white is 21:1');
+    assert.equal(readableTextColor('#ffd43b'), '#111111', 'yellow fill gets dark text');
+    assert.equal(readableTextColor('#0d6efd'), '#ffffff', 'strong blue fill gets white text');
+    assert.ok(colorContrastRatio('#ffd43b', '#ffffff') < 2, 'pale yellow on white is flagged');
+    return 'WCAG ratio and readableTextColor choose light or dark pill text';
+});
+
+check('scheme editor: sheet extras sanitize sparse values and merge by selection', () => {
+    const sanitized = sanitizeSheetExtras({
+        showTitle: false, showLegend: true, title: '  Ufa tram  ', subtitle: '  Night  ',
+        titleDx: 0.1, titleDy: -0.2, legendDx: 0, legendDy: 0.3,
+    });
+    assert.deepEqual(sanitized, {
+        showTitle: false, title: 'Ufa tram', subtitle: 'Night', titleDx: 0.1, titleDy: -0.2, legendDy: 0.3,
+    }, 'only non-default sparse values are stored');
+    const state = sheetExtrasState(sanitized);
+    assert.equal(state.showTitle, false, 'stored false hides the title');
+    assert.equal(state.showLegend, true, 'legend is shown by default');
+    assert.equal(state.title, 'Ufa tram', 'title survives state conversion');
+    const merged = mergeEditorWorkEdits({ sheetExtras: { title: 'Master', showLegend: false } }, { sheetExtras: { title: 'Child', titleDx: 0.2 } });
+    assert.equal(merged.sheetExtras.title, 'Child', 'selection title overrides the master');
+    assert.equal(merged.sheetExtras.showLegend, false, 'master false survives a partial override');
+    assert.equal(merged.sheetExtras.titleDx, 0.2, 'selection offset is kept');
+    const over = editorWorkOverride({ sheetExtras: { title: 'Child', showLegend: false } }, { sheetExtras: { title: 'Master', showLegend: false } });
+    assert.deepEqual(over.sheetExtras, { title: 'Child' }, 'override stores only the difference from the master');
+    return 'sparse sanitize, defaults, merge and override';
+});
+
+check('scheme editor: sheet title block and legend render on the sheet', () => {
+    const makeNode = (tag) => {
+        const n = {
+            tagName: tag, attrs: {}, classes: [], children: [], parentNode: null, textContent: '',
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.classes = String(v).split(/\s+/).filter(Boolean); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+            removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
+            get firstChild() { return this.children[0] || null; },
+        };
+        return n;
+    };
+    const doc = { createElementNS: (_ns, tag) => makeNode(tag) };
+    const oldTitle = makeNode('g'); oldTitle.setAttribute('id', 'title');
+    const oldLegend = makeNode('g'); oldLegend.setAttribute('id', 'legend');
+    const root = makeNode('svg');
+    root.ownerDocument = doc;
+    root.setAttribute('viewBox', '0 0 1000 600');
+    let extrasLayer = null;
+    root.querySelector = (sel) => (sel === '.scheme-sheet-extras' ? extrasLayer : null);
+    const baseAppend = root.appendChild.bind(root);
+    root.appendChild = (child) => {
+        if (child.classes && child.classes.includes('scheme-sheet-extras')) extrasLayer = child;
+        return baseAppend(child);
+    };
+    root.querySelectorAll = (sel) => {
+        if (sel === '#title, #legend') return [oldTitle, oldLegend];
+        return [];
+    };
+    const layer = renderSheetExtras(root, { title: 'Ufa', subtitle: 'Tram', titleDx: 0.05, legendDy: -0.1 }, {
+        sheetWidth: 1000, sheetHeight: 600, fontSize: 13, fontFamily: 'Golos Text',
+        date: '26.12.2026', legendItems: [{ routeKey: 'Op||1', label: '1', color: '#0d6efd', modeText: 'Tram' }],
+    });
+    assert.ok(layer && layer.classes.includes('scheme-sheet-extras'), 'extras layer is added');
+    assert.equal(oldTitle.getAttribute('display'), 'none', 'old generated title is hidden');
+    assert.equal(oldLegend.getAttribute('display'), 'none', 'old generated legend is hidden');
+    const title = layer.children.find((c) => c.classes.includes('scheme-sheet-title'));
+    const legend = layer.children.find((c) => c.classes.includes('scheme-sheet-legend'));
+    assert.ok(title && legend, 'title block and legend groups exist');
+    const titleText = title.children.filter((c) => c.tagName === 'text').map((c) => c.textContent);
+    assert.deepEqual(titleText, ['Ufa', 'Tram', '26.12.2026'], 'title block shows title, subtitle and date');
+    const card = title.children[0];
+    assert.equal(card.getAttribute('fill'), '#ffffff', 'title card is opaque white');
+    assert.ok(Math.abs(Number(card.getAttribute('x')) - 66) < 0.01, 'title offset uses the sheet width share');
+    const legendText = legend.children.filter((c) => c.tagName === 'text').map((c) => c.textContent);
+    assert.deepEqual(legendText, ['1 · Tram'], 'legend shows route label and mode');
+    const swatch = legend.children.find((c) => c.tagName === 'rect' && c.getAttribute('fill') === '#0d6efd');
+    assert.ok(swatch, 'legend row has a route colour swatch');
+    // Hidden extras are not drawn.
+    renderSheetExtras(root, { showTitle: false, showLegend: false }, { sheetWidth: 1000, sheetHeight: 600, legendItems: [{ label: '1', color: '#0d6efd' }] });
+    assert.equal(layer.children.length, 0, 'showTitle/showLegend false leave no cards');
+    return 'title, subtitle, date, legend row, opaque cards, offsets and hiding';
+});
+
+check('scheme editor: geographic end-stop rows read data-end-routes', () => {
+    const marker = {
+        attrs: { 'data-stop-id': 'G', 'data-end-routes': JSON.stringify(['Op||1', 'Op||2', 'Op||1']) },
+        getAttribute(k) { return this.attrs[k] == null ? null : String(this.attrs[k]); },
+        querySelectorAll: () => [],
+    };
+    const root = {
+        querySelectorAll: (sel) => (sel === '.scheme-stop, .metro-stop' ? [marker] : []),
+        querySelector: () => null,
+    };
+    assert.deepEqual(endStopRouteIds(root, 'G'), ['Op||1', 'Op||2'], 'unique route keys come from the geographic marker');
+    return 'geographic markers list their ending routes';
+});
+
+check('scheme editor: sheetOverflowElements reports visible items outside the sheet', () => {
+    const el = (box, attrs = {}, classes = []) => ({
+        tagName: 'rect', attrs, classes, parentNode: null,
+        getAttribute(k) { return this.attrs[k] == null ? null : String(this.attrs[k]); },
+        getBBox() { return box; },
+    });
+    const inside = el({ x: 10, y: 10, width: 50, height: 20 }, {}, ['scheme-end-stop-card']);
+    const hanging = el({ x: 950, y: 10, width: 100, height: 20 }, { class: 'scheme-end-stop-card' });
+    const hidden = el({ x: 900, y: 900, width: 10, height: 10 }, { display: 'none' }, ['scheme-end-stop-card']);
+    const background = el({ x: -50, y: -50, width: 2000, height: 2000 }, { id: 'background' });
+    background.id = 'background';
+    background.matches = (sel) => sel.includes('#background');
+    const skip = el({ x: 2000, y: 2000, width: 10, height: 10 }, {}, ['metro-waypoint']);
+    skip.matches = (sel) => sel.includes('.metro-waypoint');
+    const root = {
+        querySelectorAll: (sel) => (sel.includes('path') ? [inside, hanging, hidden, background, skip] : []),
+    };
+    const out = sheetOverflowElements(root, { x: 0, y: 0, width: 1000, height: 600 });
+    assert.equal(out.length, 1, 'only the visible item outside the sheet is reported');
+    assert.equal(out[0].x, 950, 'reported item keeps its box');
+    assert.deepEqual(sheetOverflowElements(root, { x: 0, y: 0, width: 1200, height: 600 }), [], 'a wider sheet has no overflow');
+    return 'inside, hidden, background and waypoint elements are skipped; outside items are reported';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

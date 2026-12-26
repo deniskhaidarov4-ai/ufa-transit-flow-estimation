@@ -6,7 +6,7 @@
 // (for export), so what the user sees is what they download.
 
 import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions, capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
-import { sanitizeLineStyleState } from './schemeStyles.js';
+import { sanitizeLineStyleState, readableTextColor } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -119,6 +119,41 @@ export function sanitizeEditorWorkEdits(raw) {
         routePills: sanitizeRoutePills(edit.routePills),
         endStopPills: sanitizeEndStopPills(edit.endStopPills),
         endStopLists: sanitizeEndStopLists(edit.endStopLists),
+        sheetExtras: sanitizeSheetExtras(edit.sheetExtras),
+    };
+}
+
+// Sparse sheet extras: only keys that differ from the default are stored, so
+// a selection can override the master cleanly.
+export function sanitizeSheetExtras(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    if (raw.showTitle === false) out.showTitle = false;
+    if (raw.showLegend === false) out.showLegend = false;
+    const title = String(raw.title == null ? '' : raw.title).trim().slice(0, 120);
+    const subtitle = String(raw.subtitle == null ? '' : raw.subtitle).trim().slice(0, 160);
+    if (title) out.title = title;
+    if (subtitle) out.subtitle = subtitle;
+    const legendDx = num(raw.legendDx), legendDy = num(raw.legendDy);
+    const titleDx = num(raw.titleDx), titleDy = num(raw.titleDy);
+    if (legendDx) out.legendDx = legendDx;
+    if (legendDy) out.legendDy = legendDy;
+    if (titleDx) out.titleDx = titleDx;
+    if (titleDy) out.titleDy = titleDy;
+    return out;
+}
+
+export function sheetExtrasState(raw) {
+    const extra = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+        showTitle: extra.showTitle !== false,
+        showLegend: extra.showLegend !== false,
+        title: String(extra.title || '').trim(),
+        subtitle: String(extra.subtitle || '').trim(),
+        legendDx: num(extra.legendDx),
+        legendDy: num(extra.legendDy),
+        titleDx: num(extra.titleDx),
+        titleDy: num(extra.titleDy),
     };
 }
 
@@ -629,6 +664,30 @@ function endStopLayerFor(root, className, beforeStations) {
 // by a gray pointer line. The pointer layer sits below the stop markers and the
 // table cards sit above them, so the line is hidden under the end-stop capsule
 // and under the table card.
+export function endStopRouteIds(root, stopKey) {
+    const marker = findMarker(root, stopKey);
+    if (!marker) return [];
+    const out = [];
+    if (typeof marker.querySelectorAll === 'function') {
+        for (const sq of marker.querySelectorAll('.metro-stop-square[data-route-id]')) {
+            const routeId = String(sq.getAttribute('data-route-id') || '').trim();
+            if (routeId && !out.includes(routeId)) out.push(routeId);
+        }
+    }
+    if (out.length) return out;
+    const raw = marker.getAttribute ? marker.getAttribute('data-end-routes') : '';
+    if (raw) {
+        try {
+            const list = JSON.parse(raw);
+            if (Array.isArray(list)) for (const id of list) {
+                const routeId = String(id || '').trim();
+                if (routeId && !out.includes(routeId)) out.push(routeId);
+            }
+        } catch (e) { /* not JSON */ }
+    }
+    return out;
+}
+
 export function renderEndStopLists(root, lists = [], options = {}) {
     if (!root || typeof root.querySelectorAll !== 'function') return null;
     const pointerLayer = endStopLayerFor(root, 'scheme-end-stop-pointers', true);
@@ -655,12 +714,11 @@ export function renderEndStopLists(root, lists = [], options = {}) {
     for (const list of clean) {
         const center = centers.get(String(list.stopId));
         const marker = findMarker(root, list.stopId);
-        if (!center || !marker || typeof marker.querySelectorAll !== 'function') continue;
+        if (!center || !marker) continue;
         const rows = [];
         const seen = new Set();
-        for (const sq of marker.querySelectorAll('.metro-stop-square[data-route-id]')) {
-            const routeId = String(sq.getAttribute('data-route-id') || '').trim();
-            if (!routeId || seen.has(routeId)) continue;
+        for (const routeId of endStopRouteIds(root, list.stopId)) {
+            if (seen.has(routeId)) continue;
             seen.add(routeId);
             const info = (resolve && resolve(routeId)) || {};
             const mode = info.mode == null ? 'bus' : String(info.mode);
@@ -686,6 +744,7 @@ export function renderEndStopLists(root, lists = [], options = {}) {
         const cy = center.y + offsetPxFromShare(list.dy, sheetWidth);
         const pointer = doc.createElementNS(SVG_NS, 'line');
         pointer.setAttribute('class', 'scheme-end-stop-pointer');
+        pointer.setAttribute('data-list-id', String(list.id));
         pointer.setAttribute('data-stop-id', String(list.stopId));
         pointer.setAttribute('x1', fmt(center.x));
         pointer.setAttribute('y1', fmt(center.y));
@@ -701,6 +760,8 @@ export function renderEndStopLists(root, lists = [], options = {}) {
         g.setAttribute('class', 'scheme-end-stop-list');
         g.setAttribute('data-list-id', list.id);
         g.setAttribute('data-stop-id', String(list.stopId));
+        g.setAttribute('data-table-width', fmt(width));
+        g.setAttribute('data-table-height', fmt(height));
         g.setAttribute('transform', `translate(${fmt(cx - width / 2)} ${fmt(cy - height / 2)})`);
         g.setAttribute('pointer-events', 'none');
         const card = doc.createElementNS(SVG_NS, 'rect');
@@ -776,7 +837,7 @@ export function renderEndStopLists(root, lists = [], options = {}) {
             number.setAttribute('text-anchor', 'middle');
             number.setAttribute('font-size', fmt(row.size.fontSize));
             number.setAttribute('font-weight', '700');
-            number.setAttribute('fill', '#ffffff');
+            number.setAttribute('fill', readableTextColor(row.color));
             setFontFamily(number);
             number.textContent = row.label;
             pill.appendChild(number);
@@ -794,6 +855,226 @@ export function renderEndStopLists(root, lists = [], options = {}) {
         tableLayer.appendChild(g);
     }
     return tableLayer;
+}
+
+function sheetExtrasLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-sheet-extras');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-sheet-extras');
+    layer.setAttribute('pointer-events', 'none');
+    if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+        return layer;
+    }
+    return null;
+}
+
+function sheetHeightOf(root) {
+    if (!root || typeof root.getAttribute !== 'function') return 1;
+    const dataHeight = num(root.getAttribute('data-sheet-height'));
+    if (dataHeight > 0) return dataHeight;
+    const box = String(root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (box.length >= 4 && Number.isFinite(box[3]) && box[3] > 0) return box[3];
+    const attr = num(root.getAttribute('height'));
+    return attr > 0 ? attr : sheetWidthOf(root);
+}
+
+// Draw the movable title block and legend on top of the scheme. Existing
+// generated title and legend are hidden so the sheet has one of each.
+export function renderSheetExtras(root, extras = {}, options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = sheetExtrasLayerFor(root);
+    if (!layer) return null;
+    for (const old of root.querySelectorAll('#title, #legend')) old.setAttribute('display', 'none');
+    const state = sheetExtrasState(extras);
+    const sheetWidth = validSheetWidth(options.sheetWidth) || sheetWidthOf(root);
+    const sheetHeight = validSheetWidth(options.sheetHeight) || sheetHeightOf(root);
+    const fontFamily = options.fontFamily ? String(options.fontFamily) : '';
+    const fontSize = options.fontSize != null ? Number(options.fontSize) : 13;
+    const doc = root.ownerDocument || document;
+    const setFont = (el) => { if (fontFamily) el.setAttribute('font-family', fontFamily); };
+    const textW = (text, fs) => String(text == null ? '' : text).length * fs * 0.58;
+    const titleText = state.title || String(options.title || '').trim();
+    const subtitleText = state.subtitle || String(options.subtitle || '').trim();
+    const dateText = String(options.date || '').trim();
+    if (state.showTitle && (titleText || subtitleText || dateText)) {
+        const pad = 9;
+        const headFs = Math.max(14, Math.round(fontSize * 1.15));
+        const subFs = Math.max(10, Math.round(fontSize * 0.82));
+        const lineH = Math.max(15, Math.round(fontSize * 1.25));
+        const lines = [];
+        if (subtitleText) lines.push({ text: subtitleText, fs: subFs, fill: '#495057', weight: '400' });
+        if (dateText) lines.push({ text: dateText, fs: subFs, fill: '#868e96', weight: '400' });
+        const width = Math.max(160, Math.min(sheetWidth - 32, Math.ceil(Math.max(textW(titleText, headFs), ...lines.map((l) => textW(l.text, l.fs)), 120)) + pad * 2));
+        const height = pad * 2 + headFs + lines.length * lineH;
+        const x = 16 + offsetPxFromShare(state.titleDx, sheetWidth);
+        const y = 16 + offsetPxFromShare(state.titleDy, sheetWidth);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-sheet-title');
+        g.setAttribute('data-sheet-extra', 'title');
+        g.setAttribute('pointer-events', 'none');
+        const card = doc.createElementNS(SVG_NS, 'rect');
+        card.setAttribute('x', fmt(x)); card.setAttribute('y', fmt(y));
+        card.setAttribute('width', fmt(width)); card.setAttribute('height', fmt(height));
+        card.setAttribute('rx', '6'); card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#495057'); card.setAttribute('stroke-width', '1.2');
+        g.appendChild(card);
+        const titleBaseline = y + pad + headFs * 0.82;
+        if (titleText) {
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('class', 'scheme-sheet-title-text');
+            t.setAttribute('x', fmt(x + pad)); t.setAttribute('y', fmt(titleBaseline));
+            t.setAttribute('font-size', fmt(headFs)); t.setAttribute('font-weight', '700');
+            t.setAttribute('fill', '#212529'); setFont(t); t.textContent = titleText;
+            g.appendChild(t);
+        }
+        const linesTop = y + pad + (titleText ? headFs + 2 : 0);
+        lines.forEach((line, i) => {
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('class', 'scheme-sheet-title-sub');
+            t.setAttribute('x', fmt(x + pad)); t.setAttribute('y', fmt(linesTop + i * lineH + line.fs * 0.82));
+            t.setAttribute('font-size', fmt(line.fs)); t.setAttribute('font-weight', line.weight);
+            t.setAttribute('fill', line.fill); setFont(t); t.textContent = line.text;
+            g.appendChild(t);
+        });
+        layer.appendChild(g);
+    }
+    const items = Array.isArray(options.legendItems) ? options.legendItems : [];
+    if (state.showLegend && items.length) {
+        const pad = 8, rowH = Math.max(16, Math.round(fontSize * 1.25)), swatchW = 18, swatchH = Math.max(5, Math.round(fontSize * 0.42)), gap = 8, colGap = 16;
+        const labels = items.map((it) => `${it.label || it.routeKey || ''}${it.modeText ? ` · ${it.modeText}` : ''}`);
+        const rowsPerCol = Math.min(10, items.length);
+        const columns = Math.max(1, Math.ceil(items.length / rowsPerCol));
+        const colW = swatchW + 6 + Math.max(60, ...labels.map((label) => textW(label, fontSize)));
+        const width = pad * 2 + columns * colW + (columns - 1) * colGap;
+        const rows = Math.ceil(items.length / columns);
+        const height = pad * 2 + rows * rowH;
+        const x = 16 + offsetPxFromShare(state.legendDx, sheetWidth);
+        const y = sheetHeight - height - 16 + offsetPxFromShare(state.legendDy, sheetWidth);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-sheet-legend');
+        g.setAttribute('data-sheet-extra', 'legend');
+        g.setAttribute('pointer-events', 'none');
+        const card = doc.createElementNS(SVG_NS, 'rect');
+        card.setAttribute('x', fmt(x)); card.setAttribute('y', fmt(y));
+        card.setAttribute('width', fmt(width)); card.setAttribute('height', fmt(height));
+        card.setAttribute('rx', '6'); card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#adb5bd'); card.setAttribute('stroke-width', '1');
+        g.appendChild(card);
+        items.forEach((it, i) => {
+            const col = Math.floor(i / rows), row = i % rows;
+            const ix = x + pad + col * (colW + colGap);
+            const iy = y + pad + row * rowH + rowH / 2;
+            const sw = doc.createElementNS(SVG_NS, 'rect');
+            sw.setAttribute('x', fmt(ix)); sw.setAttribute('y', fmt(iy - swatchH / 2));
+            sw.setAttribute('width', String(swatchW)); sw.setAttribute('height', String(swatchH));
+            sw.setAttribute('rx', String(swatchH / 2)); sw.setAttribute('fill', it.color || '#0d6efd');
+            g.appendChild(sw);
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('x', fmt(ix + swatchW + 6)); t.setAttribute('y', fmt(iy + fontSize * 0.35));
+            t.setAttribute('font-size', fmt(fontSize)); t.setAttribute('fill', '#212529');
+            setFont(t); t.textContent = labels[i]; g.appendChild(t);
+        });
+        layer.appendChild(g);
+    }
+    return layer;
+}
+
+// Report visible export elements whose bounding box hangs outside the sheet.
+// Editor-only handles and the white background are ignored. In a browser this
+// uses live SVG bounding boxes, so strokes, text and transforms are included.
+export function sheetOverflowElements(root, bounds) {
+    if (!root || !bounds || typeof root.querySelectorAll !== 'function') return [];
+    const sheet = { x: Number(bounds.x) || 0, y: Number(bounds.y) || 0, w: Number(bounds.width) || 0, h: Number(bounds.height) || 0 };
+    if (!(sheet.w > 0) || !(sheet.h > 0)) return [];
+    const skipSelector = '.scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit, .metro-waypoint, defs, #background, #title, #legend';
+    const skipped = (el) => {
+        let cur = el;
+        while (cur) {
+            if (typeof cur.matches === 'function') { try { if (cur.matches(skipSelector)) return true; } catch (e) { /* ignore */ } }
+            cur = cur.parentNode;
+        }
+        return false;
+    };
+    const tolerance = 0.5;
+    const out = [];
+    let inv = null;
+    if (typeof root.getScreenCTM === 'function') {
+        try {
+            const ctm = root.getScreenCTM();
+            if (ctm && typeof ctm.inverse === 'function') inv = ctm.inverse();
+        } catch (e) { /* fall back to getBBox */ }
+    }
+    const screenBox = (el) => {
+        if (!inv || typeof el.getBoundingClientRect !== 'function') return null;
+        const r = el.getBoundingClientRect();
+        if (!r || (!(r.width > 0) && !(r.height > 0))) return { x: 0, y: 0, width: 0, height: 0 };
+        const corners = [[r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const [px, py] of corners) {
+            const x = inv.a * px + inv.c * py + inv.e;
+            const y = inv.b * px + inv.d * py + inv.f;
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+        return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    };
+    for (const el of root.querySelectorAll('path, polyline, polygon, rect, circle, line, text, image, use')) {
+        if (skipped(el)) continue;
+        if (el.getAttribute) {
+            if (String(el.getAttribute('visibility') || '') === 'hidden' || String(el.getAttribute('display') || '') === 'none') continue;
+        }
+        let b = screenBox(el);
+        if (!b) {
+            if (typeof el.getBBox !== 'function') continue;
+            try { b = el.getBBox(); } catch (e) { continue; }
+        }
+        if (!b || (!(b.width > 0) && !(b.height > 0))) continue;
+        const x = Number(b.x) || 0, y = Number(b.y) || 0, w = Number(b.width) || 0, h = Number(b.height) || 0;
+        if (x >= sheet.x - tolerance && y >= sheet.y - tolerance
+            && x + w <= sheet.x + sheet.w + tolerance && y + h <= sheet.y + sheet.h + tolerance) continue;
+        out.push({
+            tag: String(el.tagName || '').toLowerCase(),
+            id: el.getAttribute ? String(el.getAttribute('id') || '') : '',
+            cls: el.getAttribute ? String(el.getAttribute('class') || '') : '',
+            x, y, width: w, height: h,
+            node: el,
+        });
+    }
+    return out;
+}
+
+// Measure overflow for export markup. The SVG is attached off-screen for the
+// synchronous measurement, so the save dialog can still open from the click.
+export function measureSvgOverflow(markup, width, height) {
+    if (typeof document === 'undefined' || typeof DOMParser === 'undefined') return [];
+    try {
+        const doc = new DOMParser().parseFromString(String(markup || ''), 'image/svg+xml');
+        const root = doc.documentElement;
+        if (!root || String(root.nodeName).toLowerCase() === 'parsererror') return [];
+        const host = document.createElement('div');
+        host.setAttribute('aria-hidden', 'true');
+        host.style.cssText = 'position:fixed;left:-100000px;top:-100000px;opacity:0;pointer-events:none;';
+        const svg = document.importNode(root, true);
+        host.appendChild(svg);
+        document.body.appendChild(host);
+        const out = sheetOverflowElements(svg, { x: 0, y: 0, width, height });
+        host.remove();
+        return out;
+    } catch (e) {
+        return [];
+    }
 }
 
 export const MARKER_GRID_PX = 8;
@@ -2066,7 +2347,9 @@ export function markerDisplayName(root, key) {
         const text = (t.textContent || '').trim();
         if (text) return text;
     }
-    return String(key);
+    const marker = findMarker(root, key);
+    const stored = marker && marker.getAttribute ? String(marker.getAttribute('data-stop-name') || '').trim() : '';
+    return stored || String(key);
 }
 
 // Move one route marker to a slot inside its stop group. Dropping on an

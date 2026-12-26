@@ -4,7 +4,7 @@
 // route colors from the workspace, white stop circles, #212529 text, light
 // borders and hover/click info. No external library.
 
-import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle, readableTextColor } from './schemeStyles.js';
 import { capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
 import { capsuleConnectedCells, capsuleMarkerGrid } from './routeOrder.js';
 
@@ -1179,7 +1179,7 @@ export function renderMetro(container, geojson, options = {}) {
           pillText.setAttribute('y', (pillTop + pillH * 0.74).toFixed(2));
           pillText.setAttribute('text-anchor', 'middle');
           pillText.setAttribute('font-size', String(pillFs));
-          pillText.setAttribute('fill', '#ffffff');
+          pillText.setAttribute('fill', readableTextColor(e.color));
           pillText.setAttribute('font-weight', '700');
           pillText.setAttribute('style', 'font-family:' + fontFamily + ';');
           pillText.textContent = e.name;

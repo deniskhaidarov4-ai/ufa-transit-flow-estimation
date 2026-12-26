@@ -825,6 +825,7 @@ check('renderer: end-stop name pills show only routes with square markers in the
     assert.deepEqual(pills.map((r) => r.getAttribute('data-route-id')), ['R1', 'R3'], 'only ending routes get pills');
     assert.deepEqual(pillTexts.map((t) => t.textContent), ['1', '3'], 'pills use route names, not stop route list');
     assert.deepEqual(pills.map((r) => r.getAttribute('fill')), ['#ff0000', '#00aa00'], 'pills use their route colors');
+    assert.deepEqual(pillTexts.map((t) => t.getAttribute('fill')), ['#111111', '#111111'], 'pill numbers use a readable dark text on these fills');
     assert.ok(pills.every((r) => Number(r.getAttribute('y')) > 0), 'pills sit below the stop marker, apart from the label');
     const squares = out.stops.get('S').glyph.children
         .filter((c) => hasClass(c, 'metro-stop-square'))

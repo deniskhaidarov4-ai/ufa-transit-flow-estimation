@@ -854,6 +854,19 @@
                                 </div>
                                     </div>
                                 </details>
+                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionCheck" open>
+                                    <summary data-i18n="ui.schemes.sectionCheck">Check scheme</summary>
+                                    <div class="scheme-section-body">
+                                <div class="scheme-field">
+                                    <div class="scheme-note" data-i18n="ui.schemes.checkHint">Check the scheme for items outside the sheet, overlapping route tables, missing stops or routes, and pale route colours.</div>
+                                    <div class="scheme-btn-row">
+                                        <button type="button" class="scenario-btn is-primary" id="schemeRunCheckBtn" data-i18n="ui.schemes.runCheck">Check scheme</button>
+                                        <button type="button" class="scenario-btn" id="schemeRefreshDataBtn" data-i18n="ui.schemes.refreshData">Refresh from workspace</button>
+                                    </div>
+                                    <div id="schemeCheckList" class="scheme-changes-list"><div class="scheme-note" data-i18n="ui.schemes.checkHint">Check the scheme for items outside the sheet, overlapping route tables, missing stops or routes, and pale route colours.</div></div>
+                                </div>
+                                    </div>
+                                </details>
                                 <details class="scheme-section scheme-editor-section" id="schemeEditorSectionLineStyles">
                                     <summary data-i18n="ui.schemes.sectionLineStyles">Line styles</summary>
                                     <div class="scheme-section-body">
@@ -891,6 +904,16 @@
                                         <option value="landscape" selected data-i18n="ui.schemes.sheetLandscape">Landscape</option>
                                         <option value="portrait" data-i18n="ui.schemes.sheetPortrait">Portrait</option>
                                     </select>
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.sheetExtras">Title block and legend</span>
+                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="sheetShowTitle" checked> <span data-i18n="ui.schemes.sheetShowTitle">Show title block</span></label>
+                                    <label class="scheme-note" style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="sheetShowLegend" checked> <span data-i18n="ui.schemes.sheetShowLegend">Show legend</span></label>
+                                    <label class="scheme-field"><span class="scheme-field-label" data-i18n="ui.schemes.sheetTitleLabel">Title</span>
+                                        <input type="text" id="sheetTitleInput" data-i18n-placeholder="ui.schemes.sheetTitlePlaceholder" placeholder="Use the scheme name" aria-label="Sheet title">
+                                    </label>
+                                    <label class="scheme-field"><span class="scheme-field-label" data-i18n="ui.schemes.sheetSubtitleLabel">Subtitle</span>
+                                        <input type="text" id="sheetSubtitleInput" data-i18n-placeholder="ui.schemes.sheetSubtitlePlaceholder" placeholder="Optional note" aria-label="Sheet subtitle">
+                                    </label>
+                                    <div class="scheme-note" data-i18n="ui.schemes.sheetExtrasHint">Drag the title block or legend on the canvas to move it. Check scheme finds items that hang outside the sheet before download.</div>
                                 </div>
                                     </div>
                                 </details>
