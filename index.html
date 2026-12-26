@@ -672,11 +672,89 @@
                                 <div class="scheme-field"><span class="scheme-field-label">Scheme editor</span>
                                     <div class="scheme-note">A separate canvas. It starts from the current scheme and keeps your edits per scheme.</div>
                                 </div>
-                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionChanges" open>
-                                    <summary>Changes</summary>
+                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionTools" open>
+                                    <summary data-i18n="ui.schemes.sectionTools">Editing tools</summary>
                                     <div class="scheme-section-body">
-                                <div id="schemeChangesPanel" class="scheme-field">
-                                    <div id="schemeChangesList" class="scheme-changes-list"><div class="scheme-note">No changes yet.</div></div>
+                                <div id="schemeEditorEditGroupRow" class="scheme-field" style="display:none;">
+                                    <button type="button" class="scenario-btn" id="schemeEditorEditGroupsBtn">Edit groups</button>
+                                </div>
+                                <div id="schemeEditorToolRow" class="scheme-field">
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.editingTool">Editing tool</span>
+                                    <div id="schemeToolPicker" class="scheme-tool-picker" role="group" aria-label="Editing tool" data-i18n-aria-label="ui.schemes.editingTool">
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="select" aria-pressed="true" data-i18n="ui.schemes.toolSelect">Select / move</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="waypoint" aria-pressed="false" data-i18n="ui.schemes.toolWaypoint">Add waypoint</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="segment" aria-pressed="false" data-i18n="ui.schemes.toolSegment">Move segments</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="equalize" aria-pressed="false" data-i18n="ui.schemes.toolEqualize">Equalize segments</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="reorder" aria-pressed="false" data-i18n="ui.schemes.toolReorder">Reorder markers</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="transfer" aria-pressed="false" data-i18n="ui.schemes.toolTransfer">Transfer link</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="arrows" aria-pressed="false">Direction arrows</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="angle" aria-pressed="false">Angle alignment</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="routeAngle" aria-pressed="false" data-i18n="ui.schemes.toolRouteAngle">Route alignment</button>
+                                    </div>
+                                    <div id="schemeEditorToolHint" class="scheme-note" data-i18n="ui.schemes.toolSelectHint">Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.</div>
+                                </div>
+                                <div id="schemeTransferRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label">Transfer link style</span>
+                                    <select id="schemeTransferStyle" aria-label="Transfer link style">
+                                        <option value="connector">Capsule connector (black outline, white inside)</option>
+                                        <option value="dotted">Dotted walking link (black dots)</option>
+                                    </select>
+                                    <div id="schemeTransferNote" class="scheme-note" data-i18n="ui.schemes.transferNoteIdle">Pick a link style, then click two stop groups. In this tool, click an existing link with a different style to replace its style, or click it with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it. Revert in Changes also removes one.</div>
+                                </div>
+                                <div id="schemeDirectionArrowRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.arrowDirection">Arrow direction</span>
+                                    <select id="schemeDirectionArrowDir" aria-label="Direction arrow direction">
+                                        <option value="forward">Forward (line start → end)</option>
+                                        <option value="reverse">Reverse (line end → start)</option>
+                                    </select>
+                                    <div id="schemeDirectionArrowNote" class="scheme-note" data-i18n="ui.schemes.directionNoteStatic">Pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.</div>
+                                </div>
+                                <div id="schemeAngleAlignRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label">Angle alignment</span>
+                                    <div id="schemeAngleAlignNote" class="scheme-note" data-i18n="ui.schemes.angleNoteStatic">Click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.</div>
+                                </div>
+                                <div id="schemeRouteAlignRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.toolRouteAngle">Route alignment</span>
+                                    <div id="schemeRouteAlignNote" class="scheme-note" data-i18n="ui.schemes.routeAngleNoteStatic">Click a single route line to set the example angle, then drag a multi-line segment. Its lines snap to 0°, 45°, 90° or 135° from that line and keep their relative spacing. Click another line to change the example. Hold Alt to skip snapping.</div>
+                                </div>
+                                    </div>
+                                </details>
+                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionRoutes" open>
+                                    <summary data-i18n="ui.schemes.sectionRoutes">Routes in this scheme</summary>
+                                    <div class="scheme-section-body">
+                                <div id="schemeEditorRoutesRow" class="scheme-field" hidden>
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.schemeRoutes">Scheme routes</span>
+                                    <div class="scheme-note" data-i18n="ui.schemes.editorRoutesNote">Check the routes to show in this scheme. Changes stay in this scheme. The workspace routes do not change.</div>
+                                    <input type="search" id="schemeEditorRouteFilter" data-i18n-placeholder="ui.schemes.editorRouteSearch" data-i18n-aria-label="ui.schemes.editorRouteSearch" placeholder="Search routes or operators…" aria-label="Search routes or operators">
+                                    <div class="scheme-btn-row">
+                                        <button type="button" class="scenario-btn" id="schemeEditorSelectAllRoutes" data-i18n="ui.schemes.selectAllRoutes">Select all routes</button>
+                                        <button type="button" class="scenario-btn" id="schemeEditorClearRoutes" data-i18n="ui.schemes.clearRoutes">Clear routes</button>
+                                    </div>
+                                    <div id="schemeEditorRouteCount" class="scheme-route-count scheme-note"></div>
+                                    <div id="schemeEditorRouteList" class="scheme-checklist"></div>
+                                    <div class="scheme-edit-row">
+                                        <button type="button" class="scenario-btn" id="schemeEditorAddRouteBtn" data-i18n="ui.schemes.addRoute">Add route</button>
+                                        <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteBtn" data-i18n="ui.schemes.removeRoute">Remove route</button>
+                                    </div>
+                                    <div id="schemeEditorAddRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
+                                        <label class="scheme-field-label" for="schemeEditorAddRouteSelect" data-i18n="ui.schemes.addRoutePick">Pick a route</label>
+                                        <div class="route-select-line"><select id="schemeEditorAddRouteSelect" aria-label="Pick a route" data-i18n-aria-label="ui.schemes.addRoutePick"></select><span id="schemeEditorAddRouteMode" class="route-select-mode" hidden></span></div>
+                                        <div class="scheme-edit-row">
+                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorAddRouteConfirm" data-i18n="ui.schemes.addRouteConfirm">Add selected route</button>
+                                            <button type="button" class="scenario-btn" id="schemeEditorAddRouteCancel" data-i18n="ui.schemes.cancel">Cancel add</button>
+                                        </div>
+                                        <div id="schemeEditorAddRouteEmpty" class="scheme-note" data-i18n="ui.schemes.addRouteEmpty" hidden>No routes left to add.</div>
+                                    </div>
+                                    <div id="schemeEditorRemoveRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
+                                        <label class="scheme-field-label" for="schemeEditorRemoveRouteSelect" data-i18n="ui.schemes.removeRoutePick">Pick a route to remove</label>
+                                        <div class="route-select-line"><select id="schemeEditorRemoveRouteSelect" aria-label="Pick a route to remove" data-i18n-aria-label="ui.schemes.removeRoutePick"></select><span id="schemeEditorRemoveRouteMode" class="route-select-mode" hidden></span></div>
+                                        <div class="scheme-edit-row">
+                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorRemoveRouteConfirm" data-i18n="ui.schemes.removeRouteConfirm">Remove selected route</button>
+                                            <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteCancel" data-i18n="ui.schemes.removeRouteCancel">Cancel remove</button>
+                                        </div>
+                                        <div id="schemeEditorRemoveRouteWarn" class="scheme-osm-note" data-i18n="ui.schemes.removeMissingWarn" hidden>This route is missing from the workspace. Remove it from the scheme?</div>
+                                        <div id="schemeEditorRemoveRouteEmpty" class="scheme-note" data-i18n="ui.schemes.removeRouteEmpty" hidden>This scheme has no routes.</div>
+                                    </div>
                                 </div>
                                     </div>
                                 </details>
@@ -757,35 +835,17 @@
                                 </div>
                                     </div>
                                 </details>
+                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionChanges" open>
+                                    <summary>Changes</summary>
+                                    <div class="scheme-section-body">
+                                <div id="schemeChangesPanel" class="scheme-field">
+                                    <div id="schemeChangesList" class="scheme-changes-list"><div class="scheme-note">No changes yet.</div></div>
+                                </div>
+                                    </div>
+                                </details>
                                 <details class="scheme-section scheme-editor-section" id="schemeEditorSectionLineStyles">
                                     <summary data-i18n="ui.schemes.sectionLineStyles">Line styles</summary>
                                     <div class="scheme-section-body">
-                                <div id="schemeEditorRoutesRow" class="scheme-field" hidden>
-                                    <span class="scheme-field-label" data-i18n="ui.schemes.schemeRoutes">Scheme routes</span>
-                                    <div class="scheme-edit-row">
-                                        <button type="button" class="scenario-btn" id="schemeEditorAddRouteBtn" data-i18n="ui.schemes.addRoute">Add route</button>
-                                        <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteBtn" data-i18n="ui.schemes.removeRoute">Remove route</button>
-                                    </div>
-                                    <div id="schemeEditorAddRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
-                                        <label class="scheme-field-label" for="schemeEditorAddRouteSelect" data-i18n="ui.schemes.addRoutePick">Pick a route</label>
-                                        <div class="route-select-line"><select id="schemeEditorAddRouteSelect" aria-label="Pick a route" data-i18n-aria-label="ui.schemes.addRoutePick"></select><span id="schemeEditorAddRouteMode" class="route-select-mode" hidden></span></div>
-                                        <div class="scheme-edit-row">
-                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorAddRouteConfirm" data-i18n="ui.schemes.addRouteConfirm">Add selected route</button>
-                                            <button type="button" class="scenario-btn" id="schemeEditorAddRouteCancel" data-i18n="ui.schemes.cancel">Cancel add</button>
-                                        </div>
-                                        <div id="schemeEditorAddRouteEmpty" class="scheme-note" data-i18n="ui.schemes.addRouteEmpty" hidden>No routes left to add.</div>
-                                    </div>
-                                    <div id="schemeEditorRemoveRoutePicker" class="scheme-field scheme-add-route-picker" hidden>
-                                        <label class="scheme-field-label" for="schemeEditorRemoveRouteSelect" data-i18n="ui.schemes.removeRoutePick">Pick a route to remove</label>
-                                        <div class="route-select-line"><select id="schemeEditorRemoveRouteSelect" aria-label="Pick a route to remove" data-i18n-aria-label="ui.schemes.removeRoutePick"></select><span id="schemeEditorRemoveRouteMode" class="route-select-mode" hidden></span></div>
-                                        <div class="scheme-edit-row">
-                                            <button type="button" class="scenario-btn is-primary" id="schemeEditorRemoveRouteConfirm" data-i18n="ui.schemes.removeRouteConfirm">Remove selected route</button>
-                                            <button type="button" class="scenario-btn" id="schemeEditorRemoveRouteCancel" data-i18n="ui.schemes.removeRouteCancel">Cancel remove</button>
-                                        </div>
-                                        <div id="schemeEditorRemoveRouteWarn" class="scheme-osm-note" data-i18n="ui.schemes.removeMissingWarn" hidden>This route is missing from the workspace. Remove it from the scheme?</div>
-                                        <div id="schemeEditorRemoveRouteEmpty" class="scheme-note" data-i18n="ui.schemes.removeRouteEmpty" hidden>This scheme has no routes.</div>
-                                    </div>
-                                </div>
                                 <div id="schemeEditorLineStylesRow" class="scheme-field">
                                     <span class="scheme-field-label">Line style editor</span>
                                     <label style="display:flex; flex-direction:column; gap:4px;">Outline width (px): <span data-line-style-val="outlineWidth">1.5 px</span>
@@ -820,48 +880,6 @@
                                         <option value="landscape" selected data-i18n="ui.schemes.sheetLandscape">Landscape</option>
                                         <option value="portrait" data-i18n="ui.schemes.sheetPortrait">Portrait</option>
                                     </select>
-                                </div>
-                                    </div>
-                                </details>
-                                <details class="scheme-section scheme-editor-section" id="schemeEditorSectionTools" open>
-                                    <summary data-i18n="ui.schemes.sectionTools">Editing tools</summary>
-                                    <div class="scheme-section-body">
-                                <div id="schemeEditorEditGroupRow" class="scheme-field" style="display:none;">
-                                    <button type="button" class="scenario-btn" id="schemeEditorEditGroupsBtn">Edit groups</button>
-                                </div>
-                                <div id="schemeEditorToolRow" class="scheme-field">
-                                    <span class="scheme-field-label" data-i18n="ui.schemes.editingTool">Editing tool</span>
-                                    <div id="schemeToolPicker" class="scheme-tool-picker" role="group" aria-label="Editing tool" data-i18n-aria-label="ui.schemes.editingTool">
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="select" aria-pressed="true" data-i18n="ui.schemes.toolSelect">Select / move</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="waypoint" aria-pressed="false" data-i18n="ui.schemes.toolWaypoint">Add waypoint</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="segment" aria-pressed="false" data-i18n="ui.schemes.toolSegment">Move segments</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="equalize" aria-pressed="false" data-i18n="ui.schemes.toolEqualize">Equalize segments</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="reorder" aria-pressed="false" data-i18n="ui.schemes.toolReorder">Reorder markers</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="transfer" aria-pressed="false" data-i18n="ui.schemes.toolTransfer">Transfer link</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="arrows" aria-pressed="false">Direction arrows</button>
-                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="angle" aria-pressed="false">Angle alignment</button>
-                                    </div>
-                                    <div id="schemeEditorToolHint" class="scheme-note" data-i18n="ui.schemes.toolSelectHint">Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.</div>
-                                </div>
-                                <div id="schemeTransferRow" class="scheme-field" style="display:none;">
-                                    <span class="scheme-field-label">Transfer link style</span>
-                                    <select id="schemeTransferStyle" aria-label="Transfer link style">
-                                        <option value="connector">Capsule connector (black outline, white inside)</option>
-                                        <option value="dotted">Dotted walking link (black dots)</option>
-                                    </select>
-                                    <div id="schemeTransferNote" class="scheme-note" data-i18n="ui.schemes.transferNoteIdle">Pick a link style, then click two stop groups. In this tool, click an existing link with a different style to replace its style, or click it with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it. Revert in Changes also removes one.</div>
-                                </div>
-                                <div id="schemeDirectionArrowRow" class="scheme-field" style="display:none;">
-                                    <span class="scheme-field-label" data-i18n="ui.schemes.arrowDirection">Arrow direction</span>
-                                    <select id="schemeDirectionArrowDir" aria-label="Direction arrow direction">
-                                        <option value="forward">Forward (line start → end)</option>
-                                        <option value="reverse">Reverse (line end → start)</option>
-                                    </select>
-                                    <div id="schemeDirectionArrowNote" class="scheme-note" data-i18n="ui.schemes.directionNoteStatic">Pick a direction, then click a line segment. Grey triangles show the direction. Click the same segment again with the same direction to remove it.</div>
-                                </div>
-                                <div id="schemeAngleAlignRow" class="scheme-field" style="display:none;">
-                                    <span class="scheme-field-label">Angle alignment</span>
-                                    <div id="schemeAngleAlignNote" class="scheme-note" data-i18n="ui.schemes.angleNoteStatic">Click an example line segment, then drag a stop or waypoint. The dragged line snaps to 0°, 45°, 90° or 135° from the example line. Hold Alt to skip snapping.</div>
                                 </div>
                                     </div>
                                 </details>
@@ -918,7 +936,7 @@
                                 <details class="scheme-section scheme-editor-section" id="schemeEditorSectionHelp">
                                     <summary data-i18n="ui.schemes.helpSummary">? Help — How to edit</summary>
                                     <div class="scheme-section-body">
-                                <div class="scheme-note" data-i18n="ui.schemes.dragNote">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. While dragging, a marker or waypoint snaps to the vertical or horizontal axis of other markers, waypoints, line points and segment midpoints, and blue axis guides show the match. It also snaps onto the line of another segment when no axis matches, and a blue line guide shows that match. Hold Alt to skip snapping. Blue dashed guidelines show the previous segments; their angle to the new colored lines is shown near the moved point. Click a triangle or square route marker, or pick it in Individual route marker, to rotate only that marker; Marker rotation turns the whole stop group. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Use Route marker rows on a capsule to add rows to its marker grid (one column per route marker). Markers do not move; use Reorder markers mode to drag them into the new cells. The capsule wraps all placed markers in one connected body; empty cells inside it stay white. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then press Delete (or Backspace) to remove them all. Select a waypoint and use Delete waypoint to remove a bend or spur. Shift+click two stop markers to select both ends of a line, then press Delete (or Backspace) to remove all waypoints between them. Turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segments mode: click or Shift+click segments, stops and waypoints to select them (a green glow marks the selection), then drag any selected item to move the selection together with its internal layout unchanged. Turn on Equalize segments mode and click two stop markers to make all segments between them the same length. Use Angle alignment mode: click an example line, then drag a stop or waypoint; its line snaps to 45° steps from the example line. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. Transfer links connect two stop groups with a black capsule connector or a black dotted walking link; turn on Add transfer link mode, pick the style, then click the two groups. In transfer mode, click an existing link with another style to replace its style, or with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it. Direction arrows show a segment as a directional line with small grey triangles; turn on Add direction arrows mode, pick forward or reverse, then click a line segment. Click it again with the same direction to remove the arrows. Links appear in the Changes list and can be reverted one at a time. Capsules snap to 15° rotation steps. Rotated capsules spread their route markers automatically to keep clear spacing. Use Reset capsule rotation to 15° to round the selected capsule. Use Export work to save this scheme's editor work as a JSON file, and Import work to load it later or on another device into the same scheme. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
+                                <div class="scheme-note" data-i18n="ui.schemes.dragNote">Drag a stop to move it on an 8 px grid. Ctrl+click a stop to set an anchor. Drag another stop to move only the stops between it and the anchor; the anchor stays fixed. Ctrl+click the anchor again to clear it. Route lines, labels and pills follow the stops. While dragging, a marker or waypoint snaps to the vertical or horizontal axis of other markers, waypoints, line points and segment midpoints, and blue axis guides show the match. It also snaps onto the line of another segment when no axis matches, and a blue line guide shows that match. Hold Alt to skip snapping. Blue dashed guidelines show the previous segments; their angle to the new colored lines is shown near the moved point. Click a triangle or square route marker, or pick it in Individual route marker, to rotate only that marker; Marker rotation turns the whole stop group. Turn on Reorder route markers mode to drag one route marker between slots in a stop group; use Restore equidistant markers to reset the slots. Use Route marker rows on a capsule to add rows to its marker grid (one column per route marker). Markers do not move; use Reorder markers mode to drag them into the new cells. The capsule wraps all placed markers in one connected body; empty cells inside it stay white. Waypoints appear as blue highlighted handles in the editor only; drag one to bend the geometry connected to it. Waypoint drags snap to the grid, to nearby stops and waypoints, and to nearby lines; hold Alt to turn snapping off. Shift+click waypoints to select several, then press Delete (or Backspace) to remove them all. Select a waypoint and use Delete waypoint to remove a bend or spur. Shift+click two stop markers to select both ends of a line, then press Delete (or Backspace) to remove all waypoints between them. Turn on Waypoint addition mode and click a segment to add one shared waypoint for all routes. Turn on Move segments mode: click or Shift+click segments, stops and waypoints to select them (a green glow marks the selection), then drag any selected item to move the selection together with its internal layout unchanged. Turn on Equalize segments mode and click two stop markers to make all segments between them the same length. Use Angle alignment mode: click an example line, then drag a stop or waypoint; its line snaps to 45° steps from the example line. Use Route alignment mode: click a single route line to set the example angle, then drag a multi-line segment; its lines snap to 45° steps from that line and keep their relative spacing. Click another line to change the example. Use the Changes list to revert one edit at a time. Press Ctrl+Z to undo and Ctrl+Shift+Z (or Ctrl+Y) to redo; these shortcuts are off while typing in an input. Transfer links connect two stop groups with a black capsule connector or a black dotted walking link; turn on Add transfer link mode, pick the style, then click the two groups. In transfer mode, click an existing link with another style to replace its style, or with the same style to remove it. With the Select tool, click a link and press Delete or click it again to remove it. Direction arrows show a segment as a directional line with small grey triangles; turn on Add direction arrows mode, pick forward or reverse, then click a line segment. Click it again with the same direction to remove the arrows. Links appear in the Changes list and can be reverted one at a time. Capsules snap to 15° rotation steps. Rotated capsules spread their route markers automatically to keep clear spacing. Use Reset capsule rotation to 15° to round the selected capsule. Use Export work to save this scheme's editor work as a JSON file, and Import work to load it later or on another device into the same scheme. These geometry edits stay in the editor and its download; they are not part of the stored scheme or other views.</div>
                                     </div>
                                 </details>
                                 <div id="schemeEditorStatus" class="scheme-note"></div>
