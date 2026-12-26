@@ -12,7 +12,7 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid, capsuleConnectedCells } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -3175,6 +3175,140 @@ check('layout anchor: place a missing stop splits its route edge and links both 
     assert.equal(alone.edges.length, 0, 'no neighbour adds no link');
     assert.deepEqual(anchorPlaceStop(anchor, { stopId: '', point: [1, 2], routes: [] }), anchor, 'bad input leaves the anchor');
     return 'shared edge split by uid; one or no neighbour links; bad input no change';
+});
+
+check('scheme editor: mid-route number pills follow route mode, line angle and scheme font', () => {
+    assert.equal(routePillShapeForMode('bus'), 'pill');
+    assert.equal(routePillShapeForMode('trolleybus'), 'hexagon');
+    assert.equal(routePillShapeForMode('tram'), 'rectangle');
+    assert.equal(routePillShapeForMode('subway'), 'pill', 'other modes use the regular pill');
+    assert.equal(routePillShapeForMode(undefined), 'pill');
+    const hex = routePillOutline('hexagon', 40, 14);
+    assert.equal(hex.length, 6, 'trolleybus is a stretched hexagon');
+    assert.equal(hex[0].y, -7);
+    assert.ok(hex[0].x > -20 && hex[0].x < hex[1].x, 'left corner is cut off');
+    assert.ok(hex[2].x === 20 && hex[2].y === 0, 'right point sits on the line centre');
+    assert.equal(routePillOutline('pill', 30, 12), null, 'regular pill uses a rounded rect');
+    assert.equal(routePillOutline('rectangle', 30, 12), null, 'tram uses a plain rect');
+    const size = routePillSize('39', 13);
+    assert.equal(size.height, 12);
+    assert.equal(size.fontSize, 9);
+    assert.ok(size.width >= size.height + 2);
+    const flat = routePillPointAtFraction([{ x: 0, y: 0 }, { x: 100, y: 0 }], 0.25);
+    assert.deepEqual({ x: flat.x, y: flat.y, angle: flat.angle }, { x: 25, y: 0, angle: 0 });
+    const down = routePillPointAtFraction([{ x: 0, y: 0 }, { x: 0, y: 100 }], 0.5);
+    assert.equal(down.angle, 90, 'vertical line reads downward, never upside down');
+    const back = routePillPointAtFraction([{ x: 100, y: 0 }, { x: 0, y: 0 }], 0.5);
+    assert.equal(back.angle, 0, 'right-to-left line stays readable');
+    const diag = routePillPointAtFraction([{ x: 100, y: 0 }, { x: 0, y: 100 }], 0.5);
+    assert.equal(diag.angle, -45, 'falling diagonal is flipped to stay readable');
+    const fraction = routePillFractionFromNearest([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], { segment: 1, t: 0.5 });
+    assert.ok(Math.abs(fraction - 0.75) < 1e-9, 'fraction counts the whole polyline length');
+    const line = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e1', 'data-base-edge-id': 'e1', 'data-from': 'A', 'data-to': 'B', points: '0,0 100,0' })[k] || null;
+        },
+    };
+    const clickPill = routePillFromEdgeHit(line, { segment: 0, t: 0.4 }, 'pill_1');
+    assert.ok(clickPill && clickPill.id === 'pill_1' && clickPill.routeId === 'Op||39');
+    assert.ok(Math.abs(clickPill.t - 0.4) < 1e-9 && Math.abs(clickPill.x - 40) < 1e-9);
+    assert.equal(clickPill.angle, 0);
+    const clean = sanitizeRoutePills([
+        clickPill,
+        { id: 'bad', routeId: '', x: 1, y: 2 },
+        { id: 'clamp', routeId: 'Op||1', t: 5, angle: 135, x: 'x', y: 10 },
+    ]);
+    assert.equal(clean.length, 2, 'a pill without a route is dropped');
+    const clamped = clean.find((p) => p.id === 'clamp');
+    assert.equal(clamped.t, 1, 'line fraction is clamped');
+    assert.equal(clamped.angle, -45, 'angle is signed for readable text');
+    assert.equal(clamped.x, 0, 'junk coordinates fall back to zero');
+    const work = sanitizeEditorWorkEdits({ routePills: clean });
+    assert.equal(work.routePills.length, 2, 'editor work keeps mid-route pills');
+    const exported = parseEditorWork(JSON.parse(JSON.stringify(buildEditorWork({ routePills: clean }))));
+    assert.equal(exported.edits.routePills.length, 2, 'export/import round-trip keeps pills');
+    const merged = mergeEditorWorkEdits({ routePills: [clean[0]] }, { routePills: [clamped] });
+    assert.equal(merged.routePills.length, 2, 'selection edits merge with master pills');
+    const over = editorWorkOverride({ routePills: [clean[0], clamped] }, { routePills: [clean[0]] });
+    assert.equal(over.routePills.length, 1, 'selection override stores only its own pill');
+    assert.equal(over.routePills[0].id, 'clamp');
+
+    const fakeNode = (tag) => {
+        const node = {
+            tagName: tag, attrs: {}, classes: [], children: [],
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        };
+        return node;
+    };
+    const doc = { createElementNS: (_ns, tag) => fakeNode(tag) };
+    const polyline = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e1', 'data-base-edge-id': 'e1', 'data-from': 'A', 'data-to': 'B', points: '0,0 100,100' })[k] || null;
+        },
+    };
+    let layer = null;
+    const root = {
+        ownerDocument: doc,
+        querySelector(sel) { return sel === '.scheme-route-pills' ? layer : null; },
+        querySelectorAll(sel) { return sel === 'polyline.metro-edge' ? [polyline] : []; },
+        appendChild(child) { if (child.attrs.class === 'scheme-route-pills') layer = child; return child; },
+    };
+    const drawn = renderRoutePills(root, clean, {
+        fontFamily: 'Golos Text', fontSize: 13,
+        resolveRoute: (rid) => (rid === 'Op||39' ? { label: '39', color: '#e03131', mode: 'trolleybus' } : { label: '7', color: '#0d6efd', mode: 'tram' }),
+    });
+    assert.ok(drawn && layer, 'pill layer is added');
+    assert.equal(layer.children.length, 2);
+    const trolley = layer.children[0];
+    assert.equal(trolley.getAttribute('data-shape'), 'hexagon');
+    assert.equal(trolley.getAttribute('data-mode'), 'trolleybus');
+    assert.ok(trolley.getAttribute('transform').includes('rotate(45)'), 'pill turns with the current line');
+    assert.ok(trolley.getAttribute('transform').includes('translate(40 40)'), 'pill follows the current line point');
+    const hexShape = trolley.children[0];
+    assert.equal(hexShape.tagName, 'polygon');
+    assert.equal(hexShape.getAttribute('fill'), '#ffffff', 'default fill is white');
+    assert.equal(hexShape.getAttribute('stroke'), '#000000', 'default outline is black');
+    assert.equal(hexShape.getAttribute('stroke-width'), '1');
+    const text = trolley.children[1];
+    assert.equal(text.textContent, '39', 'pill text is the route number');
+    assert.equal(text.getAttribute('fill'), '#e03131', 'text uses the route colour');
+    assert.equal(text.getAttribute('font-family'), 'Golos Text', 'pill uses the scheme font');
+    const tram = layer.children[1];
+    assert.equal(tram.getAttribute('data-shape'), 'rectangle');
+    assert.equal(tram.children[0].tagName, 'rect');
+    assert.equal(tram.children[0].getAttribute('rx'), '0', 'tram is a plain rectangle');
+    // A bus pill is rounded.
+    layer.children = [];
+    renderRoutePills(root, [clean[0]], { fontSize: 13, resolveRoute: () => ({ label: '1', color: '#000000', mode: 'bus' }) });
+    const layer2 = root.querySelector('.scheme-route-pills');
+    assert.equal(layer2.children.length, 1);
+    assert.equal(layer2.children[0].getAttribute('data-shape'), 'pill');
+    assert.equal(layer2.children[0].children[0].getAttribute('rx'), '6', 'bus pill is rounded');
+    // A pill only follows its own clicked segment, never another segment of
+    // the same route; with its segment gone it stays at its stored point.
+    const otherLine = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e_other', 'data-base-edge-id': 'e_other', 'data-from': 'C', 'data-to': 'D', points: '0,0 100,100' })[k] || null;
+        },
+    };
+    let otherLayer = null;
+    const otherRoot = {
+        ownerDocument: doc,
+        querySelector(sel) { return sel === '.scheme-route-pills' ? otherLayer : null; },
+        querySelectorAll(sel) { return sel === 'polyline.metro-edge' ? [otherLine] : []; },
+        appendChild(child) { if (child.attrs.class === 'scheme-route-pills') otherLayer = child; return child; },
+    };
+    renderRoutePills(otherRoot, [clean[0]], {
+        fontSize: 13,
+        resolveRoute: () => ({ label: '39', color: '#e03131', mode: 'bus' }),
+    });
+    const held = otherLayer.children[0].getAttribute('transform') || '';
+    assert.ok(held.includes('translate(40 0)'), 'a pill on another segment keeps its stored point instead of jumping');
+    assert.ok(held.includes('rotate(0)'), 'a pill on another segment keeps its stored angle');
+    return 'bus pill, trolleybus hexagon, tram rectangle; route colour text; scheme font; exact segment only';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

@@ -117,11 +117,11 @@ function cleanupAnchoredMetroEditor(debug) {
     S.mode = 'geographic'; S.checked = new Set();
     S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
     S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
-    S.directionArrows = []; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.directionArrows = []; S.routePills = []; S.routePillMode = false; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
     S.geometryEdits = { edges: {}, removedWaypoints: [] }; S.editorGeometryMeta = null;
     S.segmentMoveMode = false; S.equalizeMode = false; S.equalizeFrom = null;
     S.selectedSegmentEdges = []; S.selectedSegmentNodes = []; S.segmentSelectionAnchor = null;
-    S.waypointAddMode = false; S.reorderMarkersMode = false; S.directionArrowMode = false; S.angleAlignMode = false; S.routeAngleMode = false; S.angleRef = null;
+    S.waypointAddMode = false; S.reorderMarkersMode = false; S.directionArrowMode = false; S.angleAlignMode = false; S.routeAngleMode = false; S.routePillMode = false; S.angleRef = null;
     state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
     S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
     debug.render();
@@ -648,15 +648,15 @@ async function run() {
         const picker = document.getElementById('schemeToolPicker');
         assert(picker, 'missing #schemeToolPicker');
         const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
-        assert(buttons.length === 9, `expected 9 tool buttons, got ${buttons.length}`);
+        assert(buttons.length === 10, `expected 10 tool buttons, got ${buttons.length}`);
         const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
-        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle,routeAngle', `tools are ${labels.join(', ')}`);
+        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle,routeAngle,routePill', `tools are ${labels.join(', ')}`);
         assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
         assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
         for (const btn of buttons.slice(1)) {
             assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
         }
-        return '6 checkboxes removed, 9 tool buttons present';
+        return '6 checkboxes removed, 10 tool buttons present';
     });
 
     record('one tool is active at a time and only its options show', () => {
@@ -672,7 +672,7 @@ async function run() {
         const flags = () => ({
             waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, equalize: !!S.equalizeMode,
             reorder: !!S.reorderMarkersMode, transfer: !!S.transferMode, arrows: !!S.directionArrowMode,
-            angle: !!S.angleAlignMode, routeAngle: !!S.routeAngleMode,
+            angle: !!S.angleAlignMode, routeAngle: !!S.routeAngleMode, routePill: !!S.routePillMode,
         });
         const one = (name) => {
             const f = flags();
@@ -685,7 +685,7 @@ async function run() {
         };
 
         assert(active().join(',') === 'select', `initial tool is ${active().join(',')}`);
-        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow'), 'tool options must start hidden');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow') && !visible('schemeRoutePillRow'), 'tool options must start hidden');
         press('transfer');
         one('transfer');
         assert(active().join(',') === 'transfer', 'transfer button must be active');
@@ -700,7 +700,7 @@ async function run() {
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
-        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle']) {
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
         press('waypoint');
@@ -726,6 +726,9 @@ async function run() {
         press('routeAngle');
         one('routeAngle');
         assert(visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'routeAngle shows only its hint row');
+        press('routePill');
+        one('routePill');
+        assert(visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'routePill shows only its hint row');
         press('select');
         assert(active().join(',') === 'select', 'Select / move must return after metro tools');
         assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
@@ -1980,6 +1983,111 @@ async function run() {
         } finally {
             S.alignEnabled = prevAlign; S.showGuides = prevGuides;
             state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Mid-route number pill tool adds a route pill on the clicked line, parallel to it, and Changes reverts it', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_route_pill', twoRoutes: true });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]');
+            assert(tool && !tool.disabled, 'the Mid-route number pill tool is available in Metro mode');
+            tool.click();
+            assert(S.routePillMode === true, 'the Mid-route number pill tool turns on');
+            assert(document.getElementById('schemeRoutePillRow').style.display !== 'none', 'the Mid-route number pill note row shows');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            const ctm = svg.getScreenCTM();
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const line = [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === 'e_13' && (el.getAttribute('data-route-id') || '') === 'TestOp||T1');
+            assert(line, 'route T1 has its own line on edge e_13');
+            const pts = ptsOf(line);
+            const a = pts[0], b = pts[pts.length - 1];
+            const mid = { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+            line.dispatchEvent(new PointerEvent('pointerdown', {
+                bubbles: true, cancelable: true, button: 0, pointerId: 301,
+                ...toClient(mid.x, mid.y),
+            }));
+            assert(S.routePills.length === 1, 'a click on one route line adds one pill');
+            const pill = S.routePills[0];
+            assert(pill.routeId === 'TestOp||T1', 'the pill stores the clicked route');
+            assert(pill.edgeId && pill.baseEdgeId === 'e_13', 'the pill is anchored to the clicked line');
+            const drawn = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            assert(drawn, 'the pill is drawn on the editor canvas');
+            assert(drawn.getAttribute('data-route-id') === 'TestOp||T1', 'the drawn pill names its route');
+            const text = drawn.querySelector('.scheme-route-pill-text');
+            assert(text && text.textContent === 'T1', 'pill text is the route number');
+            assert(text.getAttribute('fill') === '#0d6efd', 'pill text uses the route colour');
+            assert((text.getAttribute('font-family') || '').length > 0, 'pill text uses the scheme font');
+            const shape = drawn.querySelector('.scheme-route-pill-shape');
+            assert(shape && shape.getAttribute('fill') === '#ffffff', 'pill fill defaults to white');
+            assert(shape.getAttribute('stroke') === '#000000', 'pill outline defaults to black');
+            assert(Number(shape.getAttribute('stroke-width')) <= 1.5, 'pill outline is thin');
+            assert(drawn.getAttribute('data-shape') === 'rectangle', 'a tram route draws a plain rectangle pill');
+            const rot = /rotate\(([-\d.]+)\)/.exec(drawn.getAttribute('transform') || '');
+            const lineDeg = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+            let expectedDeg = ((lineDeg % 180) + 180) % 180;
+            if (expectedDeg > 90) expectedDeg -= 180;
+            assert(rot && Math.abs(Number(rot[1]) - expectedDeg) < 0.5,
+                'pill text runs parallel to the line, never upside down' + JSON.stringify({ rot: rot && rot[1], expectedDeg }));
+            assert(!(drawn.getAttribute('transform') || '').includes('rotate(' + (expectedDeg + 90) + ')'), 'pill is not orthogonal to the line');
+            assert(Math.abs(pill.t - 0.5) < 0.08, 'the pill is placed at the point of the click');
+            const pillEdgeId = pill.edgeId;
+            // Drag the pill along the same segment; it moves with the pointer.
+            const fire = (target, type, pid, at) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY,
+            }));
+            const liveLine = [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === 'e_13' && (el.getAttribute('data-route-id') || '') === 'TestOp||T1');
+            assert(liveLine, 'the route line is redrawn after the pill is added');
+            const livePts = ptsOf(liveLine);
+            const la = livePts[0], lb = livePts[livePts.length - 1];
+            const liveMid = { x: (la[0] + lb[0]) / 2, y: (la[1] + lb[1]) / 2 };
+            const liveCtm = document.querySelector('#schemeEditCanvas svg').getScreenCTM();
+            const toLive = (x, y) => ({ clientX: liveCtm.a * x + liveCtm.c * y + liveCtm.e, clientY: liveCtm.b * x + liveCtm.d * y + liveCtm.f });
+            const pillEl = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            fire(pillEl, 'pointerdown', 302, toLive(liveMid.x, liveMid.y));
+            const near = { x: la[0] + (lb[0] - la[0]) * 0.2, y: la[1] + (lb[1] - la[1]) * 0.2 };
+            fire(canvas, 'pointermove', 302, toLive(near.x, near.y));
+            assert(Math.abs(S.routePills[0].t - 0.2) < 0.05, 'dragging the pill moves it along the segment (t=' + S.routePills[0].t + ', pts=' + JSON.stringify(livePts) + ', target=' + JSON.stringify(near) + ')');
+            assert(S.routePills[0].edgeId === pillEdgeId, 'the pill stays on the same segment');
+            const beyond = { x: la[0] + (lb[0] - la[0]) * 2.5, y: la[1] + (lb[1] - la[1]) * 2.5 };
+            fire(canvas, 'pointermove', 302, toLive(beyond.x, beyond.y));
+            assert(Math.abs(S.routePills[0].t - 1) < 1e-6, 'dragging past the segment end clamps the pill to the end');
+            const movedEl = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            const tr = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(movedEl.getAttribute('transform') || '');
+            assert(tr && Math.abs(Number(tr[1]) - lb[0]) < 0.6 && Math.abs(Number(tr[2]) - lb[1]) < 0.6,
+                'the pill stops at the segment end and cannot leave the segment');
+            fire(canvas, 'pointerup', 302, toLive(beyond.x, beyond.y));
+            assert(Math.abs(S.routePills[0].t - 1) < 1e-6, 'the dragged position is saved');
+            // Switching the route to a trolleybus redraws the pill as a hexagon.
+            state.operators.TestOp.routes.T1.mode = 'trolleybus';
+            debug.render();
+            const hexDrawn = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            assert(hexDrawn && hexDrawn.getAttribute('data-shape') === 'hexagon', 'a trolleybus route redraws the pill as a hexagon');
+            assert(hexDrawn.querySelector('polygon'), 'the hexagon pill is a polygon');
+            state.operators.TestOp.routes.T1.mode = 'tram';
+            debug.render();
+            // Revert removes the pill.
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="routePill"]');
+            assert(revertBtn, 'Changes lists the route number pill');
+            revertBtn.click();
+            assert(S.routePills.length === 0, 'Changes revert removes the pill');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-route-pill'), 'the removed pill leaves the canvas');
+            return 'click adds a parallel route-coloured pill; tram rectangle, trolleybus hexagon; Changes reverts it';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (state.operators.TestOp.routes.T1) state.operators.TestOp.routes.T1.mode = 'tram';
             if (setup) setup.restore();
             cleanupAnchoredMetroEditor(debug);
         }

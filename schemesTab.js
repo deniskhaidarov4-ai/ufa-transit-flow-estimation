@@ -18,7 +18,7 @@
 
 import { state } from './state.js';
 import { t } from './i18n.js';
-import { routeTitle } from './routeIdentity.js';
+import { routeTitle, normalizeRouteNumber } from './routeIdentity.js';
 
 import { buildRouteProfile, routeSpeed } from './routeProfile.js';
 
@@ -67,6 +67,8 @@ import {
     renderAngleAlignGuide, clearAngleAlignGuide,
     sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
+    sanitizeRoutePills, routePillFromEdgeHit, routePillShapeForMode, renderRoutePills,
+    routePillPointAtFraction, routePillFractionFromNearest,
     stampChangesNewestFirst,
     normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
@@ -246,6 +248,8 @@ const S = {
     directionArrowMode: false,
     directionArrowDir: 'forward',
     directionArrows: [],         // editor-only segment arrows: { id, edgeId, from, to, direction }
+    routePillMode: false,
+    routePills: [],              // editor-only mid-route number pills: { id, routeId, edgeId, from, to, t, x, y, angle }
 
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
     haloWidth: DEFAULT_LINE_STYLE_OPTIONS.haloWidth,
@@ -1796,6 +1800,7 @@ function exportEditorWork() {
         lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
         transferLinks: S.transferLinks,
         directionArrows: S.directionArrows,
+        routePills: S.routePills,
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1847,10 +1852,12 @@ async function importEditorWorkFile(file) {
     S.manual = JSON.parse(JSON.stringify(edits.manual || {}));
     S.transferLinks = sanitizeTransferLinks(edits.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(edits.directionArrows);
+    S.routePills = sanitizeRoutePills(edits.routePills);
     S.transferMode = false;
     S.transferFrom = null;
     S.angleAlignMode = false;
     S.routeAngleMode = false;
+    S.routePillMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.segmentMoveMode = false;
@@ -1963,6 +1970,7 @@ function metroSvgExport() {
     applyEditsToSvg(out.svg, S.editedMarkers);
     renderTransferLinks(out.svg, S.transferLinks);
     renderDirectionArrows(out.svg, S.directionArrows || []);
+    renderRoutePills(out.svg, S.routePills || [], routePillOptions());
 
     const svg = out.svg.cloneNode(true);
 
@@ -1989,6 +1997,7 @@ function exportSvgMarkup(svgText) {
             applyEditsToSvg(root, S.editedMarkers);
             renderTransferLinks(root, S.transferLinks);
             renderDirectionArrows(root, S.directionArrows || []);
+            renderRoutePills(root, S.routePills || [], routePillOptions());
             return new XMLSerializer().serializeToString(root);
         }
     } catch (e) {
@@ -3160,6 +3169,7 @@ function wireEvents() {
         let stopDrag = null;
         let markerDrag = null;
         let segmentDrag = null;
+        let routePillDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
 
         // Waypoint addition mode: capture a click on a line segment before the
@@ -3477,6 +3487,115 @@ function wireEvents() {
             renderEditorCanvas();
             e.preventDefault();
             e.stopImmediatePropagation();
+        }, true);
+
+        // Mid-route number pill: click one route line's segment to add a pill
+        // at the click point, parallel to that segment. Drag an existing pill
+        // to move it along that same segment; the pill stays inside the
+        // segment and never leaves it.
+        const routePillLineFor = (root, pill) => {
+            if (!root || !pill || typeof root.querySelectorAll !== 'function') return null;
+            return [...root.querySelectorAll('polyline.metro-edge')]
+                .find((el) => String(el.getAttribute('data-route-id') || '') === String(pill.routeId)
+                    && String(el.getAttribute('data-edge-id') || '') === String(pill.edgeId)) || null;
+        };
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0) return;
+            const pillEl = e.target?.closest?.('.scheme-route-pill');
+            if (pillEl && editorCanvas.contains(pillEl) && (S.routePillMode || activeEditorTool() === 'select')) {
+                const pillId = pillEl.getAttribute('data-pill-id') || '';
+                const pill = (S.routePills || []).find((item) => String(item.id) === String(pillId));
+                const root = editorSvg();
+                const lineEl = pill ? routePillLineFor(root, pill) : null;
+                if (pill && lineEl) {
+                    routePillDrag = {
+                        pointerId: e.pointerId,
+                        pillId: String(pill.id),
+                        lineEl,
+                        moved: false,
+                        historyPushed: false,
+                        original: JSON.parse(JSON.stringify(pill)),
+                    };
+                    try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+            }
+            if (!S.routePillMode) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el || !hit.el.getAttribute('data-route-id')) return;
+            const pill = routePillFromEdgeHit(hit.el, hit.nearest);
+            if (!pill) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            pushEditHistory();
+            S.routePills = sanitizeRoutePills([...(S.routePills || []), pill]);
+            saveCurrentEdits();
+            renderEditorCanvas();
+            const info = routePillInfo(pill.routeId) || {};
+            setStatus(t('ui.schemes.statusRoutePillAdded', { route: info.label || pill.routeId }));
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const pts = editorPolylinePoints(routePillDrag.lineEl);
+            const nearest = editorNearestOnPolyline(p, pts);
+            if (!nearest) return;
+            const t = routePillFractionFromNearest(pts, nearest);
+            const point = routePillPointAtFraction(pts, t);
+            if (!point) return;
+            const cur = (S.routePills || []).find((item) => String(item.id) === routePillDrag.pillId);
+            if (!cur) return;
+            if (!routePillDrag.historyPushed) {
+                pushEditHistory();
+                routePillDrag.historyPushed = true;
+            }
+            routePillDrag.moved = true;
+            S.routePills = sanitizeRoutePills((S.routePills || []).map((item) => (
+                String(item.id) === routePillDrag.pillId
+                    ? { ...item, t: point.t, x: point.x, y: point.y, angle: point.angle }
+                    : item
+            )));
+            const root = editorSvg();
+            if (root) {
+                renderRoutePills(root, S.routePills, routePillOptions());
+                const mark = root.querySelector(`.scheme-route-pill[data-pill-id="${CSS.escape ? CSS.escape(routePillDrag.pillId) : routePillDrag.pillId}"]`);
+                if (mark) mark.classList.add('is-dragging');
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const drag = routePillDrag;
+            routePillDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const movedPill = (S.routePills || []).find((item) => String(item.id) === drag.pillId);
+                const info = movedPill ? routePillInfo(movedPill.routeId) : null;
+                setStatus(t('ui.schemes.statusRoutePillMoved', { route: (info && info.label) || (movedPill && movedPill.routeId) || '' }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const drag = routePillDrag;
+            routePillDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.routePills = sanitizeRoutePills((S.routePills || []).map((item) => (
+                    String(item.id) === drag.pillId ? drag.original : item
+                )));
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
         }, true);
 
         const angleRefFromEdgeHit = (hit) => {
@@ -4264,6 +4383,7 @@ function wireEvents() {
                 }
                 if ((S.transferLinks || []).length) renderTransferLinks(root, S.transferLinks);
                 if ((S.directionArrows || []).length) renderDirectionArrows(root, S.directionArrows);
+                if ((S.routePills || []).length) renderRoutePills(root, S.routePills, routePillOptions());
                 if (S.showGuides !== false) {
                     updateDragGuideAngles(root, { showAngles: S.showAngles !== false });
                 } else {
@@ -4404,7 +4524,7 @@ let editsStore = null;
 function normalizeStoreEntry(entry) {
 
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
+        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [] };
     }
 
     if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
@@ -4415,13 +4535,14 @@ function normalizeStoreEntry(entry) {
             geometryEdits: sanitizeGeometryEdits(entry.geometryEdits),
             transferLinks: sanitizeTransferLinks(entry.transferLinks),
             directionArrows: sanitizeDirectionArrows(entry.directionArrows),
+            routePills: sanitizeRoutePills(entry.routePills),
         };
 
     }
 
     // v1 stored a bare marker map.
 
-    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [] };
 
 }
 
@@ -4709,6 +4830,7 @@ function resetEditSessionState() {
     S.reorderMarkersMode = false;
     S.angleAlignMode = false;
     S.routeAngleMode = false;
+    S.routePillMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.selectedWaypoints = [];
@@ -4729,6 +4851,7 @@ function applyEditorWorkFields(work) {
     S.geometryEdits = sanitizeGeometryEdits(clean.geometryEdits);
     S.transferLinks = sanitizeTransferLinks(clean.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(clean.directionArrows);
+    S.routePills = sanitizeRoutePills(clean.routePills);
     S.nodeOrders = JSON.parse(JSON.stringify(clean.nodeOrders || {}));
     S.chainBorders = clean.chainBorders ? { ...clean.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(clean.manual || {}));
@@ -4840,6 +4963,7 @@ function currentRawEditorWork() {
         lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
         transferLinks: S.transferLinks || [],
         directionArrows: S.directionArrows || [],
+        routePills: S.routePills || [],
     };
 }
 
@@ -4898,6 +5022,7 @@ function legacyWorkForKey(key) {
         chainBorders: active,
         transferLinks: entry.transferLinks,
         directionArrows: entry.directionArrows,
+        routePills: entry.routePills,
     });
 }
 
@@ -5752,6 +5877,27 @@ function routeBySchemeKey(key) {
     return { op, rte, route };
 }
 
+// Route info used by mid-route number pills: the route number, the route colour
+// and the route mode. The mode picks the pill shape at every render, so a mode
+// or colour edit shows on the next redraw.
+function routePillInfo(routeId) {
+    const id = String(routeId == null ? '' : routeId);
+    const hit = routeBySchemeKey(id);
+    if (!hit) return null;
+    const route = hit.route || {};
+    const label = normalizeRouteNumber(route.number, hit.rte) || hit.rte || id;
+    const color = '#' + (normalizeRouteColor((S.colors && S.colors[id]) || route.color || '') || '0d6efd');
+    return { label, color, mode: normalizeMode(route.mode) };
+}
+
+function routePillOptions() {
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        resolveRoute: (routeId) => routePillInfo(routeId),
+    };
+}
+
 function canEditRouteColor() {
     if (!canEditRole(state.currentUserRole)) return false;
     if (state.isViewingShared || state.isWorkspaceLocked) return false;
@@ -5839,6 +5985,7 @@ function editHistorySnapshot() {
         geometryEdits: sanitizeGeometryEdits(S.geometryEdits),
         transferLinks: JSON.parse(JSON.stringify(S.transferLinks || [])),
         directionArrows: JSON.parse(JSON.stringify(S.directionArrows || [])),
+        routePills: JSON.parse(JSON.stringify(S.routePills || [])),
         colorEdits: JSON.parse(JSON.stringify(S.colorEdits || {})),
 
     };
@@ -5866,6 +6013,7 @@ function restoreEditSnapshot(snap) {
     S.geometryEdits = sanitizeGeometryEdits(snap && snap.geometryEdits);
     S.transferLinks = sanitizeTransferLinks(snap && snap.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(snap && snap.directionArrows);
+    S.routePills = sanitizeRoutePills(snap && snap.routePills);
     const previousColorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     const targetColorEdits = snap && snap.colorEdits && typeof snap.colorEdits === 'object' ? JSON.parse(JSON.stringify(snap.colorEdits)) : {};
     const colorKeys = new Set([...Object.keys(previousColorEdits), ...Object.keys(targetColorEdits)]);
@@ -6320,6 +6468,7 @@ function resetAllEdits() {
         S.editorGeometryMeta = null;
         S.transferLinks = [];
         S.directionArrows = [];
+        S.routePills = [];
     }
     const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     if (Object.keys(colorEdits).length) {
@@ -6434,6 +6583,15 @@ function collectEditorChanges() {
             detail: reverse ? 'reverse (line end → start)' : 'forward (line start → end)',
         });
     }
+    for (const pill of S.routePills || []) {
+        const info = routePillInfo(pill.routeId) || {};
+        const routeLabel = info.label || pill.routeId;
+        changes.push({
+            kind: 'routePill', key: pill.id,
+            label: `Route number pill · ${routeLabel}`,
+            detail: `${routePillShapeForMode(info.mode)} shape · on ${nameOf(pill.from)} → ${nameOf(pill.to)}`,
+        });
+    }
     return changes;
 }
 
@@ -6490,6 +6648,8 @@ function revertEditorChange(kind, key) {
         if (S.selectedTransferLink && String(S.selectedTransferLink) === String(k)) S.selectedTransferLink = null;
     } else if (kind === 'direction') {
         S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
+    } else if (kind === 'routePill') {
+        S.routePills = sanitizeRoutePills((S.routePills || []).filter((pill) => pill.id !== k));
     } else if (kind === 'color') {
         if (!revertColorEdit(k)) {
             if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
@@ -6681,6 +6841,7 @@ function finishEditorCanvas(root, bounds) {
     applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width });
     renderTransferLinks(root, S.transferLinks || []);
     renderDirectionArrows(root, S.directionArrows || []);
+    renderRoutePills(root, S.routePills || [], routePillOptions());
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     paintSegmentSelection(root);
@@ -6751,8 +6912,8 @@ function renderEditorCanvasBody() {
     syncEditUi();
 }
 
-const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle'];
-const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle']);
+const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle', 'routePill'];
+const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']);
 
 function editorToolUnavailable(toolId) {
     if (METRO_ONLY_EDITOR_TOOLS.has(toolId)) return S.mode !== 'metro';
@@ -6769,6 +6930,7 @@ function activeEditorTool() {
     if (S.directionArrowMode) return 'arrows';
     if (S.angleAlignMode) return 'angle';
     if (S.routeAngleMode) return 'routeAngle';
+    if (S.routePillMode) return 'routePill';
     return 'select';
 }
 
@@ -6790,6 +6952,7 @@ function selectEditorTool(tool) {
     S.directionArrowMode = next === 'arrows';
     S.angleAlignMode = next === 'angle';
     S.routeAngleMode = next === 'routeAngle';
+    S.routePillMode = next === 'routePill';
     S.transferFrom = null;
     if (next !== 'angle' && next !== 'routeAngle') {
         S.angleRef = null;
@@ -6805,6 +6968,7 @@ function selectEditorTool(tool) {
     else if (next === 'arrows') setStatus(t('ui.schemes.status21'));
     else if (next === 'angle') setStatus(t(S.angleRef ? 'ui.schemes.status19' : 'ui.schemes.status20'));
     else if (next === 'routeAngle') setStatus(t(S.angleRef ? 'ui.schemes.statusRouteAngleRef' : 'ui.schemes.statusRouteAnglePick', S.angleRef ? { angle: (Number(S.angleRef.angleDeg) || 0).toFixed(1) } : undefined));
+    else if (next === 'routePill') setStatus(t('ui.schemes.routePillNoteStatic'));
     else setStatus('');
 }
 
@@ -6895,6 +7059,8 @@ function syncEditUi() {
     }
     const routeAngleRowEl = document.getElementById('schemeRouteAlignRow');
     if (routeAngleRowEl) routeAngleRowEl.style.display = S.routeAngleMode ? 'flex' : 'none';
+    const routePillRowEl = document.getElementById('schemeRoutePillRow');
+    if (routePillRowEl) routePillRowEl.style.display = S.routePillMode ? 'flex' : 'none';
     const routeAngleNoteEl = document.getElementById('schemeRouteAlignNote');
     if (routeAngleNoteEl) {
         if (!S.angleRef) {
@@ -6914,6 +7080,7 @@ function syncEditUi() {
         editorCanvasEl.classList.toggle('is-angle-aligning', !!S.angleAlignMode || !!S.routeAngleMode);
         editorCanvasEl.classList.toggle('is-route-angle-aligning', !!S.routeAngleMode);
         editorCanvasEl.classList.toggle('is-direction-arrows', !!S.directionArrowMode);
+        editorCanvasEl.classList.toggle('is-adding-route-pills', !!S.routePillMode);
     }
     if (root && typeof root.querySelectorAll === 'function') {
         const refId = (S.angleAlignMode || S.routeAngleMode) && S.angleRef ? String(S.angleRef.edgeId || '') : '';

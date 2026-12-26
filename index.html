@@ -691,6 +691,7 @@
                                         <button type="button" class="scheme-tool-btn" data-scheme-tool="arrows" aria-pressed="false">Direction arrows</button>
                                         <button type="button" class="scheme-tool-btn" data-scheme-tool="angle" aria-pressed="false">Angle alignment</button>
                                         <button type="button" class="scheme-tool-btn" data-scheme-tool="routeAngle" aria-pressed="false" data-i18n="ui.schemes.toolRouteAngle">Route alignment</button>
+                                        <button type="button" class="scheme-tool-btn" data-scheme-tool="routePill" aria-pressed="false" data-i18n="ui.schemes.toolRoutePill">Mid-route number pill</button>
                                     </div>
                                     <div id="schemeEditorToolHint" class="scheme-note" data-i18n="ui.schemes.toolSelectHint">Drag stops, markers, or labels. Ctrl+click a stop to set an anchor.</div>
                                 </div>
@@ -717,6 +718,10 @@
                                 <div id="schemeRouteAlignRow" class="scheme-field" style="display:none;">
                                     <span class="scheme-field-label" data-i18n="ui.schemes.toolRouteAngle">Route alignment</span>
                                     <div id="schemeRouteAlignNote" class="scheme-note" data-i18n="ui.schemes.routeAngleNoteStatic">Click a single route line to set the example angle, then drag a multi-line segment. Its lines snap to 0°, 45°, 90° or 135° from that line and keep their relative spacing. Click another line to change the example. Hold Alt to skip snapping.</div>
+                                </div>
+                                <div id="schemeRoutePillRow" class="scheme-field" style="display:none;">
+                                    <span class="scheme-field-label" data-i18n="ui.schemes.toolRoutePill">Mid-route number pill</span>
+                                    <div id="schemeRoutePillNote" class="scheme-note" data-i18n="ui.schemes.routePillNoteStatic">Click a single route line to add a pill with the route number. The pill sits on the line, parallel to it, in the route colour. Its shape follows the route mode: rounded for a bus, a stretched hexagon for a trolleybus, a rectangle for a tram. Drag a pill along its segment to move it; it stays inside the segment. Revert it in Changes to remove it.</div>
                                 </div>
                                     </div>
                                 </details>

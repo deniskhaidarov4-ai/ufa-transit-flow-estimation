@@ -116,6 +116,7 @@ export function sanitizeEditorWorkEdits(raw) {
         lineStyles: sanitizeLineStyleState(edit.lineStyles),
         transferLinks: sanitizeTransferLinks(edit.transferLinks),
         directionArrows: sanitizeDirectionArrows(edit.directionArrows),
+        routePills: sanitizeRoutePills(edit.routePills),
     };
 }
 
@@ -285,6 +286,268 @@ export function renderDirectionArrows(root, marks = []) {
             tri.setAttribute('stroke-linejoin', 'round');
             g.appendChild(tri);
         }
+        layer.appendChild(g);
+    }
+    return layer;
+}
+
+// Mid-route number pills: manually placed route-number pills that sit on one
+// route line, parallel to it. Each pill stores the route, the line it belongs
+// to, the fraction along that line and a fallback point/angle. The pill shape
+// follows the route mode: bus and other modes use a rounded pill, trolleybus a
+// stretched hexagon, tram a plain rectangle. Default fill is white with a thin
+// black outline; the text uses the route colour and the scheme font.
+export const ROUTE_PILL_SHAPES = ['pill', 'hexagon', 'rectangle'];
+
+export function routePillShapeForMode(mode) {
+    const id = String(mode == null ? '' : mode).trim().toLowerCase();
+    if (id === 'trolleybus') return 'hexagon';
+    if (id === 'tram') return 'rectangle';
+    return 'pill';
+}
+
+function clampFraction(value, fallback = 0.5) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(1, n));
+}
+
+function readableLineAngleDeg(deg) {
+    const n = Number(deg);
+    if (!Number.isFinite(n)) return 0;
+    let d = ((n % 180) + 180) % 180;
+    if (d > 90) d -= 180;
+    return d;
+}
+
+export function sanitizeRoutePills(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const byId = new Map();
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const routeId = String(item.routeId == null ? '' : item.routeId).trim();
+        if (!routeId) continue;
+        const x = Number(item.x), y = Number(item.y);
+        const angle = Number(item.angle);
+        const id = String(item.id || '').trim() || `${routeId}@${String(item.edgeId || '')}:${clampFraction(item.t)}`;
+        const pill = {
+            id,
+            routeId,
+            edgeId: String(item.edgeId == null ? '' : item.edgeId),
+            baseEdgeId: String(item.baseEdgeId == null ? '' : item.baseEdgeId),
+            from: String(item.from == null ? '' : item.from),
+            to: String(item.to == null ? '' : item.to),
+            t: clampFraction(item.t),
+            x: Number.isFinite(x) ? x : 0,
+            y: Number.isFinite(y) ? y : 0,
+            angle: Number.isFinite(angle) ? readableLineAngleDeg(angle) : 0,
+        };
+        byId.set(id, pill);
+    }
+    return [...byId.values()];
+}
+
+// Point and readable angle at a fraction (0..1) of a polyline's length.
+export function routePillPointAtFraction(points, fraction) {
+    const pts = Array.isArray(points) ? points.filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) : [];
+    if (pts.length < 2) return null;
+    const lens = [];
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(Number(pts[i + 1].x) - Number(pts[i].x), Number(pts[i + 1].y) - Number(pts[i].y));
+        lens.push(len);
+        total += len;
+    }
+    if (!(total > 1e-9)) return null;
+    const f = clampFraction(fraction);
+    let target = total * f;
+    let idx = lens.length - 1;
+    for (let i = 0; i < lens.length; i++) {
+        if (target <= lens[i] + 1e-9) { idx = i; break; }
+        target -= lens[i];
+    }
+    const a = pts[idx], b = pts[idx + 1];
+    const segLen = lens[idx] || 0;
+    const u = segLen > 1e-9 ? Math.max(0, Math.min(1, target / segLen)) : 0;
+    const x = Number(a.x) + (Number(b.x) - Number(a.x)) * u;
+    const y = Number(a.y) + (Number(b.y) - Number(a.y)) * u;
+    const angle = Math.atan2(Number(b.y) - Number(a.y), Number(b.x) - Number(a.x)) * 180 / Math.PI;
+    return { x, y, angle: readableLineAngleDeg(angle), t: f };
+}
+
+// Fraction along a polyline from an editor nearest-point hit ({ segment, t }).
+export function routePillFractionFromNearest(points, nearest) {
+    const pts = Array.isArray(points) ? points.filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) : [];
+    if (pts.length < 2 || !nearest) return 0.5;
+    const lens = [];
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(Number(pts[i + 1].x) - Number(pts[i].x), Number(pts[i + 1].y) - Number(pts[i].y));
+        lens.push(len);
+        total += len;
+    }
+    if (!(total > 1e-9)) return 0.5;
+    const seg = Math.max(0, Math.min(lens.length - 1, Math.round(Number(nearest.segment) || 0)));
+    let before = 0;
+    for (let i = 0; i < seg; i++) before += lens[i];
+    const within = seg < lens.length ? lens[seg] * clampFraction(nearest.t) : 0;
+    return clampFraction((before + within) / total);
+}
+
+// Build one stored pill from a clicked route line and the nearest-point hit.
+export function routePillFromEdgeHit(el, nearest, id) {
+    if (!el || typeof el.getAttribute !== 'function' || !nearest) return null;
+    const routeId = String(el.getAttribute('data-route-id') || '').trim();
+    if (!routeId) return null;
+    const pts = parsePolylinePoints(el);
+    const t = routePillFractionFromNearest(pts, nearest);
+    const point = routePillPointAtFraction(pts, t);
+    if (!point) return null;
+    return sanitizeRoutePills([{
+        id: id || `pill_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        routeId,
+        edgeId: String(el.getAttribute('data-edge-id') || ''),
+        baseEdgeId: String(el.getAttribute('data-base-edge-id') || ''),
+        from: String(el.getAttribute('data-from') || ''),
+        to: String(el.getAttribute('data-to') || ''),
+        t: point.t,
+        x: point.x,
+        y: point.y,
+        angle: point.angle,
+    }])[0] || null;
+}
+
+// Pure pill outline points for a shape. Returns a point list for a hexagon and
+// null for the rect shapes (the caller builds their rect element).
+export function routePillOutline(shape, width, height) {
+    const w = Math.max(1, Number(width) || 1);
+    const h = Math.max(1, Number(height) || 1);
+    const kind = ROUTE_PILL_SHAPES.includes(shape) ? shape : 'pill';
+    if (kind !== 'hexagon') return null;
+    const cut = Math.min(h * 0.5, w * 0.3);
+    const hw = w / 2, hh = h / 2;
+    return [
+        { x: -hw + cut, y: -hh },
+        { x: hw - cut, y: -hh },
+        { x: hw, y: 0 },
+        { x: hw - cut, y: hh },
+        { x: -hw + cut, y: hh },
+        { x: -hw, y: 0 },
+    ];
+}
+
+export function routePillSize(label, fontSize = 13) {
+    const fs = Number.isFinite(Number(fontSize)) && Number(fontSize) > 0 ? Number(fontSize) : 13;
+    const height = Math.max(11, Math.round(fs * 0.95));
+    const pillFontSize = Math.max(8, Math.round(fs * 0.72));
+    const text = String(label == null ? '' : label);
+    const width = Math.max(height + 2, 8 + text.length * pillFontSize * 0.62);
+    return { width, height, fontSize: pillFontSize };
+}
+
+function routePillLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-route-pills');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-route-pills');
+    const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
+    if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+        anchor.parentNode.insertBefore(layer, anchor);
+    } else if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+    } else {
+        return null;
+    }
+    return layer;
+}
+
+// Draw the mid-route number pills. A pill follows its route line when the line
+// moves: its centre and angle come from the current polyline at the stored
+// fraction, and the stored point is the fallback when the line is gone.
+export function renderRoutePills(root, pills = [], options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = routePillLayerFor(root);
+    if (!layer) return null;
+    const clean = sanitizeRoutePills(pills);
+    if (!clean.length) return layer;
+    const polylines = [...root.querySelectorAll('polyline.metro-edge')];
+    const resolve = options && typeof options.resolveRoute === 'function' ? options.resolveRoute : null;
+    const fontSize = options && options.fontSize != null ? options.fontSize : 13;
+    const fontFamily = options && options.fontFamily ? String(options.fontFamily) : '';
+    const fill = options && options.fill ? String(options.fill) : '#ffffff';
+    const stroke = options && options.stroke ? String(options.stroke) : '#000000';
+    const strokeWidth = options && options.strokeWidth != null ? String(options.strokeWidth) : '1';
+    const doc = root.ownerDocument || document;
+    // A pill belongs to the exact segment that was clicked. If that segment
+    // line is gone, keep the pill at its stored point instead of jumping to
+    // another segment of the same route.
+    const findLine = (pill) => {
+        const lines = polylines.filter((el) => String(el.getAttribute('data-route-id') || '') === pill.routeId);
+        if (!lines.length) return null;
+        if (pill.edgeId) return lines.find((el) => String(el.getAttribute('data-edge-id') || '') === pill.edgeId) || null;
+        if (pill.baseEdgeId) return lines.find((el) => String(el.getAttribute('data-base-edge-id') || '') === pill.baseEdgeId) || null;
+        return lines.find((el) => pill.from && pill.to && ((String(el.getAttribute('data-from') || '') === pill.from && String(el.getAttribute('data-to') || '') === pill.to)
+            || (String(el.getAttribute('data-from') || '') === pill.to && String(el.getAttribute('data-to') || '') === pill.from))) || null;
+    };
+    for (const pill of clean) {
+        const info = (resolve && resolve(pill.routeId)) || {};
+        const label = String(info.label == null ? pill.routeId : info.label);
+        const color = info.color && String(info.color).trim() ? String(info.color) : '#0d6efd';
+        const mode = info.mode == null ? 'bus' : info.mode;
+        const shape = routePillShapeForMode(mode);
+        const el = findLine(pill);
+        const point = el ? routePillPointAtFraction(parsePolylinePoints(el), pill.t) : null;
+        const x = point ? point.x : pill.x;
+        const y = point ? point.y : pill.y;
+        const angle = point ? point.angle : pill.angle;
+        const size = routePillSize(label, fontSize);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-route-pill');
+        g.setAttribute('data-pill-id', pill.id);
+        g.setAttribute('data-route-id', pill.routeId);
+        g.setAttribute('data-mode', String(mode));
+        g.setAttribute('data-shape', shape);
+        g.setAttribute('transform', `translate(${fmt(x)} ${fmt(y)}) rotate(${fmt(angle)})`);
+        g.setAttribute('pointer-events', 'none');
+        let shapeEl;
+        if (shape === 'hexagon') {
+            shapeEl = doc.createElementNS(SVG_NS, 'polygon');
+            const pts = routePillOutline(shape, size.width, size.height) || [];
+            shapeEl.setAttribute('points', pts.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(' '));
+        } else {
+            shapeEl = doc.createElementNS(SVG_NS, 'rect');
+            shapeEl.setAttribute('x', fmt(-size.width / 2));
+            shapeEl.setAttribute('y', fmt(-size.height / 2));
+            shapeEl.setAttribute('width', fmt(size.width));
+            shapeEl.setAttribute('height', fmt(size.height));
+            shapeEl.setAttribute('rx', shape === 'pill' ? fmt(size.height / 2) : '0');
+        }
+        shapeEl.setAttribute('class', 'scheme-route-pill-shape');
+        shapeEl.setAttribute('fill', fill);
+        shapeEl.setAttribute('stroke', stroke);
+        shapeEl.setAttribute('stroke-width', strokeWidth);
+        g.appendChild(shapeEl);
+        const text = doc.createElementNS(SVG_NS, 'text');
+        text.setAttribute('class', 'scheme-route-pill-text');
+        text.setAttribute('x', '0');
+        text.setAttribute('y', fmt(size.fontSize * 0.36));
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('font-size', fmt(size.fontSize));
+        text.setAttribute('font-weight', '700');
+        if (fontFamily) text.setAttribute('font-family', fontFamily);
+        text.setAttribute('fill', color);
+        text.textContent = label;
+        g.appendChild(text);
         layer.appendChild(g);
     }
     return layer;

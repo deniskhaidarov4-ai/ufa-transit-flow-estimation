@@ -357,6 +357,7 @@ export function mergeEditorWorkEdits(masterRaw, overrideRaw) {
         },
         transferLinks: mergeByItemId(base.transferLinks, over.transferLinks),
         directionArrows: mergeByItemId(base.directionArrows, over.directionArrows),
+        routePills: mergeByItemId(base.routePills, over.routePills),
     });
 }
 
@@ -384,6 +385,7 @@ export function editorWorkOverride(fullRaw, masterRaw) {
         },
         transferLinks: diffByItemId(full.transferLinks, base.transferLinks),
         directionArrows: diffByItemId(full.directionArrows, base.directionArrows),
+        routePills: diffByItemId(full.routePills, base.routePills),
     });
 }
 
