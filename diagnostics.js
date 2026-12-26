@@ -319,6 +319,7 @@ function render() {
     const rejected = Number(summary.rejected) || 0;
     const rejectedByPair = summary.rejectedByPair || {};
     const rejectedPairs = Number(summary.rejectedPairs) || Object.keys(rejectedByPair).length;
+    const unresolved = Number(summary.unresolved) || 0;
     const unattributed = Number(summary.unattributed) || 0;
     const cards = [
         ['Model population', fmt(s.modelPopulation), `${s.places.length} place${s.places.length === 1 ? '' : 's'} (sum of place.population)`],
@@ -330,7 +331,7 @@ function render() {
         ['Rejected after reassignment', fmt(rejected), `${fmt(rejectedPairs)} place pair${rejectedPairs === 1 ? '' : 's'} with no way to travel in time`],
         ['Reassignment', summary.reassignmentConverged === false ? 'did not converge' : (summary.reassignmentConverged === true ? 'converged' : 'not run'),
             summary.reassignmentConverged === false
-                ? 'the search stopped at the iteration cap; rejections are provisional'
+                ? `${fmt(unresolved)} rider${unresolved === 1 ? '' : 's'} unresolved, not rejected`
                 : `${fmt(summary.reassignmentIterations || 0)} pass${Number(summary.reassignmentIterations) === 1 ? '' : 'es'}`],
         ['Observed daily boardings', s.observedRoutes ? fmt(observed) : '—', s.observedRoutes
             ? `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`
@@ -377,9 +378,11 @@ function render() {
                 <td class="diag-num">${fmt(value)}</td>
             </tr>`;
         }).join('');
-    const rejectedHtml = rejectedRows
-        ? `${summary.reassignmentConverged === false ? '<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap was reached before every rider could be retried, so the rejected total is provisional and may be too high.</div>' : ''}
-           <h4 class="diag-heading">Rejected demand by place pair</h4>
+    const nonConvergedHtml = summary.reassignmentConverged === false
+        ? `<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap stopped the retry before every rider was tested; ${fmt(unresolved)} rider${unresolved === 1 ? '' : 's'} remain unresolved and are not counted as rejected.</div>`
+        : '';
+    const rejectedTableHtml = rejectedRows
+        ? `<h4 class="diag-heading">Rejected demand by place pair</h4>
            <div class="diag-table-wrap">
                <table class="diag-table">
                    <thead><tr><th>Origin place</th><th>Destination place</th><th>Rejected riders</th></tr></thead>
@@ -388,6 +391,7 @@ function render() {
            </div>
            <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
         : '';
+    const rejectedHtml = nonConvergedHtml + rejectedTableHtml;
     // Wave 8 remainder: the network retry happens after the per-departure queue, so a planner
     // needs a stop-level answer beside the place-pair answer. One row per (route, leg, stop):
     // "moved" riders were carried by another same-pair route, "abandoned" had no way left.

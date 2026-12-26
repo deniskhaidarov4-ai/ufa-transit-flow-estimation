@@ -58,13 +58,17 @@ export function departureWeights(departures, window = {}) {
     }
     const end = start + length;
     const inside = [];
-    let previousBefore = null;
+    let hasEarlier = false;
     for (const minute of list) {
         const shifted = minute < start ? minute + MINUTES_PER_DAY : minute;
-        if (shifted >= start && shifted < end) inside.push(shifted);
-        // The latest service before the window: the previous departure of this window's first bus.
-        const earlier = minute >= start ? minute - MINUTES_PER_DAY : minute;
-        if (previousBefore == null || earlier > previousBefore) previousBefore = earlier;
+        if (shifted >= start && shifted < end) {
+            inside.push(shifted);
+        } else if (minute < start && shifted >= end) {
+            // A real earlier departure on this clock day, not the overnight copy of a departure
+            // that a wrapping window already contains. Future departures shifted back a day are
+            // not earlier service for this window.
+            hasEarlier = true;
+        }
     }
 
     // A bus that departs exactly when the window opens has no gap before it, so the interval
@@ -75,9 +79,9 @@ export function departureWeights(departures, window = {}) {
     // unchanged and still tile exactly once; the first bus now carries the riders who were
     // already waiting when it left. Only applied when no earlier departure exists and there is at
     // least a second departure to borrow the gap from.
-    let previous = previousBefore == null ? start : Math.max(start, previousBefore);
+    let previous = start;
     let leadGap = 0;
-    if (inside.length > 1 && previous <= start && inside[0] <= start + 1e-9) {
+    if (inside.length > 1 && !hasEarlier && inside[0] <= start + 1e-9) {
         leadGap = inside[1] - inside[0];
         previous = start - leadGap;
     }

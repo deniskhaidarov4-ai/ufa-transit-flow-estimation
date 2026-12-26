@@ -403,7 +403,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
+export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = anchoredDeterrence(_deterrence) } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -417,7 +417,6 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
     for (let i = 0; i < list.length; i++) indexById.set(list[i].id, i);
 
     const access = new Array(list.length);
-    const accessIdSets = new Array(list.length);
     const mapping = new Array(list.length).fill(null);
     let originsNoAccess = 0;
     let destinationsNoAccess = 0;
@@ -431,7 +430,6 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         const zone = list[i];
         const candidates = normalizeAccess(accessCandidates(zone, placeList, maxAccessWalkKm));
         access[i] = candidates;
-        accessIdSets[i] = new Set(candidates.map(c => c.placeId));
         mapping[i] = candidates[0]?.placeId || null;
         accessIdSignature += (candidates.length ? JSON.stringify(candidates.map(c => String(c.placeId)).sort()) : '') + ';';
         if (candidates.length === 0) {
@@ -505,10 +503,10 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         const origins = access[oi];
         const destinations = access[di];
         if (!origins.length || !destinations.length) return false;
-        // At least one origin/destination access-point pair must be distinct.
-        // This is checked on zones, before allocation; individual same-place
-        // pairs are removed later rather than renormalising the whole zone away.
-        if (!destinations.some(d => !accessIdSets[oi].has(d.placeId))) return false;
+        // At least one origin/destination access-point pair must be distinct. This is checked on
+        // zones, before allocation; individual same-place pairs are removed later rather than
+        // renormalising the whole zone away.
+        if (!origins.some(o => destinations.some(d => o.placeId !== d.placeId))) return false;
         return typeof eligible === 'function' ? !!eligible(origin, destination) : true;
     };
 

@@ -612,6 +612,25 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // taken out of its cells and are now either carried elsewhere or waiting in `pending`.
     for (const routeKey in perRoute) extractFromRoute(routeKey);
     rebuildChanged();
+    // One departure can carry capacity on every leg it serves, so the route's physical ceiling is
+    // the sum over departures of capacity times the legs that departure actually serves.
+    const capacityTotalCache = new WeakMap();
+    const routeCapacityTotal = (built) => {
+        const loads = built && built.loads;
+        const cap = Number(loads && loads.capacityPerRun);
+        if (!(cap > 0)) return 0;
+        let cached = capacityTotalCache.get(loads);
+        if (cached != null) return cached;
+        let legCount = 0;
+        for (const departure of loads.departures || []) {
+            for (const leg of departure.legs || []) {
+                if (leg && Array.isArray(leg.stops) && leg.stops.length) legCount += 1;
+            }
+        }
+        const total = cap * legCount;
+        capacityTotalCache.set(loads, total);
+        return total;
+    };
     let stalled = false;
     while (pending.size && iterations < maxIterations) {
         iterations += 1;
@@ -622,8 +641,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         const addedByRoute = new Map();
 
         const routeRoomFor = (routeKey, built) => {
-            const departures = built.loads.departures.length;
-            const capacityTotal = built.loads.capacityPerRun * departures;
+            const capacityTotal = routeCapacityTotal(built);
             return Math.max(0, capacityTotal - perRoute[routeKey].totalBoardings
                 - (addedByRoute.get(routeKey) || 0));
         };
@@ -748,13 +766,24 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // moving riders is NOT convergence — some demand is still in flight.
     converged = pending.size === 0 || stalled;
 
-    // Whatever is still pending is genuinely rejected inside this period, whether it was proved
-    // impossible by a stalled round or the cap stopped the search. This is the number the owner
-    // asked to see per place pair: the network's unmet demand, not a pass-up a later bus absorbs.
-    for (const chunk of pending.values()) {
-        rejected.set(chunk.oPlace + '||' + chunk.dPlace,
-            (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
-        for (const [origin, amount] of chunk.byOrigin) addToOrigin(rejectedByOrigin, origin, amount);
+    // Settled pending demand is genuinely rejected inside this period, whether it was proved
+    // impossible by a stalled round or the queue emptied. When the iteration cap stopped the
+    // search, the remaining riders were never fully retried: keep them unresolved instead of
+    // calling them rejected, and exclude them from served demand.
+    const unresolvedByPair = {};
+    let unresolvedTotal = 0;
+    if (converged) {
+        for (const chunk of pending.values()) {
+            rejected.set(chunk.oPlace + '||' + chunk.dPlace,
+                (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
+            for (const [origin, amount] of chunk.byOrigin) addToOrigin(rejectedByOrigin, origin, amount);
+        }
+    } else {
+        for (const chunk of pending.values()) {
+            const pair = chunk.oPlace + '||' + chunk.dPlace;
+            unresolvedByPair[pair] = (unresolvedByPair[pair] || 0) + chunk.amount;
+            unresolvedTotal += chunk.amount;
+        }
     }
     // `unattributed` is a data-quality signal: demand that could not be named as a place pair. It is
     // NOT added to the rejected total, because those riders were never removed from the route either;
@@ -772,6 +801,8 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         rejected: rejectedTotal,
         rejectedByPair: byPair,
         rejectedPairs: rejected.size,
+        unresolved: unresolvedTotal,
+        unresolvedByPair,
         // Per-stop presentation of the same fixed demand. These rows are NOT used by the solver; they
         // let the Diagnostics view name the stop (and departure leg) that lost the riders, beside the
         // route-level "left by this route" figure and the per-departure pass-up in Capacity.
@@ -917,10 +948,6 @@ export function departuresInWindowList(departures, window) {
         if (shifted >= start && shifted < end) inside.push(shifted);
     }
     return inside.sort((a, b) => a - b);
-}
-
-function departuresInWindow(departures, window) {
-    return departuresInWindowList(departures, window).length;
 }
 
 // ── Which slice of the day the app is showing ────────────────────────────────────────
@@ -1212,9 +1239,15 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         startMin: servedSpan[0],
                         lengthMin: Math.max(1, servedSpan[1] - servedSpan[0])
                     };
-                    const penalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
+                    const inWindow = departuresInWindowList(departureList.out, window);
+                    const hasDepartureInWindow = inWindow.length > 0;
+                    const penalty = hasDepartureInWindow
+                        ? waitPenaltyMinutes(departureList.out, { ...window, beta })
+                        : Infinity;
                     waitPenalty = Number.isFinite(penalty) ? penalty : Infinity;
-                    waitState = Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                    waitState = !hasDepartureInWindow
+                        ? 'no-departures'
+                        : (Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures');
                     // schema 22: waiting at a STOP is the waiting of the runs that actually call there.
                     // A run that enters service at a boundary has no bus for the stops before it, so it
                     // must not be priced into their choice set. The position is the route's own stopRefs
@@ -1245,13 +1278,15 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         if (waitAtStop.has(index)) return waitAtStop.get(index);
                         const serving = runsServingStop(spanStarts, spanEnds, index);
                         const minutes = serving.map(i => departureList.out[i]);
-                        const penalty = waitPenaltyMinutes(minutes, { ...window, beta });
+                        const penalty = departuresInWindowList(minutes, window).length
+                            ? waitPenaltyMinutes(minutes, { ...window, beta })
+                            : Infinity;
                         const value = Number.isFinite(penalty) ? penalty : Infinity;
                         waitAtStop.set(index, value);
                         return value;
                     };
-                    runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
-                    departureMinutesInWindow[routeKey] = departuresInWindowList(departureList.out, window);
+                    runsInWindow[routeKey] = inWindow.length;
+                    departureMinutesInWindow[routeKey] = inWindow;
                     windowUsed[routeKey] = { startMin: window.startMin, lengthMin: window.lengthMin };
                 }
             } else {
@@ -1638,11 +1673,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true })
+        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
-            rejectedByPair: {}, rejectedPairs: 0, reassignmentByStop: [], rejectionByStop: [],
-            unattributed: 0 };
-    const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected);
+            rejectedByPair: {}, rejectedPairs: 0, unresolved: 0, unresolvedByPair: {},
+            reassignmentByStop: [], rejectionByStop: [], unattributed: 0 };
+    const unresolved = Math.max(0, Number(constraints.unresolved) || 0);
+    const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected - unresolved);
     const transferReport = { enabled: transferActive, maxTransfers: MAX_TRANSFERS, walkSpeedKmH: WALK_SPEED_KMH, walkDetourFactor: WALK_DETOUR_FACTOR, passengers: 0, boardings: 0, byTransfers: { 1: 0, 2: 0 } };
     if (transferActive) {
         for (const record of transferFlows || []) {
@@ -1667,6 +1703,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
             rejected: constraints.rejected,
             rejectedByPair: constraints.rejectedByPair,
             rejectedPairs: constraints.rejectedPairs,
+            unresolved,
+            unresolvedByPair: constraints.unresolvedByPair || {},
             reassigned: constraints.reassigned,
             // Demand the queue refused but whose origin cell had no named place pair to remove. It is
             // NOT in `rejected`, because the rider could not be subtracted from served demand honestly.
