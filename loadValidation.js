@@ -170,8 +170,7 @@ function judgeRow(row, route, report) {
     if (!stops.length) {
         return refuse(`${row.stopId} is not a stop the model visits on leg ${row.legIndex + 1} of that departure`);
     }
-    // A leg that revisits a stop is joined on the FIRST visit, which is where capacityLoads charges
-    // the whole flow (its legRows() rule), so the two agree about which visit carries the people.
+    // An observed row names a stop, not which visit of a loop it is; join the first visit.
     const stop = stops[0];
 
     const vehicle = report.vehicle || null;

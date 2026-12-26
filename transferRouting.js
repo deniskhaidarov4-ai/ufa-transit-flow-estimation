@@ -106,7 +106,7 @@ export function buildTransferOptions({
                 const T = end - start;
                 if (!(T >= 0)) continue;
                 const edge = {
-                    routeKey, legIndex, so, sd, fromPlace, toPlace,
+                    routeKey, legIndex, so, sd, soPos: i, sdPos: j, fromPlace, toPlace,
                     T, wait, cost: T + wait
                 };
                 const key = `${legKey}|${fromPlace}|${toPlace}`;
@@ -159,7 +159,8 @@ export function buildTransferOptions({
             signature: label.signature,
             legs: label.rides.map((edge, index) => ({
                 routeKey: edge.routeKey, legIndex: edge.legIndex,
-                so: edge.so, sd: edge.sd, T: edge.T, wait: edge.wait,
+                so: edge.so, sd: edge.sd, soPos: edge.soPos, sdPos: edge.sdPos,
+                T: edge.T, wait: edge.wait,
                 walkBefore: label.walks[index] || 0
             }))
         });

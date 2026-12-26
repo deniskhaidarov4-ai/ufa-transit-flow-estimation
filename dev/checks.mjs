@@ -14,7 +14,7 @@ import { state, SCHEMA_VERSION } from '../state.js';
 import { migrateWorkspacePayload, normalizeDutyRules } from '../workspaceMigrations.js';
 import { buildWorkspacePayload } from '../workspacePayload.js';
 import assert from 'node:assert/strict';
-import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
+import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm, getDemandWiringSignature, setDemandModelEnabled, isDemandModelEnabled } from '../demandwiring.js';
 import { buildOriginTours, streamOriginTours, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
@@ -23,6 +23,7 @@ import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh, 
 import { computeRawODSignature, computePlaces } from '../places.js';
 import { INVALIDATION_MAP, KINDS, invalidate } from '../invalidation.js';
 import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
+import { buildRouteCapacity } from '../routeCapacity.js';
 import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 import { periodSignature } from '../demandPeriods.js';
@@ -960,6 +961,27 @@ check('the observed trip length anchors the demand matrix by default', () => {
     }
 });
 
+check('the demand wiring signature carries the trip-length ramp settings', () => withAllocationState(() => {
+    prepareAllocationState();
+    const wasEnabled = isDemandModelEnabled();
+    const places = [place('pA', 54.70, 55.90, 1000, 0), place('pB', 54.75, 55.90, 0, 100)];
+    try {
+        setDemandModelEnabled(true);
+        state.modelConstants = { ...state.modelConstants, walkAccessKm: 0.6 };
+        state.tripPenalty = { minKm: 0.4, fullKm: 1.0 };
+        const base = getDemandWiringSignature(places);
+        state.tripPenalty = { minKm: 0.4, fullKm: 1.5 };
+        const movedFull = getDemandWiringSignature(places);
+        assert.notEqual(movedFull, base, 'fullKm must change the signature even when walkAccessKm is explicit');
+        state.tripPenalty = { minKm: 0.3, fullKm: 1.0 };
+        const movedMin = getDemandWiringSignature(places);
+        assert.notEqual(movedMin, base, 'minKm must change the signature for the short-trip ramp');
+        return 'fullKm and minKm both invalidate the cached demand wiring';
+    } finally {
+        setDemandModelEnabled(wasEnabled);
+    }
+}));
+
 check('departure weights give the lead gap only when no earlier departure exists', () => {
     const window = { startMin: 420, lengthMin: 120 };
     const withEarlier = departureWeights([360, 420, 480, 539], window);
@@ -1090,6 +1112,123 @@ check('multi-leg routes use capacity on every leg in the route ceiling', () => w
     assert.ok(Math.abs(result.summary.totalServed + result.summary.rejected - 600) < 1e-6,
         'served + rejected must equal demand');
     return `B carries ${B.totalBoardingsFloat.toFixed(1)} of 400 two-leg places; reassigned ${result.constraints.reassigned.toFixed(1)}`;
+}));
+
+check('a loop leg keeps repeated stop visits in capacity rows', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 20, capacity: 20 }];
+    state.operators = {
+        Op: { visible: true, routes: {
+            L: riderRoute('L', ['A', 'B', 'C', 'A'], riderHeadway('v1'), [3])
+        } }
+    };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pB = placeOf('B');
+    const pC = placeOf('C');
+    assert.ok(pA && pB && pC && pA !== pB && pB !== pC && pA !== pC, 'fixture must yield three places');
+    const matrix = { [pA]: { [pB]: 100 }, [pC]: { [pA]: 100 } };
+    const result = computeAllAllocations(matrix, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.deepEqual(od.legs[0].stopIds, ['A', 'B', 'C'], 'the deduped stop list stays available for matrices');
+    assert.deepEqual(od.legs[0].stopSequence, ['A', 'B', 'C', 'A'], 'the leg must preserve the closing visit');
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const departure = report.loads.departures[0];
+    const rows = departure.legs[0].stops;
+    assert.deepEqual(rows.map(row => row.stopId), ['A', 'B', 'C', 'A'], 'capacity rows must keep both visits of A');
+    assert.ok(rows[0].boarded > 0, 'A boardings belong to the first visit');
+    assert.ok(rows[3].alighted > 0, 'A alightings belong to the closing visit');
+    assert.equal(rows[3].boarded, 0, 'the closing visit boards nobody');
+    assert.equal(rows[0].alighted, 0, 'the opening visit alights nobody');
+    assert.ok(Math.abs(report.loads.totals.boardings - 200) < 1e-6,
+        `boardings must stay 200, got ${report.loads.totals.boardings}`);
+    assert.ok(Math.abs(report.loads.totals.alightings - 200) < 1e-6,
+        `alightings must stay 200, got ${report.loads.totals.alightings}`);
+    return 'loop rows A,B,C,A: board at opening A, alight at closing A, totals conserved';
+}));
+
+check('a loop leg with a repeated stop keeps A→C on the direct segment', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 500, capacity: 500 }];
+    state.operators = {
+        Op: { visible: true, routes: {
+            L: riderRoute('L', ['A', 'B', 'A', 'C'], riderHeadway('v1'), [3])
+        } }
+    };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pC = placeOf('C');
+    assert.ok(pA && pC && pA !== pC, 'fixture must yield distinct A and C places');
+    const result = computeAllAllocations({ [pA]: { [pC]: 100 } }, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.deepEqual(od.legs[0].stopSequence, ['A', 'B', 'A', 'C'], 'the leg must keep both A visits');
+    assert.ok(Math.abs(od.segmentLoads[0]) < 1e-6, `A→B must carry no A→C rider, got ${od.segmentLoads[0]}`);
+    assert.ok(Math.abs(od.segmentLoads[1]) < 1e-6, `B→A must carry no A→C rider, got ${od.segmentLoads[1]}`);
+    assert.ok(Math.abs(od.segmentLoads[2] - 100) < 1e-6, `A→C must carry all 100 riders, got ${od.segmentLoads[2]}`);
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const rows = report.loads.departures[0].legs[0].stops;
+    assert.deepEqual(rows.map(row => row.stopId), ['A', 'B', 'A', 'C'], 'capacity must show both A visits');
+    assert.equal(rows[0].boarded, 0, 'the first A must board nobody for C');
+    assert.ok(rows[2].boarded > 0, 'the second A must board the A→C riders');
+    assert.ok(rows[2].onboard > 0 && rows[1].onboard === 0, 'no rider may cross the loop before the second A');
+    assert.ok(rows[3].alighted > 0, 'C must alight the A→C riders');
+    assert.ok(Math.abs(report.loads.totals.boardings - 100) < 1e-6,
+        `boardings must stay 100, got ${report.loads.totals.boardings}`);
+    assert.ok(Math.abs(report.loads.totals.alightings - 100) < 1e-6,
+        `alightings must stay 100, got ${report.loads.totals.alightings}`);
+    return 'A-B-A-C: A→C boards at the second A, loads only the direct A→C segment';
+}));
+
+check('loop pruning rejects an unavailable first visit in favour of a usable direct visit', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 500, capacity: 500 }];
+    const minutes = Array.from({ length: 19 }, (_, i) => i * 30);
+    const service = {
+        ...riderTimetable(minutes, [0, 600]),
+        departureStarts: minutes.map(() => 'B'), departureEnds: []
+    };
+    const route = riderRoute('L', ['A', 'B', 'A', 'C'], service, [3]);
+    route.startBoundaries = ['B'];
+    state.operators = { Op: { visible: true, routes: { L: route } } };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pC = placeOf('C');
+    const result = computeAllAllocations({ [pA]: { [pC]: 100 } }, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.ok(Math.abs(od.segmentLoads[0]) < 1e-6, `A→B must stay empty, got ${od.segmentLoads[0]}`);
+    assert.ok(Math.abs(od.segmentLoads[1]) < 1e-6, `B→A must stay empty, got ${od.segmentLoads[1]}`);
+    assert.ok(Math.abs(od.segmentLoads[2] - 100) < 1e-6,
+        `the usable second A must carry all 100 A→C riders, got ${od.segmentLoads[2]}`);
+    assert.ok(Math.abs(result.summary.totalServed - 100) < 1e-6,
+        `A→C must stay served, got ${result.summary.totalServed}`);
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const rows = report.loads.departures[0].legs[0].stops;
+    const directA = rows.find(row => row.stopPosition === 2);
+    assert.ok(directA && directA.boarded > 0, 'the run starting at B boards A→C at the second A');
+    assert.ok(Math.abs(report.loads.totals.boardings - 100) < 1e-6,
+        `boardings must stay 100, got ${report.loads.totals.boardings}`);
+    return 'first A visit has wait ∞; second A visit wins and carries A→C directly';
 }));
 
 check('non-converged pending riders stay unresolved, not rejected', () => withAllocationState(() => {

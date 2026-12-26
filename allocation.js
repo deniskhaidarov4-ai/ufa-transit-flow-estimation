@@ -114,7 +114,7 @@ function computeLegs(segments, segmentLoads, legBoardings) {
         if (!legsMap.has(seg.legIndex)) {
             legsMap.set(seg.legIndex, {
                 index: seg.legIndex, startId: seg.startId, endId: seg.endId,
-                segmentIndices: [], distance: 0, peakLoad: 0, boardings: 0, stopIds: []
+                segmentIndices: [], distance: 0, peakLoad: 0, boardings: 0, stopIds: [], stopSequence: []
             });
         }
         const leg = legsMap.get(seg.legIndex);
@@ -126,6 +126,10 @@ function computeLegs(segments, segmentLoads, legBoardings) {
             if (load > leg.peakLoad) leg.peakLoad = load;
             if (!leg.stopIds.includes(seg.startId)) leg.stopIds.push(seg.startId);
             if (!leg.stopIds.includes(seg.endId)) leg.stopIds.push(seg.endId);
+            if (!leg.stopSequence.length || leg.stopSequence[leg.stopSequence.length - 1] !== seg.startId) {
+                leg.stopSequence.push(seg.startId);
+            }
+            leg.stopSequence.push(seg.endId);
         }
     }
     const legs = [...legsMap.values()].sort((a, b) => a.index - b.index);
@@ -154,17 +158,89 @@ function buildPlaceOfStop(places) {
 function getLegStopLists(segments) {
     const legs = [];
     let current = null;
-    for (const seg of segments) {
+    for (let segIndex = 0; segIndex < segments.length; segIndex++) {
+        const seg = segments[segIndex];
         if (seg.isTerminalWaypoint) continue;
         if (!current || current.legIndex !== seg.legIndex) {
             if (current) legs.push(current);
-            current = { legIndex: seg.legIndex, stops: [seg.startId], segments: [] };
+            current = { legIndex: seg.legIndex, stops: [seg.startId], segments: [], segmentIndices: [] };
         }
         current.stops.push(seg.endId);
         current.segments.push(seg);
+        current.segmentIndices.push(segIndex);
     }
     if (current) legs.push(current);
     return legs;
+}
+
+// Internal visit-position flow map: routeKey -> legIndex -> originPos -> destinationPos -> riders.
+// Stop IDs alone cannot tell two visits of the same stop apart (A-B-A-C has two A visits), so the
+// solver keeps its exact flows here while the public stop-keyed matrices stay unchanged.
+function addVisitFlow(store, routeKey, legIndex, soPos, sdPos, flow) {
+    if (!(flow > 0) || !(soPos >= 0) || !(sdPos > soPos)) return;
+    if (!store[routeKey]) store[routeKey] = {};
+    const legCells = store[routeKey][legIndex] || (store[routeKey][legIndex] = {});
+    const row = legCells[soPos] || (legCells[soPos] = {});
+    row[sdPos] = (row[sdPos] || 0) + flow;
+}
+
+function addEntryVisitFlow(entry, legIndex, soPos, sdPos, flow) {
+    if (!(flow > 0) || !(soPos >= 0) || !(sdPos > soPos)) return;
+    if (!entry.visitCells) entry.visitCells = {};
+    const legCells = entry.visitCells[legIndex] || (entry.visitCells[legIndex] = {});
+    const row = legCells[soPos] || (legCells[soPos] = {});
+    row[sdPos] = (row[sdPos] || 0) + flow;
+}
+
+function subtractEntryVisitFlow(entry, legIndex, soPos, sdPos, delta) {
+    if (!(delta > 0) || soPos == null || sdPos == null) return;
+    const legCells = entry.visitCells && entry.visitCells[legIndex];
+    const row = legCells && legCells[soPos];
+    if (row && row[sdPos] != null) row[sdPos] = Math.max(0, row[sdPos] - delta);
+}
+
+function syncVisitFlows(entry) {
+    entry.visitBoardings = {};
+    entry.visitAlightings = {};
+    const legs = entry.visitCells || {};
+    for (const legIndex in legs) {
+        const board = {};
+        const alight = {};
+        for (const soPos in legs[legIndex] || {}) {
+            let total = 0;
+            for (const sdPos in legs[legIndex][soPos] || {}) {
+                const flow = Math.max(0, Number(legs[legIndex][soPos][sdPos]) || 0);
+                if (!(flow > 0)) continue;
+                total += flow;
+                alight[sdPos] = (alight[sdPos] || 0) + flow;
+            }
+            if (total > 0) board[soPos] = total;
+        }
+        entry.visitBoardings[legIndex] = board;
+        entry.visitAlightings[legIndex] = alight;
+    }
+}
+
+function segmentLoadsFromVisits(visitCells, struct, segmentCount) {
+    const segmentLoads = new Array(segmentCount).fill(0);
+    for (const leg of (struct && struct.legs) || []) {
+        const cells = visitCells && visitCells[leg.legIndex];
+        if (!cells) continue;
+        const indices = leg.segmentIndices || [];
+        for (const soPos in cells) {
+            const i = Number(soPos);
+            for (const sdPos in cells[soPos] || {}) {
+                const j = Number(sdPos);
+                const load = Number(cells[soPos][sdPos]) || 0;
+                if (!(load > 0) || !(j > i)) continue;
+                for (let p = i; p < j; p++) {
+                    const segIndex = indices[p];
+                    if (segIndex != null) segmentLoads[segIndex] += load;
+                }
+            }
+        }
+    }
+    return segmentLoads;
 }
 
 function largestRemainderRound(floatMap, target) {
@@ -254,8 +330,16 @@ function rebuildRouteDerived(entry, struct) {
     // added, not rebuilt from the flat cells. A loop route lists the same stop more than once and the
     // flat cell key cannot say which visit it belongs to; rebuilding would move those riders between
     // visits. Keep the solver's own per-leg assignment and change only the cells that changed.
+    syncVisitFlows(entry);
     const legBoard = {};
     for (const leg of struct.legs) {
+        const visitBoard = entry.visitBoardings && entry.visitBoardings[leg.legIndex];
+        if (visitBoard) {
+            let sum = 0;
+            for (const pos in visitBoard) sum += Number(visitBoard[pos]) || 0;
+            legBoard[leg.legIndex] = sum;
+            continue;
+        }
         const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex] || {};
         const seen = new Set();
         let sum = 0;
@@ -267,27 +351,8 @@ function rebuildRouteDerived(entry, struct) {
         legBoard[leg.legIndex] = sum;
     }
 
-    const segmentLoads = new Array(entry.segments.length).fill(0);
-    for (const key in intMap) {
-        const load = intMap[key];
-        if (!(load > 0)) continue;
-        const at = key.indexOf('||');
-        const so = key.slice(0, at);
-        const sd = key.slice(at + 2);
-        let startIdx = -1;
-        let endIdx = -1;
-        for (let i = 0; i < entry.segments.length; i++) {
-            const seg = entry.segments[i];
-            if (seg.isTerminalWaypoint) continue;
-            if (seg.startId === so && startIdx < 0) startIdx = i;
-            if (startIdx >= 0 && seg.endId === sd) { endIdx = i; break; }
-        }
-        if (startIdx >= 0 && endIdx >= startIdx) {
-            for (let k = startIdx; k <= endIdx; k++) segmentLoads[k] += load;
-        }
-    }
-    entry.segmentLoads = segmentLoads;
-    entry.legs = computeLegs(entry.segments, segmentLoads,
+    entry.segmentLoads = segmentLoadsFromVisits(entry.visitCells, struct, entry.segments.length);
+    entry.legs = computeLegs(entry.segments, entry.segmentLoads,
         struct.category === 'current' ? legBoard : {});
 }
 
@@ -311,12 +376,12 @@ const _pairFreeCache = new WeakMap();
 
 // How many extra riders the route could carry between these two stops, summed over its departures.
 // A departure's own queue already used the later runs, so this is the room left after that.
-function pairFree(built, legIndex, so, sd, afterMinute = null) {
+function pairFree(built, legIndex, so, sd, afterMinute = null, soPos = null, sdPos = null) {
     const cap = built && built.loads ? built.loads.capacityPerRun : null;
     if (!(cap > 0)) return 0;
     let routeCache = _pairFreeCache.get(built);
     if (!routeCache) { routeCache = new Map(); _pairFreeCache.set(built, routeCache); }
-    const cacheKey = `${legIndex}::${so}||${sd}`;
+    const cacheKey = `${legIndex}::${so}||${sd}::${soPos == null ? '' : soPos}:${sdPos == null ? '' : sdPos}`;
     let entry = routeCache.get(cacheKey);
     if (!entry) {
         const timed = [];
@@ -327,9 +392,11 @@ function pairFree(built, legIndex, so, sd, afterMinute = null) {
             const stops = leg.stops || [];
             let i = -1;
             let j = -1;
-            for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
+            if (Number.isInteger(soPos) && stops[soPos] && stops[soPos].stopId === so) i = soPos;
+            else for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
             if (i < 0) continue;
-            for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
+            if (Number.isInteger(sdPos) && sdPos > i && stops[sdPos] && stops[sdPos].stopId === sd) j = sdPos;
+            else for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
             if (j < 0) continue;
             let peak = 0;
             for (let k = i; k < j; k++) if (stops[k].onboard > peak) peak = stops[k].onboard;
@@ -398,7 +465,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     if (Array.isArray(transferFlows)) {
         for (const record of transferFlows) {
             for (const leg of record.legs || []) {
-                const key = `${leg.routeKey}|${leg.legIndex}|${leg.so}`;
+                const key = `${leg.routeKey}|${leg.legIndex}|${leg.soPos != null ? leg.soPos : leg.so}`;
                 if (!transferIndex.has(key)) transferIndex.set(key, []);
                 transferIndex.get(key).push(record);
             }
@@ -411,6 +478,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         for (const leg of record.legs || []) {
             const entry = perRoute[leg.routeKey];
             if (!entry) continue;
+            subtractEntryVisitFlow(entry, leg.legIndex, leg.soPos, leg.sdPos, delta);
             const row = entry.allocFloat && entry.allocFloat[leg.so];
             if (row && row[leg.sd] != null) row[leg.sd] = Math.max(0, row[leg.sd] - delta);
             const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex];
@@ -498,17 +566,58 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // Remove an amount from this origin's destination cells and return it SPLIT BY PLACE PAIR, so a
     // refusal can be reported per pair rather than as one anonymous route total. The queue's own
     // unmet counts are per stop; the destination split comes from the allocation cells behind them.
-    function removeOrigin(routeKey, entry, leg, stopId, amount) {
-        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
-        const i0 = order.get(stopId);
+    function removeOrigin(routeKey, entry, leg, stopId, amount, stopPosition = null) {
+        const sequence = Array.isArray(leg.stopSequence) && leg.stopSequence.length
+            ? leg.stopSequence
+            : (leg.stopIds || []);
+        const i0 = Number.isInteger(stopPosition) && sequence[stopPosition] === stopId
+            ? stopPosition
+            : sequence.indexOf(stopId);
         const byPair = new Map();
-        if (i0 == null || !(amount > 1e-9)) return { leftover: amount, removed: 0, byPair };
+        if (i0 < 0 || !(amount > 1e-9)) return { leftover: amount, removed: 0, byPair };
+        const oPlace = placeOfStop[stopId];
+
+        // Visit-position mode: remove from the exact visit that was refused, then mirror the
+        // change into the stop-keyed totals the rest of the UI reads.
+        const visitLeg = entry.visitCells && entry.visitCells[leg.index];
+        const visitRow = visitLeg && visitLeg[i0];
+        if (visitRow) {
+            const cells = [];
+            let total = 0;
+            for (const sdPos in visitRow) {
+                const j = Number(sdPos);
+                const sd = sequence[j];
+                if (j <= i0 || !sd) continue;
+                if (!oPlace || !placeOfStop[sd] || placeOfStop[sd] === oPlace) continue;
+                const flow = Number(visitRow[sdPos]) || 0;
+                if (flow > 0) { cells.push({ sd, sdPos: j, flow }); total += flow; }
+            }
+            if (!(total > 0)) return { leftover: amount, removed: 0, byPair };
+            const take = Math.min(amount, total);
+            for (const cell of cells) {
+                const delta = take * (cell.flow / total);
+                visitRow[cell.sdPos] = Math.max(0, visitRow[cell.sdPos] - delta);
+                const legacyRow = entry.allocFloat && entry.allocFloat[stopId];
+                if (legacyRow && legacyRow[cell.sd] != null) legacyRow[cell.sd] = Math.max(0, legacyRow[cell.sd] - delta);
+                const board = entry.stopBoardings && entry.stopBoardings[leg.index];
+                if (board && board[stopId] != null) board[stopId] = Math.max(0, board[stopId] - delta);
+                const alight = entry.stopAlightings && entry.stopAlightings[leg.index];
+                if (alight && alight[cell.sd] != null) alight[cell.sd] = Math.max(0, alight[cell.sd] - delta);
+                const pair = oPlace + '||' + placeOfStop[cell.sd];
+                byPair.set(pair, (byPair.get(pair) || 0) + delta);
+            }
+            return { leftover: amount - take, removed: take, byPair };
+        }
+
+        // Fallback for an entry with no visit cells (older cached shapes and hand-built fixtures).
+        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
+        const legacyStart = order.get(stopId);
+        if (legacyStart == null) return { leftover: amount, removed: 0, byPair };
         const cells = [];
         let total = 0;
-        const oPlace = placeOfStop[stopId];
         for (const sd in (entry.allocFloat[stopId] || {})) {
             const j = order.get(sd);
-            if (j == null || j <= i0) continue;
+            if (j == null || j <= legacyStart) continue;
             // A destination without a place cannot be named as a pair, so it cannot be reported
             // honestly. Leave it in the route and let the amount fall through as unattributed.
             if (!oPlace || !placeOfStop[sd] || placeOfStop[sd] === oPlace) continue;
@@ -536,10 +645,13 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // A refusal is extracted exactly ONCE per route. Re-extracting it after another route accepts it
     // made the same rider ping-pong between routes for every round of the cap and inflated both
     // "reassigned" and "rejected" beyond the demand that existed.
-    function lastClockForStop(built, legIndex, stopId) {
+    function lastClockForStop(built, legIndex, stopId, stopPosition = null) {
         for (let d = built.loads.departures.length - 1; d >= 0; d--) {
             const leg = built.loads.departures[d].legs.find(item => item.legIndex === legIndex);
-            const row = leg && (leg.stops || []).find(stop => stop.stopId === stopId);
+            const stops = (leg && leg.stops) || [];
+            const row = Number.isInteger(stopPosition) && stops[stopPosition] && stops[stopPosition].stopId === stopId
+                ? stops[stopPosition]
+                : stops.find(stop => stop.stopId === stopId);
             if (row) return Number.isFinite(row.minute) ? row.minute : null;
         }
         return null;
@@ -557,12 +669,12 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 // These riders are standing at the stop from `sinceMinute` onwards. A competing
                 // route whose only remaining room is on an earlier bus cannot carry them, and a bus
                 // leaving in the same minute is already gone.
-                const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId);
+                const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId, item.stopPosition);
                 const afterMinute = since == null ? null : since + 1e-6;
                 const origin = originKey(routeKey, item.legIndex, item.stopId);
                 let remaining = Number(item.count) || 0;
                 if (remaining > 1e-9 && transferIndex.size) {
-                    const records = transferIndex.get(`${routeKey}|${item.legIndex}|${item.stopId}`) || [];
+                    const records = transferIndex.get(`${routeKey}|${item.legIndex}|${Number.isInteger(item.stopPosition) ? item.stopPosition : item.stopId}`) || [];
                     for (const record of records) {
                         if (!(remaining > 1e-9)) break;
                         if (!(record.amount > 1e-9)) continue;
@@ -574,7 +686,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                     }
                 }
                 if (remaining > 1e-9) {
-                    const result = removeOrigin(routeKey, entry, leg, item.stopId, remaining);
+                    const result = removeOrigin(routeKey, entry, leg, item.stopId, remaining, item.stopPosition);
                     removed += result.removed;
                     for (const [pair, value] of result.byPair) {
                         const at = pair.indexOf('||');
@@ -657,12 +769,12 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             const stale = pending > 0 ? cache.get(routeKey) : null;
             if (enough != null && stale && stale.loads && stale.loads.capacityKnown
                 && routeRoomFor(routeKey, stale) >= enough
-                && pairFree(stale, leg.legIndex, leg.so, leg.sd, afterMinute) - 2 * pending >= enough) {
+                && pairFree(stale, leg.legIndex, leg.so, leg.sd, afterMinute, leg.soPos, leg.sdPos) - 2 * pending >= enough) {
                 return enough;
             }
             const built = builtFor(routeKey);
             if (!built || !built.loads || !built.loads.capacityKnown) return 0;
-            const pairRoom = pairFree(built, leg.legIndex, leg.so, leg.sd, afterMinute);
+            const pairRoom = pairFree(built, leg.legIndex, leg.so, leg.sd, afterMinute, leg.soPos, leg.sdPos);
             // A route's total physical capacity is also a ceiling. The pair spare can overstate it
             // when the stop profile leaves a departure under-filled; the total guard is what keeps
             // reassignment from printing more boardings than the buses have places.
@@ -690,7 +802,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 if (candidate.transfer) {
                     const legs = candidate.legs || [];
                     if (!legs.length || legs.some(leg => leg.routeKey === chunk.from)) continue;
-                    const dedupe = 'T|' + legs.map(leg => `${leg.routeKey}|${leg.legIndex}|${leg.so}||${leg.sd}`).join('>');
+                    const dedupe = 'T|' + legs.map(leg => `${leg.routeKey}|${leg.legIndex}|${leg.soPos == null ? leg.so : leg.soPos}||${leg.sdPos == null ? leg.sd : leg.sdPos}`).join('>');
                     if (seen.has(dedupe)) continue;
                     const option = { transfer: true, legs, free: optionRoomFor({ transfer: true, legs }, chunk.afterMinute) };
                     if (!(option.free > 1e-9)) continue;
@@ -702,9 +814,13 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 const built = builtFor(candidate.routeKey);
                 if (!built || !built.loads || !built.loads.capacityKnown) continue;
                 for (const pair of candidate.pairs || []) {
-                    const dedupe = candidate.routeKey + '|' + pair.so + '||' + pair.sd;
+                    const dedupe = candidate.routeKey + '|' + candidate.legIndex + '|'
+                        + (pair.soPos == null ? pair.so : pair.soPos) + '||' + (pair.sdPos == null ? pair.sd : pair.sdPos);
                     if (seen.has(dedupe)) continue;
-                    const option = { routeKey: candidate.routeKey, legIndex: candidate.legIndex, so: pair.so, sd: pair.sd };
+                    const option = {
+                        routeKey: candidate.routeKey, legIndex: candidate.legIndex,
+                        so: pair.so, sd: pair.sd, soPos: pair.soPos, sdPos: pair.sdPos
+                    };
                     const free = optionRoomFor(option, chunk.afterMinute);
                     if (!(free > 1e-9)) continue;
                     seen.add(dedupe);
@@ -724,6 +840,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 for (const leg of legs) {
                     const entry = perRoute[leg.routeKey];
                     if (!entry) continue;
+                    addEntryVisitFlow(entry, leg.legIndex, leg.soPos, leg.sdPos, add);
                     if (!entry.allocFloat[leg.so]) entry.allocFloat[leg.so] = {};
                     entry.allocFloat[leg.so][leg.sd] = (entry.allocFloat[leg.so][leg.sd] || 0) + add;
                     const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex];
@@ -1130,6 +1247,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
+    const visitAllocByCell = {};
     const floatLegBoardings = {};
     // Waiting, per route, for this window. Reported because it is the thing that makes the peaks
     // differ, and a planner should be able to read the number the model charged.
@@ -1298,6 +1416,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
 
             allocByCell[routeKey] = {};
             rawByCell[routeKey] = {};
+            visitAllocByCell[routeKey] = {};
             floatLegBoardings[routeKey] = {};
 
             const legs = [];
@@ -1359,10 +1478,34 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         const pk = `${soPlace}||${sdPlace}`;
                         if (!pairsByPlacePair[pk]) pairsByPlacePair[pk] = [];
                         // The waiting is the BOARDING stop's, not the route's best stop.
-                        pairsByPlacePair[pk].push({ so, sd, T, wait: stopWaitAt(i) });
+                        pairsByPlacePair[pk].push({ so, sd, soPos: i, sdPos: j, T, wait: stopWaitAt(i) });
                     }
                 }
-                legs.push({ legIndex: leg.legIndex, stops, tStart, pairsByPlacePair });
+                // A repeated visit of the SAME boarding and alighting stops is not a second
+                // choice: riding around the loop to the same stop is strictly slower. Keep the
+                // fastest visit of each so||sd pair, leaving the logit to choose between genuinely
+                // different stops of a place.
+                for (const pk in pairsByPlacePair) {
+                    const bestByStop = new Map();
+                    for (const pair of pairsByPlacePair[pk]) {
+                        const stopKey = `${pair.so}||${pair.sd}`;
+                        // A visit nobody can board at (wait Infinity) is not a choice, even when its
+                        // ride is shorter. Only compare ride-plus-wait when both numbers are usable.
+                        const usable = Number.isFinite(pair.T) && Number.isFinite(pair.wait);
+                        const score = {
+                            usable,
+                            cost: usable ? pair.T + pair.wait : Infinity,
+                            t: Number.isFinite(pair.T) ? pair.T : Infinity
+                        };
+                        const current = bestByStop.get(stopKey);
+                        const better = !current
+                            || (score.usable !== current.usable ? score.usable
+                                : (score.cost !== current.cost ? score.cost < current.cost : score.t < current.t));
+                        if (better) bestByStop.set(stopKey, { pair, ...score });
+                    }
+                    pairsByPlacePair[pk] = [...bestByStop.values()].map(item => item.pair);
+                }
+                legs.push({ legIndex: leg.legIndex, stops, tStart, pairsByPlacePair, segmentIndices: leg.segmentIndices });
                 if (transferActive && route.category === 'current') {
                     transferLegs.push({
                         routeKey, legIndex: leg.legIndex, stops, tAt,
@@ -1424,6 +1567,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             const ck = `${pairs[i].so}||${pairs[i].sd}`;
                             rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * shares[i];
                             const flow = raw * shares[i];
+                            addVisitFlow(visitAllocByCell, routeKey, leg.legIndex, pairs[i].soPos, pairs[i].sdPos, flow);
                             addStopFlow(boardAt, alightAt, routeKey, leg.legIndex, pairs[i].so, pairs[i].sd, flow);
                         }
                     }
@@ -1499,6 +1643,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         const ck = `${ride.so}||${ride.sd}`;
                         allocByCell[ride.routeKey][ck] = (allocByCell[ride.routeKey][ck] || 0) + routeShare;
                         rawByCell[ride.routeKey][ck] = (rawByCell[ride.routeKey][ck] || 0) + routeShare;
+                        addVisitFlow(visitAllocByCell, ride.routeKey, ride.legIndex, ride.soPos, ride.sdPos, routeShare);
                         addStopFlow(boardAt, alightAt, ride.routeKey, ride.legIndex, ride.so, ride.sd, routeShare);
                     }
                     if (transferFlows) {
@@ -1506,7 +1651,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             pk, oPlace, dPlace,
                             transfers: c.transfers,
                             legs: (c.legs || []).map(ride => ({
-                                routeKey: ride.routeKey, legIndex: ride.legIndex, so: ride.so, sd: ride.sd
+                                routeKey: ride.routeKey, legIndex: ride.legIndex, so: ride.so, sd: ride.sd,
+                                soPos: ride.soPos, sdPos: ride.sdPos
                             })),
                             amount: routeShare
                         });
@@ -1530,6 +1676,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     const flow = routeShare * shares[i];
                     allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + flow;
                     rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * shares[i];
+                    addVisitFlow(visitAllocByCell, c.routeKey, c.legIndex, pairs[i].soPos, pairs[i].sdPos, flow);
                     addStopFlow(boardAt, alightAt, c.routeKey, c.legIndex, pairs[i].so, pairs[i].sd, flow);
                 }
             }
@@ -1602,22 +1749,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
             }
         }
 
-        const segmentLoads = new Array(segments.length).fill(0);
-        for (const ck in intAlloc) {
-            const [so, sd] = ck.split('||');
-            const load = intAlloc[ck];
-            if (load === 0) continue;
-            let startIdx = -1, endIdx = -1;
-            for (let i = 0; i < segments.length; i++) {
-                const seg = segments[i];
-                if (seg.isTerminalWaypoint) continue;
-                if (seg.startId === so && startIdx < 0) startIdx = i;
-                if (startIdx >= 0 && seg.endId === sd) { endIdx = i; break; }
-            }
-            if (startIdx >= 0 && endIdx >= startIdx) {
-                for (let k = startIdx; k <= endIdx; k++) segmentLoads[k] += load;
-            }
-        }
+        const visitCells = visitAllocByCell[routeKey] || {};
+        const segmentLoads = segmentLoadsFromVisits(visitCells, struct, segments.length);
 
         const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
         const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
@@ -1663,7 +1796,11 @@ function solveAllocations(matrixOverride = null, options = {}) {
             runs: runsInWindow[routeKey] ?? null,
             stopBoardings,
             stopAlightings,
+            visitCells,
+            visitBoardings: {},
+            visitAlightings: {}
         };
+        syncVisitFlows(perRoute[routeKey]);
     }
 
     // 2.4.5: the unconstrained solve above is the choice model. Capacity is applied once, at the
@@ -1961,7 +2098,8 @@ export function computeRouteGeometry(op, rte) {
         placeOfStop: {}, stopLeg, servedPlacePairs: new Set(),
         category: route.category || 'current',
         capacityWindow: null, departureMinutes: null, runs: null,
-        stopBoardings: {}, stopAlightings: {}
+        stopBoardings: {}, stopAlightings: {},
+        visitCells: {}, visitBoardings: {}, visitAlightings: {}
     };
 }
 
@@ -1988,7 +2126,7 @@ export function cachedRouteOD(op, rte, view = 'allocated') {
 // a named period, so the two cannot produce different shapes.
 function routeODFromBase(base, view = 'allocated') {
     if (!base) {
-        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
+        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null, visitCells: {}, visitBoardings: {}, visitAlightings: {} };
     }
 
     let flowByOD;
@@ -2038,6 +2176,9 @@ function routeODFromBase(base, view = 'allocated') {
         runs: base.runs ?? null,
         stopBoardings: base.stopBoardings || {},
         stopAlightings: base.stopAlightings || {},
+        visitCells: base.visitCells || {},
+        visitBoardings: base.visitBoardings || {},
+        visitAlightings: base.visitAlightings || {},
     };
 }
 

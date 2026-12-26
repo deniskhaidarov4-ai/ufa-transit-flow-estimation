@@ -357,7 +357,9 @@ function wireSignature(places, zones) {
     const constants = state?.modelConstants || {};
     const speed = Number(constants.speedKmH) > 0 ? Number(constants.speedKmH) : 18;
     const wait = Math.max(0, Number(constants.waitTimeMin) || 0);
-    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    const minKm = state?.tripPenalty?.minKm ?? 0.4;
+    const fullKm = state?.tripPenalty?.fullKm ?? 1.0;
+    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|ramp=${minKm}:${fullKm}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
 }
 
 /**
