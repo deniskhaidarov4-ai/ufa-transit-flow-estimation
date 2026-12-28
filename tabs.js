@@ -45,7 +45,7 @@ import { state } from './state.js';
 import { t, translateUi } from './i18n.js';
 import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
-import { escapeHtml } from './utils.js';
+import { escapeHtml, skeletonHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
 import { bindRouteSelectModePill } from './routeModePill.js';
 import { routeCapacityReport } from './routeCapacity.js';
@@ -58,6 +58,7 @@ import { assessLoad } from './demandLevels.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { setBusyLabel } from './busy.js';
+import { yieldToMainThread, runPlanSync, runPlanAsync } from './asyncPlan.js';
 import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
@@ -353,10 +354,17 @@ async function buildAnswerData() {
     const routeObjects = new Map();
     let routeCount = 0;
     let stopCount = 0;
+    let sliceStart = performance.now();
+    const pauseIfNeeded = async () => {
+        if (performance.now() - sliceStart < 12) return;
+        await yieldToMainThread();
+        sliceStart = performance.now();
+    };
 
     for (const opKey in state.operators || {}) {
         const routesOfOperator = state.operators[opKey]?.routes || {};
         for (const routeKey in routesOfOperator) {
+            await pauseIfNeeded();
             routeCount++;
             const route = routesOfOperator[routeKey];
             let od = null;
@@ -414,6 +422,7 @@ async function buildAnswerData() {
                 busHours: available && report.fleet ? report.fleet.busHours : null,
                 capacityPerRun: available ? report.capacityPerRun : null
             });
+            await pauseIfNeeded();
 
             if (!available) continue;
 
@@ -421,6 +430,7 @@ async function buildAnswerData() {
             for (const leg of od.legs || []) legLabels.set(leg.index, directionLabel(leg));
 
             for (const departure of report.loads.departures || []) {
+                await pauseIfNeeded();
                 const shown = displayDeparture(departure, vehicle);
                 for (const leg of shown.legs || []) {
                     const direction = legLabels.get(leg.legIndex) || `Leg ${Number(leg.legIndex) + 1}`;
@@ -557,7 +567,7 @@ function passageHour(minute) {
  * needs the planned runs (dutyReport) because a meal, a rest stop or a service-end split moves the
  * clock after buildTrack() has produced it. See plannedStopEvents() below.
  */
-export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
+function* stopPassagesPlan(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
     const byStop = new Map();
     const routeRows = [];
     const entryFor = (id) => {
@@ -626,6 +636,7 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
 
             for (const ref of refs) entryFor(ref.id)[timed ? 'timed' : 'untimed'].add(key);
             routeRows.push({ key, opKey, routeKey, timed, departures, reason });
+            yield;
         }
     }
 
@@ -666,6 +677,10 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
         });
     }
     return { byStop: out, routes: routeRows };
+}
+
+export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
+    return runPlanSync(stopPassagesPlan(operators, dayTypeId));
 }
 
 // The row-level passage for one stop: the map's answer, or WHY there is none. Kept beside
@@ -712,7 +727,7 @@ export async function buildStopRows(records = []) {
     let passageMap = new Map();
     let passageError = '';
     try {
-        passageMap = stopPassages().byStop;
+        passageMap = (await runPlanAsync(stopPassagesPlan())).byStop;
     } catch (e) {
         passageError = e && e.message ? e.message : String(e);
     }
@@ -3537,6 +3552,7 @@ async function buildPivot(force = false) {
     const host = document.getElementById('pivotHost');
     if (!host || !status) return;
     status.textContent = measure.periodSource ? 'Solving every reporting period…' : 'Aggregating the selected window…';
+    host.innerHTML = skeletonHtml({ label: 'Calculating the pivot…', rows: 6 });
 
     let records = [];
     let note = '';
@@ -4191,6 +4207,8 @@ export async function buildReport({ force = false } = {}) {
     const metaEl = document.getElementById('reportMeta');
     if (!host) return;
     setBusyLabel('report', 'Building report');
+    if (metaEl) metaEl.textContent = 'Calculating the report…';
+    host.innerHTML = skeletonHtml({ label: 'Calculating the report…', rows: 8 });
     try {
         await new Promise((resolve) => setTimeout(resolve, 0));
         const data = await collectAnswerData({ force });
@@ -4508,6 +4526,10 @@ function renderActiveData(data, force) {
         }
         else if (view === 'charts') {
             const out = document.getElementById('chartOutput');
+            if (out && out.querySelector('.stats-skeleton')) {
+                out.innerHTML = '';
+                out.style.display = 'none';
+            }
             if (out && /Loads recalculating/.test(out.textContent || '')) {
                 out.innerHTML = '<div class="hint small">Loads changed. Choose a chart to draw it again.</div>';
                 out.style.display = 'block';
@@ -4523,12 +4545,48 @@ function renderActiveData(data, force) {
     if (_activeTab === 'vehicles' && view === 'fleet') renderVehicleTable(data);
 }
 
+// Show skeleton rows or a chart block in a Stats host while its figures are built.
+// The caption is also the accessible status text, so a screen reader hears the wait.
+function putSkeleton(id, label, opts = {}) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML = skeletonHtml({ label, ...opts });
+    if (opts.chart && el.style.display === 'none') el.style.display = 'block';
+}
+
+function markStatsLoading(view = currentSubview()) {
+    if (typeof document === 'undefined' || _activeTab !== 'stats') return;
+    if (view === 'pivot') {
+        const status = document.getElementById('pivotStatus');
+        if (status) status.textContent = 'Calculating the pivot…';
+        putSkeleton('pivotHost', 'Calculating the pivot…', { rows: 6 });
+    } else if (view === 'report') {
+        const metaEl = document.getElementById('reportMeta');
+        if (metaEl) metaEl.textContent = 'Calculating the report…';
+        putSkeleton('reportHost', 'Calculating the report…', { rows: 8 });
+    } else if (view === 'demand') {
+        const status = document.getElementById('diagStatus');
+        if (status) status.textContent = 'Calculating the demand ladder…';
+        putSkeleton('diagNetwork', 'Calculating the demand ladder…', { rows: 3 });
+        putSkeleton('diagRoutes', '', { rows: 4 });
+    } else if (view === 'charts') {
+        const status = document.getElementById('chartsStatus');
+        if (status) status.textContent = 'Calculating figures…';
+        putSkeleton('chartOutput', 'Calculating figures for the chart…', { chart: true });
+    } else if (view === 'redundancy') {
+        const status = document.getElementById('redundancyStatus');
+        if (status) status.textContent = 'Calculating redundancy…';
+        putSkeleton('redundancyCanvas', 'Calculating redundancy…', { chart: true });
+    }
+}
+
 // An open load view must not keep old numbers on screen while the allocation is stale. Put a
 // pending note in the result hosts this view owns until the single solve finishes.
 function markLoadViewsPending() {
     if (typeof document === 'undefined') return;
     const view = currentSubview();
     if (!tabNeedsData(_activeTab, view)) return;
+    if (_activeTab === 'stats') { markStatsLoading(view); return; }
     const text = 'Loads recalculating…';
     const put = (id) => {
         const el = document.getElementById(id);
@@ -4538,11 +4596,6 @@ function markLoadViewsPending() {
         put('routeTableHost');
     } else if (_activeTab === 'stops') {
         put(view === 'schedules' ? 'stopScheduleHost' : 'stopTableHost');
-    } else if (_activeTab === 'stats') {
-        if (view === 'pivot') put('pivotHost');
-        else if (view === 'report') put('reportHost');
-        else if (view === 'demand') { put('diagNetwork'); put('diagRoutes'); }
-        else if (view === 'charts') put('chartOutput');
     } else if (_activeTab === 'calibration' && view === 'loads') {
         put('obsValidationHost');
     } else if (_activeTab === 'vehicles' && view === 'fleet') {
@@ -4556,7 +4609,8 @@ function ensureTabData(force = false) {
     if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
-    if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
+    if (_activeTab === 'stats') markStatsLoading(currentSubview());
+    else if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
     // Let the corner flag paint before a cold solve or a synchronous all-route build starts.
     const ready = new Promise((resolve) => setTimeout(resolve, 0))
         .then(() => ((typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
@@ -5829,9 +5883,19 @@ function _findStop(stops, text) {
 
 function _showOutput(show) {
     const host = document.getElementById('chartOutput');
-    if (host) host.style.display = show ? 'block' : 'none';
+    if (host) {
+        if (host.querySelector('.stats-skeleton')) host.innerHTML = '';
+        host.style.display = show ? 'block' : 'none';
+    }
     const print = document.getElementById('chartPrintBtn');
     if (print) print.style.display = show ? 'inline-block' : 'none';
+}
+
+function _showChartSkeleton(label = 'Calculating figures for the chart…') {
+    const host = document.getElementById('chartOutput');
+    if (!host) return;
+    host.innerHTML = skeletonHtml({ label, chart: true });
+    host.style.display = 'block';
 }
 
 // Print ONLY the chart that is on screen: the image is exported from the live ECharts
@@ -5888,6 +5952,7 @@ export async function renderCharts(chartId) {
         if (!Number.isInteger(legIndex) || legSel.value === '') { _setStatus('Pick a leg first.'); return; }
         // The chart's period is its OWN solve: a period's OD cells are that period's allocation.
         _setStatus(`Building the ${_periodLabel(period)} figures…`);
+        _showChartSkeleton(`Calculating the ${_periodLabel(period)} figures…`);
         await new Promise((resolve) => setTimeout(resolve, 0));
         const wanted = period ? period.id : 'daily';
         let report = null;
@@ -6008,6 +6073,7 @@ export async function renderCharts(chartId) {
         return;
     }
     _setStatus(`Building the ${_periodLabel(period)} figures…`);
+    _showChartSkeleton(`Calculating the ${_periodLabel(period)} figures…`);
     await new Promise((resolve) => setTimeout(resolve, 0));
     let reports;
     try {

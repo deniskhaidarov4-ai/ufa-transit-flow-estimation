@@ -697,7 +697,11 @@ const PAYLOAD_MIGRATIONS = {
         if (!payload || typeof payload !== 'object') return payload;
         setRouteScopeOnRoutes(payload, ROUTE_SCOPE_MUNICIPAL);
         return payload;
-    }
+    },
+    // v42 -> v43: the optional derived daily allocation cache. It is absent on old payloads and
+    // stays absent; when present, allocation.js validates its version and model input key before
+    // use. No route, stop or model input moves.
+    42: (payload) => payload
 };
 
 

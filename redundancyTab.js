@@ -7,7 +7,7 @@
 
 import { state } from './state.js';
 import { t, tp } from './i18n.js';
-import { escapeHtml } from './utils.js';
+import { escapeHtml, skeletonHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
 import { normalizeMode, modeLabel } from './transitModes.js';
 import { bindRouteSelectModePill } from './routeModePill.js';
@@ -772,6 +772,11 @@ async function renderRedundancy() {
     if (typeof document === 'undefined') return;
     const host = document.getElementById('redundancyCanvas');
     if (!host) return;
+    host.style.height = '';
+    host.innerHTML = skeletonHtml({ label: 'Calculating redundancy…', chart: true });
+    setLegend([]);
+    setDetail('');
+    setStatus('Calculating redundancy…');
     syncModeButtons();
     const routes = listRoutes();
     populateRouteSelectors(routes);

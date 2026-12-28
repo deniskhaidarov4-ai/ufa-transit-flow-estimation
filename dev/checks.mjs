@@ -19,7 +19,7 @@ import { buildOriginTours, streamOriginTours, deterrenceWeight, resolveDeterrenc
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { buildPlacePartition } from '../placesLayer.js';
-import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh, computeAllAllocations } from '../allocation.js';
+import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh, computeAllAllocations, primePersistedAllocationCache, getPersistedDailyAllocationCache } from '../allocation.js';
 import { computeRawODSignature, computePlaces } from '../places.js';
 import { INVALIDATION_MAP, KINDS, invalidate } from '../invalidation.js';
 import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
@@ -1020,7 +1020,8 @@ function withAllocationState(fn) {
         'stopDatabase', 'segmentTimes', 'operators', 'vehicleLibrary', 'period', 'periods',
         'activeDayTypeId', 'placeCache', 'rawODCache', 'allocatedCache', 'placeNameOverrides',
         'dutyRules', 'dutyRulesByMode', 'tripPenalty', 'modelConstants', 'transferRouting',
-        'trackLines', 'curveRules', 'demandRate', 'sliders'
+        'trackLines', 'curveRules', 'demandRate', 'sliders', 'segmentCache', 'segmentOverrides',
+        'segmentCacheVersion', 'gridsVersion'
     ];
     const saved = {};
     for (const key of keys) saved[key] = state[key];
@@ -1275,6 +1276,84 @@ check('non-converged pending riders stay unresolved, not rejected', () => withAl
         `a settled run rejects the same riders the capped run left unresolved: ${settled.constraints.rejected} vs ${capped.constraints.unresolved}`);
     assert.equal(settled.constraints.unresolved, 0, 'a settled run has nothing unresolved');
     return `capped: rejected 0, unresolved ${capped.constraints.unresolved.toFixed(1)}, reassigned ${capped.constraints.reassigned.toFixed(1)}; settled rejected ${settled.constraints.rejected.toFixed(1)}`;
+}));
+
+check('daily allocation cache round-trips exactly, restores after reload counters, and rejects a changed model', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        aO: riderStop('aO', 54.700, 55.900), aD: riderStop('aD', 54.750, 55.900),
+        bO: riderStop('bO', 54.7005, 55.900), bD: riderStop('bD', 54.7505, 55.900)
+    };
+    state.vehicleLibrary = [
+        { id: 'small', name: 'Small', mode: 'bus', seated: 5, capacity: 5 },
+        { id: 'big', name: 'Big', mode: 'bus', seated: 20, capacity: 20 }
+    ];
+    state.operators = {
+        Op: { visible: true, routes: {
+            A: riderRoute('A', ['aO', 'aD'], riderHeadway('small'), [1]),
+            B: riderRoute('B', ['bO', 'bD'], riderHeadway('big'), [1])
+        } }
+    };
+    state.segmentCache = {};
+    state.segmentOverrides = {};
+    const places = computePlaces();
+    const origin = places.find(p => p.memberStopIds.includes('aO'))?.id;
+    const destination = places.find(p => p.memberStopIds.includes('aD'))?.id;
+    const result = computeAllAllocations({ [origin]: { [destination]: 300 } }, { skipDwell: true, ignorePeriod: true });
+    assert.equal(result.constraints.converged, true, 'fixture must exercise capacity reassignment');
+    const oldCache = state.allocatedCache;
+    const oldSegVersion = state.segmentCacheVersion;
+    const oldGridVersion = state.gridsVersion;
+    try {
+        state.allocatedCache = { sig: allocationSignature(), source: result.source, perRoute: result.perRoute, summary: result.summary };
+        const block = JSON.parse(JSON.stringify(getPersistedDailyAllocationCache()));
+        assert.ok(block, 'a fresh daily solve must pack a cache block');
+        assert.equal(block.v, 1, 'cache block carries its format version');
+        assert.ok(/^d1:/.test(block.key) && block.key.length < 80, 'key is a short stable digest, not the full model signature');
+        // Simulate opening the workspace again: counters move, in-memory cache is empty.
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        state.segmentCacheVersion = oldSegVersion + 1;
+        state.gridsVersion = (oldGridVersion || 0) + 1;
+        primePersistedAllocationCache(block);
+        assert.equal(allocationIsFresh(), true, 'saved cache must match after reload counters move');
+        for (const key of Object.keys(result.perRoute)) {
+            const a = result.perRoute[key], b = state.allocatedCache.perRoute[key];
+            for (const field of ['bestAlloc', 'bestRaw', 'allocFloat', 'rawFloat', 'placeOfStop', 'stopLeg',
+                'orderedIds', 'segmentLoads', 'totalBoardings', 'totalBoardingsFloat', 'legs', 'category',
+                'capacityWindow', 'departureMinutes', 'runs', 'stopBoardings', 'stopAlightings', 'visitCells',
+                'visitBoardings', 'visitAlightings']) {
+                assert.deepEqual(b[field], a[field], `${key}.${field} changed after cache round-trip`);
+            }
+            assert.deepEqual([...b.servedPlacePairs].sort(), [...a.servedPlacePairs].sort(), `${key}.servedPlacePairs`);
+            assert.deepEqual(b.segments.map(s => s.path || s), a.segments.map(s => s.path || s), `${key}.segments geometry`);
+        }
+        assert.deepEqual(state.allocatedCache.summary, result.summary, 'summary must round-trip exactly');
+        assert.equal(buildWorkspacePayload().allocationCache?.v, 1, 'payload carries the fresh cache block');
+        assert.equal(buildWorkspacePayload().allocationCache.key, block.key, 'payload key is stable');
+        // A real model input change must invalidate the restored cache.
+        state.operators.Op.routes.A.service.base.headwayMin = 30;
+        invalidate(KINDS.ROUTE_SERVICE, 'cache-test');
+        assert.equal(allocationIsFresh(), false, 'changed service must reject the restored cache');
+        assert.equal('allocationCache' in buildWorkspacePayload(), false, 'stale cache must not be persisted');
+        // Wrong key and malformed blocks are discarded, never restored.
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        primePersistedAllocationCache({ ...block, key: block.key + '-stale' });
+        assert.equal(allocationIsFresh(), false, 'wrong input key must be discarded');
+        primePersistedAllocationCache({ ...block, v: 99 });
+        assert.equal(allocationIsFresh(), false, 'unknown cache version must be discarded');
+        // A block written by the first format (nested flow maps) is rejected, not half-read.
+        const oldShape = JSON.parse(JSON.stringify(block));
+        oldShape.routes[Object.keys(oldShape.routes)[0]].af = { fake: { pair: 1 } };
+        primePersistedAllocationCache(oldShape);
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        assert.equal(allocationIsFresh(), false, 'old nested cache shape must be rejected');
+    } finally {
+        primePersistedAllocationCache(null);
+        state.allocatedCache = oldCache;
+        state.segmentCacheVersion = oldSegVersion;
+        state.gridsVersion = oldGridVersion;
+    }
+    return 'pack/unpack exact; restored after reload counters; key change rejected; stale cache omitted from payload';
 }));
 
 const failed = results.filter(r => !r.ok);

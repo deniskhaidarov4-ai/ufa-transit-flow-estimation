@@ -15,6 +15,7 @@ import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
 import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
 import { clearPendingSchemes } from './pendingSchemes.js';
+import { primePersistedAllocationCache } from './allocation.js';
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
@@ -302,6 +303,7 @@ window.importWorkspace = function(e) {
             
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+            primePersistedAllocationCache(parsed.allocationCache || null);
             state.placeCache = { result: null, sig: null };
             state.rawODCache = { result: null, sig: null };
             state.matrixView = 'allocated';

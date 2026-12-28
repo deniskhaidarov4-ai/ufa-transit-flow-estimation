@@ -24,6 +24,7 @@ import {
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
 import { normalizeSchemeLibrary } from './schemeLibrary.js';
+import { getPersistedDailyAllocationCache } from './allocation.js';
 
 export function buildWorkspacePayload() {
     // v7: persisted through the same normalisers the load path uses, so a saved
@@ -157,5 +158,9 @@ export function buildWorkspacePayload() {
     // v41: the scheme library is written only when a valid block exists. No library = no key.
     const schemes = normalizeSchemeLibrary(state.schemes);
     if (schemes) payload.schemes = schemes;
+    // v43: the compact daily allocation cache is derived data, written only when a fresh
+    // whole-day solve exists in memory. A fresh workspace, or one on another window, omits it.
+    const allocationCache = getPersistedDailyAllocationCache();
+    if (allocationCache) payload.allocationCache = allocationCache;
     return payload;
 }

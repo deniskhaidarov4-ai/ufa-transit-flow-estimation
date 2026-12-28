@@ -39,20 +39,22 @@ the switch state between neighbouring lines, reorders and removes rows in the dr
 <div id="routeSettingsModal" class="modal-overlay">
     <div class="modal-content">
         <h3>Route Settings</h3>
-        <div><label>Number of route</label><input type="text" id="rs_name"></div>
-        <div><label>Name of route (optional)</label><input type="text" id="rs_label"></div>
-        <div><label>Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small"></div></div>
-        <div id="rs_line_row">
-            <label>Custom lines (track geometry)</label>
-            <div id="rs_line_sequence"></div>
-            <button type="button" id="rs_add_line" class="cancel-btn">+ Add line</button>
-            <div id="rs_line_hint" class="hint small"></div>
-            <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
+        <div id="routeSettingsBody" class="route-settings-body">
+            <div><label>Number of route</label><input type="text" id="rs_name"></div>
+            <div><label>Name of route (optional)</label><input type="text" id="rs_label"></div>
+            <div><label>Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small"></div></div>
+            <div id="rs_line_row">
+                <label>Custom lines (track geometry)</label>
+                <div id="rs_line_sequence"></div>
+                <button type="button" id="rs_add_line" class="cancel-btn">+ Add line</button>
+                <div id="rs_line_hint" class="hint small"></div>
+                <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
+            </div>
+            <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
+            <div><label>Route type</label><select id="rs_scope"><option value="municipal">Municipal</option><option value="intermunicipal">Intermunicipal</option></select></div>
+            <div><label>Operator</label><select id="rs_operator"></select></div>
+            <div><label>Color</label><input type="color" id="rs_color"></div>
         </div>
-        <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
-        <div><label>Route type</label><select id="rs_scope"><option value="municipal">Municipal</option><option value="intermunicipal">Intermunicipal</option></select></div>
-        <div><label>Operator</label><select id="rs_operator"></select></div>
-        <div><label>Color</label><input type="color" id="rs_color"></div>
         <div class="modal-actions">
             <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
             <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>

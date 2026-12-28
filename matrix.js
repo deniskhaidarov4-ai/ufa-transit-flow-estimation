@@ -107,7 +107,7 @@ async function renderMatrixAsync(seq) {
         computeRouteODAsync(state.activeOperatorName, state.activeRouteName, state.matrixView)
     ]);
     if (seq !== _matrixRenderSeq) return;
-    const sourceLabel = source === 'demand'
+    const sourceLabel = (source === 'demand' || source === 'demand-period')
         ? t('ui.matrixDemandModel')
         : source === 'coverage-fallback'
             ? t('ui.matrixCoverageFallback')

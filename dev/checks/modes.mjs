@@ -140,10 +140,10 @@ check('a route mode locks once the route has stops or a line', () => {
 });
 
 check('schema v31: every route and vehicle gets mode bus, and nothing else moves', () => {
-    assert.equal(SCHEMA_VERSION, 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 43, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     const versions = migrationVersions();
     assert.equal(versions[0], 4);
-    assert.equal(versions[versions.length - 1], 41, 'the last migration key must be 41');
+    assert.equal(versions[versions.length - 1], 42, 'the last migration key must be 42');
     for (let i = 1; i < versions.length; i++) {
         assert.equal(versions[i], versions[i - 1] + 1, `gap in the migration history at ${versions[i]}`);
     }
@@ -263,7 +263,7 @@ check('schema v33: typed link times carry the mode, and a legacy key becomes bus
 });
 
 check('schema v42: old routes become municipal, intermunicipal survives at v42, and no other field moves', () => {
-    assert.equal(SCHEMA_VERSION, 42, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
+    assert.equal(SCHEMA_VERSION, 43, `SCHEMA_VERSION is ${SCHEMA_VERSION}`);
     assert.equal(normalizeRouteScope('municipal'), 'municipal');
     assert.equal(normalizeRouteScope('intermunicipal'), 'intermunicipal');
     assert.equal(normalizeRouteScope('junk'), 'municipal', 'junk scope falls back to municipal');

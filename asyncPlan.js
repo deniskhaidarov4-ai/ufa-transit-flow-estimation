@@ -6,13 +6,9 @@
 // cannot drift apart.
 
 export function yieldToMainThread() {
-    return new Promise((resolve) => {
-        if (typeof globalThis.scheduler?.yield === 'function') {
-            globalThis.scheduler.yield().then(resolve, () => setTimeout(resolve, 0));
-        } else {
-            setTimeout(resolve, 0);
-        }
-    });
+    // A task (not scheduler.yield): scheduler.yield resumes before timers, so intervals and other
+    // deferred UI work stayed starved until the whole plan ended.
+    return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export function runPlanSync(plan) {

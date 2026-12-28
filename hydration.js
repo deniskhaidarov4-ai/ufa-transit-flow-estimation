@@ -76,6 +76,7 @@ export function migrateStopDatabase(stops) {
 import { migrateWorkspacePayload, normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
+import { primePersistedAllocationCache } from './allocation.js';
 export { migrateWorkspacePayload };
 
 let _beta0MigrationRunning = false;
@@ -274,6 +275,9 @@ export function applyHydratedWorkspace(parsed) {
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
     state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+    // v43: hold the workspace's compact daily allocation cache until the first allocation
+    // read can verify its model input key. A stale or malformed block is discarded there.
+    primePersistedAllocationCache(parsed.allocationCache || null);
     state.placeCache = { result: null, sig: null };
     state.rawODCache = { result: null, sig: null };
     state.matrixView = 'allocated';

@@ -35,3 +35,19 @@ export function escapeHtml(value) {
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
 }
+
+// Skeleton placeholder for a view whose data is still being built on a worker
+// or over a yielded async plan. The visible caption tells the user that the
+// page is responsive and that numbers are still on the way.
+export function skeletonHtml({ label = 'Calculating…', rows = 5, chart = false } = {}) {
+    const widths = [92, 76, 84, 68, 88, 72];
+    const lines = Array.from({ length: Math.max(1, rows) }, (_, i) =>
+        `<div class="skeleton-line" style="width:${widths[i % widths.length]}%"></div>`).join('');
+    const body = chart
+        ? '<div class="skeleton-chart"></div>'
+        : `<div class="skeleton-lines">${lines}</div>`;
+    const caption = label
+        ? `<div class="skeleton-caption"><span class="skeleton-dot" aria-hidden="true"></span>${escapeHtml(label)}</div>`
+        : '';
+    return `<div class="stats-skeleton" role="status" aria-live="polite" aria-busy="true">${caption}${body}</div>`;
+}

@@ -202,7 +202,10 @@ export { POI_CATEGORIES };
 // v42 = ROUTE SCOPE (owner, 2026-12-26). Every route carries `scope`: `municipal` or
 //      `intermunicipal`. Old routes become `municipal`; no route geometry, service or model
 //      number moves.
-export const SCHEMA_VERSION = 42;
+// v43 = DAILY ALLOCATION CACHE (derived data). An optional `allocationCache` block stores
+//      the compact whole-day allocation result under its model input key. Absent means no
+//      cached result; the model inputs, routes, stops and all model numbers stay unchanged.
+export const SCHEMA_VERSION = 43;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {

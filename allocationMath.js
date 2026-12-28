@@ -84,3 +84,29 @@ export function proportionalShares(weights) {
     if (!(total > 0) || !Number.isFinite(total)) return weights.map(() => 1 / weights.length);
     return weights.map(w => (Number(w) || 0) / total);
 }
+
+// Largest-remainder rounding of a flat key -> float map to a fixed integer total.
+// One implementation serves the solver and the persisted allocation cache, so a
+// cache reload cannot round a route's totals differently from the solve that saved it.
+export function largestRemainderRound(floatMap, target) {
+    const keys = Object.keys(floatMap);
+    const floors = {};
+    let sumFloors = 0;
+    const fractions = [];
+    for (const k of keys) {
+        const v = floatMap[k];
+        const f = Math.floor(v);
+        floors[k] = f;
+        sumFloors += f;
+        fractions.push({ k, rem: v - f });
+    }
+    let remainder = target - sumFloors;
+    fractions.sort((a, b) => {
+        if (b.rem !== a.rem) return b.rem - a.rem;
+        return a.k.localeCompare(b.k);
+    });
+    for (let i = 0; i < remainder && i < fractions.length; i++) {
+        floors[fractions[i].k]++;
+    }
+    return floors;
+}

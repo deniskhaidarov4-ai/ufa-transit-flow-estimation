@@ -26,6 +26,7 @@ import {
     setMaxAccessWalkKm
 } from './demandwiring.js';
 import { setBusyLabel } from './busy.js';
+import { skeletonHtml } from './utils.js';
 
 const DEFAULT_RATES = { low: 1.5, central: 2.0, high: 2.5 };
 
@@ -578,8 +579,8 @@ function recompute() {
     if (statusEl) statusEl.textContent = 'Computing ladder…';
     const netEl = $('diagNetwork');
     const routesEl = $('diagRoutes');
-    if (netEl) netEl.innerHTML = '';
-    if (routesEl) routesEl.innerHTML = '';
+    if (netEl) netEl.innerHTML = skeletonHtml({ label: 'Calculating the demand ladder…', rows: 3 });
+    if (routesEl) routesEl.innerHTML = skeletonHtml({ label: '', rows: 4 });
     setBusyLabel('diagnostics', 'Computing demand ladder');
     // Let the modal paint before the model pass.
     setTimeout(async () => {

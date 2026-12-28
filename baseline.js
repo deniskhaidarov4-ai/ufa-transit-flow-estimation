@@ -361,15 +361,12 @@ export async function computeEffectiveGrids() {
 
     if (_gridsSig === _computeSig()) return;
 
-    await _ensureWorker();
-
-    if (!_workerReady) {
-        _computeEffectiveGridsSync();
-        return;
-    }
-
+    // Claim the computation before awaiting worker init: two callers arriving while the worker is
+    // still starting must share one queue, or both post a compute and overwrite the single active
+    // promise, leaving the first caller waiting forever.
     _computing = true;
     try {
+        await _ensureWorker();
         let firstIteration = true;
         do {
             const callers = firstIteration ? [] : _pendingCallers.splice(0);
@@ -377,7 +374,8 @@ export async function computeEffectiveGrids() {
 
             const sig = _computeSig();
             if (_gridsSig !== sig) {
-                await _requestWorkerCompute(sig);
+                if (_workerReady) await _requestWorkerCompute(sig);
+                else _computeEffectiveGridsSync();
             }
             callers.forEach(c => c.resolve());
         } while (_pendingCallers.length > 0);

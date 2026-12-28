@@ -1,5 +1,5 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
-import { computeRouteOD, computeRouteODAsync, computeRouteGeometry, getNetworkSummary, getNetworkSummaryAsync, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches } from './allocation.js';
+import { computeRouteOD, computeRouteODAsync, computeRouteGeometry, getNetworkSummary, getNetworkSummaryAsync, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches, hasFreshDailyAllocationCache } from './allocation.js';
 import { routeCapacityReport, clearRouteCapacityCache } from './routeCapacity.js';
 import { clearDemandWiringCache } from './demandwiring.js';
 import { clearDemandZoneCache } from './demandzones.js';
@@ -81,6 +81,14 @@ export function ensureAllocationFresh(options = {}) {
                 await getNetworkSummaryAsync();
             }
             paintFresh();
+            // v43: keep the workspace's compact daily allocation cache current after a real
+            // solve. A restored cache never reaches this branch, so opening a saved workspace
+            // does not write back a cache it already has.
+            try {
+                if (hasFreshDailyAllocationCache() && typeof window.saveState === 'function') {
+                    window.saveState();
+                }
+            } catch (e) { console.warn('Allocation cache save failed:', e); }
             return true;
         } finally {
             setBusyLabel('allocation', null);

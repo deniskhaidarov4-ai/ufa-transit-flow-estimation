@@ -3,7 +3,8 @@ import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
 import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled, ensureDemandPlaceODAsync } from './demandwiring.js';
-import { logitShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
+import { logitShares, stopPairCosts, timePenalisedShares, largestRemainderRound } from './allocationMath.js';
+import { ALLOCATION_CACHE_VERSION, packAllocationCache, unpackAllocationCache } from './allocationCache.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { vehicleCapacities } from './demandLevels.js';
 import { expandDepartures, runsServingStop, waitPenaltyMinutes } from './serviceSchedule.js';
@@ -244,30 +245,6 @@ function segmentLoadsFromVisits(visitCells, struct, segmentCount) {
     return segmentLoads;
 }
 
-function largestRemainderRound(floatMap, target) {
-    const keys = Object.keys(floatMap);
-    const floors = {};
-    let sumFloors = 0;
-    const fractions = [];
-    for (const k of keys) {
-        const v = floatMap[k];
-        const f = Math.floor(v);
-        floors[k] = f;
-        sumFloors += f;
-        fractions.push({ k, rem: v - f });
-    }
-    let remainder = target - sumFloors;
-    fractions.sort((a, b) => {
-        if (b.rem !== a.rem) return b.rem - a.rem;
-        return a.k.localeCompare(b.k);
-    });
-    for (let i = 0; i < remainder && i < fractions.length; i++) {
-        floors[fractions[i].k]++;
-    }
-    return floors;
-}
-
-
 // ── 2.4.5 constrained reassignment ────────────────────────────────
 //
 // The owner's Wave 8 answers are the contract:
@@ -438,7 +415,8 @@ function pairFree(built, legIndex, so, sd, afterMinute = null, soPos = null, sdP
     return entry.untimed + (entry.prefix[entry.minutes.length] - entry.prefix[lo]);
 }
 
-function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null }) {
+function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null }) {
+    const slice = { t: nowMs() };
     const pending = new Map();
     const rejected = new Map();
     const changed = new Set();
@@ -712,7 +690,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         if (removed > 1e-9) changed.add(routeKey);
     }
 
-    function rebuildChanged() {
+    function* rebuildChanged() {
         if (!changed.size) return;
         for (const routeKey of changed) {
             const struct = routeStructs[routeKey];
@@ -722,6 +700,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             // cost of the reassignment pass.
             cache.delete(routeKey);
             pendingAdded.delete(routeKey);
+            yield* slicePause(slice);
         }
         changed.clear();
     }
@@ -729,8 +708,11 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // Extract the initial refusal once. Everything after this point is a MOVE of that fixed demand:
     // a route that accepts riders is not re-read for its own unmet, because those riders were already
     // taken out of its cells and are now either carried elsewhere or waiting in `pending`.
-    for (const routeKey in perRoute) extractFromRoute(routeKey);
-    rebuildChanged();
+    for (const routeKey in perRoute) {
+        extractFromRoute(routeKey);
+        yield* slicePause(slice);
+    }
+    yield* rebuildChanged();
     // One departure can carry capacity on every leg it serves, so the route's physical ceiling is
     // the sum over departures of capacity times the legs that departure actually serves.
     const capacityTotalCache = new WeakMap();
@@ -793,10 +775,14 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             }
         }
     };
-    for (const routeKey in perRoute) trimRouteToCeiling(routeKey);
-    rebuildChanged();
+    for (const routeKey in perRoute) {
+        trimRouteToCeiling(routeKey);
+        yield* slicePause(slice);
+    }
+    yield* rebuildChanged();
     let stalled = false;
     while (pending.size && iterations < maxIterations) {
+        yield;
         iterations += 1;
         let movedThisRound = 0;
         // Boardings added this round are not in the route total until the round ends, so keep a
@@ -851,6 +837,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             const options = [];
             const seen = new Set();
             for (const candidate of candidates) {
+                yield* slicePause(slice);
                 if (candidate.transfer) {
                     const legs = candidate.legs || [];
                     if (!legs.length || legs.some(leg => leg.routeKey === chunk.from)) continue;
@@ -926,8 +913,9 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             moved += placed;
             movedThisRound += placed;
             if (chunk.amount <= 1e-9) pending.delete(key);
+            yield* slicePause(slice);
         }
-        rebuildChanged();
+        yield* rebuildChanged();
         if (!movedThisRound) { stalled = true; break; }
     }
     // Settled means every refusal was either placed or proved impossible: either the queue
@@ -1016,10 +1004,15 @@ function segmentTimesFingerprint() {
     return parts.join(',');
 }
 
-function computeAllocationSig() {
-    const rawSig = computeRawODSignature();
+function allocationContentSignature({ daily = false } = {}) {
+    const rawSig = computeRawODSignature(daily ? 'daily' : null);
     const transferSig = JSON.stringify(normalizeTransferRouting(state.transferRouting));
-    const demandSig = getDemandWiringSignature(computePlaces());
+    let demandSig = getDemandWiringSignature(computePlaces());
+    // `gridsVersion` is a load counter, not a model input: it moves whenever the same
+    // global grids are re-applied after a reload. The persisted key strips it so a
+    // saved daily result still matches after the next page load. The real grid inputs
+    // (offsets, weights, ghost scale, zone version) stay inside the zone signature.
+    if (daily) demandSig = demandSig.replace(/\|gv=\d+/, '|gv=stable');
     const rulesSig = JSON.stringify([state.dutyRules || null, state.dutyRulesByMode || null]);
     const segmentTimesSig = segmentTimesFingerprint();
     let customGeometrySig = null;
@@ -1063,12 +1056,157 @@ function computeAllocationSig() {
         }
     }
     parts.sort();
-    const sens = state.allocationSensitivity ?? 5;
-    const seg = state.segmentCacheVersion || 0;
-    const mv = state.modelVersion || 0;   // v2.3.11.1 (A11) — makes bumpModelVersion meaningful
+    return {
+        rawSig,
+        parts,
+        sens: state.allocationSensitivity ?? 5,
+        seg: state.segmentCacheVersion || 0,
+        mv: state.modelVersion || 0,
+        demandSig,
+        rulesSig,
+        segmentTimesSig,
+        transferSig
+    };
+}
+
+function computeAllocationSig() {
+    const p = allocationContentSignature();
     // The revision stamp records edits made through the domain API; the content parts above stay
     // the final guard so a direct state change is still noticed.
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}|rules=${rulesSig}|times=${segmentTimesSig}|rev=${modelRevisionKey()}|transfers=${transferSig}`;
+    return `${p.rawSig}|${p.parts.join('$')}|${p.sens}|${p.seg}|${p.mv}|demand=${p.demandSig}|rules=${p.rulesSig}|times=${p.segmentTimesSig}|rev=${modelRevisionKey()}|transfers=${p.transferSig}`;
+}
+
+// Stable hash for workspace geometry content. The session counter `segmentCacheVersion`
+// moves on every page load, so the persisted key uses this content hash instead.
+function stableValueHash(value) {
+    let h = 2166136261;
+    const mix = (text) => {
+        for (let i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+    };
+    const walk = (v) => {
+        if (v === null) { mix('null;'); return; }
+        const t = typeof v;
+        if (t === 'number') { mix('n' + (Number.isFinite(v) ? v : String(v)) + ';'); return; }
+        if (t === 'string') { mix('s' + v.length + ':' + v + ';'); return; }
+        if (t === 'boolean') { mix(v ? 't;' : 'f;'); return; }
+        if (Array.isArray(v)) {
+            mix('a' + v.length + '[');
+            for (let i = 0; i < v.length; i++) walk(v[i]);
+            mix(']');
+            return;
+        }
+        if (t === 'object') {
+            const keys = Object.keys(v).sort();
+            mix('o' + keys.length + '{');
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                mix(k.length + ':' + k + '=');
+                walk(v[k]);
+            }
+            mix('}');
+            return;
+        }
+        mix(t + ':' + String(v) + ';');
+    };
+    walk(value);
+    return (h >>> 0).toString(36);
+}
+
+function segmentCacheFingerprint() {
+    return stableValueHash({
+        segmentCache: state.segmentCache || {},
+        segmentOverrides: state.segmentOverrides || {}
+    });
+}
+
+// A short, stable digest for the long input key. The raw place signature is hundreds of
+// kilobytes on a large city, so the payload stores a 2x32-bit content fingerprint (plus the
+// source length) instead of repeating the whole model signature in every save.
+function stableTextDigest(text) {
+    let h1 = 2166136261;
+    let h2 = 3735928559;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 16777619);
+        h2 = Math.imul(h2 ^ code, 2246822519);
+        h2 = (h2 << 13) | (h2 >>> 19);
+    }
+    return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+// The key saved with a daily allocation result. It covers the same model inputs as the runtime
+// signature, except the session-only counters that change on reload (segmentCacheVersion,
+// modelRevisionKey, gridsVersion). The content those counters guard is hashed directly.
+function computePersistedDailyAllocationKey() {
+    const p = allocationContentSignature({ daily: true });
+    const material = `cache-v${ALLOCATION_CACHE_VERSION}|${p.rawSig}|${p.parts.join('$')}|${p.sens}`
+        + `|seg=${segmentCacheFingerprint()}|mv=${p.mv}`
+        + `|demand=${p.demandSig}|rules=${p.rulesSig}|times=${p.segmentTimesSig}|transfers=${p.transferSig}`;
+    return `d${ALLOCATION_CACHE_VERSION}:${stableTextDigest(material)}`;
+}
+
+let _pendingAllocationCache = null;
+
+export function primePersistedAllocationCache(block) {
+    _pendingAllocationCache = (block && typeof block === 'object') ? block : null;
+}
+
+function resolveCachedRouteSegments(routeKey) {
+    const at = String(routeKey).indexOf('||');
+    if (at < 0) return null;
+    const op = routeKey.slice(0, at);
+    const rte = routeKey.slice(at + 2);
+    const route = state.operators?.[op]?.routes?.[rte];
+    if (!route) return null;
+    try { return getValidSegments(route.stopRefs || [], route); }
+    catch (e) { return null; }
+}
+
+function tryRestorePersistedAllocationCache() {
+    if (!_pendingAllocationCache) return false;
+    if ((state.period || 'daily') !== 'daily') return false;
+    const block = _pendingAllocationCache;
+    _pendingAllocationCache = null;
+    if (!block || block.v !== ALLOCATION_CACHE_VERSION) return false;
+    if (!block.routes || typeof block.routes !== 'object' || !Object.keys(block.routes).length) return false;
+    const key = computePersistedDailyAllocationKey();
+    if (block.key !== key) return false;
+    let places = [];
+    try { places = computePlaces(); } catch (e) { return false; }
+    const unpacked = unpackAllocationCache(block, {
+        resolveSegments: resolveCachedRouteSegments,
+        placeOfStop: buildPlaceOfStop(places)
+    });
+    if (!unpacked) return false;
+    state.allocatedCache = {
+        sig: computeAllocationSig(),
+        persistedKey: key,
+        source: unpacked.source,
+        perRoute: unpacked.perRoute,
+        summary: unpacked.summary
+    };
+    return true;
+}
+
+// The compact daily cache written into the workspace payload. Returns null when the
+// active window is not the whole day or the in-memory allocation is stale.
+export function getPersistedDailyAllocationCache() {
+    if ((state.period || 'daily') !== 'daily') return null;
+    if (!allocationIsFresh()) return null;
+    const cache = state.allocatedCache;
+    if (!cache || !cache.perRoute || !Object.keys(cache.perRoute).length) return null;
+    const key = cache.persistedKey || computePersistedDailyAllocationKey();
+    return packAllocationCache({ key, source: cache.source, summary: cache.summary, perRoute: cache.perRoute });
+}
+
+// Cheap check for the post-solve autosave hook (no packing).
+export function hasFreshDailyAllocationCache() {
+    if ((state.period || 'daily') !== 'daily') return false;
+    if (!allocationIsFresh()) return false;
+    return Boolean(state.allocatedCache?.perRoute && Object.keys(state.allocatedCache.perRoute).length);
 }
 
 function getActiveDemandMatrix(places, matrixOverride) {
@@ -1220,7 +1358,7 @@ function* allocationPassPlan(matrixOverride, options) {
     let dwellMap = null;
     let dwellReport;
     if (options.skipDwell) {
-        current = yield () => solveAllocations(matrixOverride, options);
+        current = yield* solveAllocationsPlan(matrixOverride, options);
         dwellReport = { applied: false, reason: 'skipped', converged: true, passes: 1 };
     } else {
         const maxPasses = Math.max(2, Math.floor(Number(options.dwellMaxPasses) > 0 ? Number(options.dwellMaxPasses) : 4));
@@ -1231,7 +1369,7 @@ function* allocationPassPlan(matrixOverride, options) {
         let passes = 1;
         let converged = false;
         let maxChange = null;
-        current = yield () => solveAllocations(matrixOverride, options);
+        current = yield* solveAllocationsPlan(matrixOverride, options);
         for (let pass = 1; pass < maxPasses; pass++) {
             const built = buildDwellMap(current, options);
             if (!built.map) {
@@ -1248,7 +1386,7 @@ function* allocationPassPlan(matrixOverride, options) {
             }
             dwellMap = built.map;
             lastBuilt = built;
-            current = yield () => solveAllocations(matrixOverride, { ...options, dwellMap });
+            current = yield* solveAllocationsPlan(matrixOverride, { ...options, dwellMap });
             passes++;
         }
         if (!converged && lastBuilt && lastBuilt.map) {
@@ -1299,7 +1437,7 @@ function* allocationPassPlan(matrixOverride, options) {
                 break;
             }
             used = next;
-            current = yield () => solveAllocations(matrixOverride, {
+            current = yield* solveAllocationsPlan(matrixOverride, {
                 ...options, dwellMap, crowdingPenalties: used
             });
             iterations++;
@@ -1431,7 +1569,16 @@ export function buildDwellMap(first, options = {}) {
     };
 }
 
-function solveAllocations(matrixOverride = null, options = {}) {
+function* slicePause(slice) {
+    if (nowMs() - slice.t >= 20) {
+        yield;
+        slice.t = nowMs();
+    }
+}
+
+function* solveAllocationsPlan(matrixOverride = null, options = {}) {
+    const slice = { t: nowMs() };
+    yield;
     const places = computePlaces();
     const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
@@ -1785,6 +1932,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 }
             }
             routeStructs[routeKey] = { legs, segments, category: route.category };
+            yield* slicePause(slice);
         }
     }
 
@@ -1921,6 +2069,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 const raw = row[dPlace];
                 if (raw > 0) processCell(oPlace, dPlace, raw);
             }
+            yield* slicePause(slice);
         }
     } else {
         for (const oPlace in demandOD) {
@@ -1929,6 +2078,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 const raw = row[dPlace];
                 if (raw > 0) processCell(oPlace, dPlace, raw);
             }
+            yield* slicePause(slice);
         }
     }
 
@@ -2048,6 +2198,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
             visitAlightings: {}
         };
         syncVisitFlows(perRoute[routeKey]);
+        yield* slicePause(slice);
     }
 
     // 2.4.5: the unconstrained solve above is the choice model. Capacity is applied once, at the
@@ -2057,7 +2208,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache })
+        ? yield* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
             rejectedByPair: {}, rejectedPairs: 0, unresolved: 0, unresolvedByPair: {},
             reassignmentByStop: [], rejectionByStop: [], unattributed: 0 };
@@ -2116,11 +2267,13 @@ function solveAllocations(matrixOverride = null, options = {}) {
     };
 }
 
+
 function cacheAllocationResult(sig, result) {
     state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
 }
 
 function ensureAllocationCacheSync() {
+    if (allocationIsFresh()) return state.allocatedCache;
     const sig = computeAllocationSig();
     if (state.allocatedCache?.sig !== sig) {
         cacheAllocationResult(sig, computeAllAllocations());
@@ -2135,6 +2288,7 @@ async function solveAllocationCacheAsync() {
     // again when it changed, so the cache never stores a result under a signature it did not use.
     let lastResult = null;
     for (let attempt = 0; attempt < 3; attempt++) {
+        if (allocationIsFresh()) return state.allocatedCache;
         const sig = computeAllocationSig();
         if (state.allocatedCache?.sig === sig) return state.allocatedCache;
         const result = await computeAllAllocationsAsync();
@@ -2150,6 +2304,7 @@ async function solveAllocationCacheAsync() {
 }
 
 async function ensureAllocationCacheAsync() {
+    if (allocationIsFresh()) return state.allocatedCache;
     // Share one solve between concurrent callers: each pass yields, so two callers could otherwise
     // run the whole allocation chain at the same time and fight over the shared result.
     if (_allocationAsyncPromise) return _allocationAsyncPromise;
@@ -2491,8 +2646,21 @@ export function allocationSignature() {
 }
 
 export function allocationIsFresh() {
-    return Boolean(state.allocatedCache)
-        && state.allocatedCache.sig === computeAllocationSig();
+    if (!state.allocatedCache || !state.allocatedCache.sig) tryRestorePersistedAllocationCache();
+    const cache = state.allocatedCache;
+    if (!cache || !cache.sig) return false;
+    const sig = computeAllocationSig();
+    if (cache.sig === sig) return true;
+    // A restored workspace cache may cross a reload that moves a session counter (gridsVersion,
+    // segmentCacheVersion). Re-check the stable content key and re-stamp the runtime signature.
+    if (cache.persistedKey && (state.period || 'daily') === 'daily') {
+        if (cache.persistedKey === computePersistedDailyAllocationKey()) {
+            cache.sig = sig;
+            return true;
+        }
+        cache.persistedKey = null;
+    }
+    return false;
 }
 
 // The cached route OD for a caller that has already checked allocationIsFresh(). It never solves

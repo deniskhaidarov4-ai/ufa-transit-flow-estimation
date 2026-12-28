@@ -34,12 +34,12 @@ function computePlaceSignature() {
     return `placeKm=${minKm}|${hash}`;
 }
 
-export function modelParamsFingerprint() {
+export function modelParamsFingerprint(periodOverride = null) {
     const w = state.weights || {};
     const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
     const s = state.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
     const tp = state.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
-    const period = state.period || 'daily';
+    const period = periodOverride || state.period || 'daily';
 
     const weightParts = [];
     for (const cat of POI_CATEGORIES) weightParts.push(w[cat] ?? 0);
@@ -51,8 +51,8 @@ export function modelParamsFingerprint() {
          + `|c=${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
 }
 
-export function computeRawODSignature() {
-    return `${computePlaceSignature()}|${modelParamsFingerprint()}`;
+export function computeRawODSignature(periodOverride = null) {
+    return `${computePlaceSignature()}|${modelParamsFingerprint(periodOverride)}`;
 }
 
 function computeCentroid(memberIds) {
