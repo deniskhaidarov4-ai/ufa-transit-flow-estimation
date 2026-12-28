@@ -2,8 +2,9 @@ import { state, getAttractionMass } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
-import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
-import { logitShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
+import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled, ensureDemandPlaceODAsync } from './demandwiring.js';
+import { logitShares, stopPairCosts, timePenalisedShares, largestRemainderRound } from './allocationMath.js';
+import { ALLOCATION_CACHE_VERSION, packAllocationCache, unpackAllocationCache } from './allocationCache.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { vehicleCapacities } from './demandLevels.js';
 import { expandDepartures, runsServingStop, waitPenaltyMinutes } from './serviceSchedule.js';
@@ -18,6 +19,8 @@ import { routeCurveCapKmH, customRoutePathResolver } from './trackCurves.js';
 import { isCustomGeometryMode } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
 import { modelRevisionKey } from './invalidation.js';
+import { runPlanSync, runPlanAsync } from './asyncPlan.js';
+import { buildTransferOptions, normalizeTransferRouting, MAX_TRANSFERS, WALK_SPEED_KMH, WALK_DETOUR_FACTOR } from './transferRouting.js';
 
 export function getValidSegments(routeStopRefs, route = null) {
     if (!Array.isArray(routeStopRefs)) return [];
@@ -113,7 +116,7 @@ function computeLegs(segments, segmentLoads, legBoardings) {
         if (!legsMap.has(seg.legIndex)) {
             legsMap.set(seg.legIndex, {
                 index: seg.legIndex, startId: seg.startId, endId: seg.endId,
-                segmentIndices: [], distance: 0, peakLoad: 0, boardings: 0, stopIds: []
+                segmentIndices: [], distance: 0, peakLoad: 0, boardings: 0, stopIds: [], stopSequence: []
             });
         }
         const leg = legsMap.get(seg.legIndex);
@@ -125,6 +128,10 @@ function computeLegs(segments, segmentLoads, legBoardings) {
             if (load > leg.peakLoad) leg.peakLoad = load;
             if (!leg.stopIds.includes(seg.startId)) leg.stopIds.push(seg.startId);
             if (!leg.stopIds.includes(seg.endId)) leg.stopIds.push(seg.endId);
+            if (!leg.stopSequence.length || leg.stopSequence[leg.stopSequence.length - 1] !== seg.startId) {
+                leg.stopSequence.push(seg.startId);
+            }
+            leg.stopSequence.push(seg.endId);
         }
     }
     const legs = [...legsMap.values()].sort((a, b) => a.index - b.index);
@@ -153,42 +160,90 @@ function buildPlaceOfStop(places) {
 function getLegStopLists(segments) {
     const legs = [];
     let current = null;
-    for (const seg of segments) {
+    for (let segIndex = 0; segIndex < segments.length; segIndex++) {
+        const seg = segments[segIndex];
         if (seg.isTerminalWaypoint) continue;
         if (!current || current.legIndex !== seg.legIndex) {
             if (current) legs.push(current);
-            current = { legIndex: seg.legIndex, stops: [seg.startId], segments: [] };
+            current = { legIndex: seg.legIndex, stops: [seg.startId], segments: [], segmentIndices: [] };
         }
         current.stops.push(seg.endId);
         current.segments.push(seg);
+        current.segmentIndices.push(segIndex);
     }
     if (current) legs.push(current);
     return legs;
 }
 
-function largestRemainderRound(floatMap, target) {
-    const keys = Object.keys(floatMap);
-    const floors = {};
-    let sumFloors = 0;
-    const fractions = [];
-    for (const k of keys) {
-        const v = floatMap[k];
-        const f = Math.floor(v);
-        floors[k] = f;
-        sumFloors += f;
-        fractions.push({ k, rem: v - f });
-    }
-    let remainder = target - sumFloors;
-    fractions.sort((a, b) => {
-        if (b.rem !== a.rem) return b.rem - a.rem;
-        return a.k.localeCompare(b.k);
-    });
-    for (let i = 0; i < remainder && i < fractions.length; i++) {
-        floors[fractions[i].k]++;
-    }
-    return floors;
+// Internal visit-position flow map: routeKey -> legIndex -> originPos -> destinationPos -> riders.
+// Stop IDs alone cannot tell two visits of the same stop apart (A-B-A-C has two A visits), so the
+// solver keeps its exact flows here while the public stop-keyed matrices stay unchanged.
+function addVisitFlow(store, routeKey, legIndex, soPos, sdPos, flow) {
+    if (!(flow > 0) || !(soPos >= 0) || !(sdPos > soPos)) return;
+    if (!store[routeKey]) store[routeKey] = {};
+    const legCells = store[routeKey][legIndex] || (store[routeKey][legIndex] = {});
+    const row = legCells[soPos] || (legCells[soPos] = {});
+    row[sdPos] = (row[sdPos] || 0) + flow;
 }
 
+function addEntryVisitFlow(entry, legIndex, soPos, sdPos, flow) {
+    if (!(flow > 0) || !(soPos >= 0) || !(sdPos > soPos)) return;
+    if (!entry.visitCells) entry.visitCells = {};
+    const legCells = entry.visitCells[legIndex] || (entry.visitCells[legIndex] = {});
+    const row = legCells[soPos] || (legCells[soPos] = {});
+    row[sdPos] = (row[sdPos] || 0) + flow;
+}
+
+function subtractEntryVisitFlow(entry, legIndex, soPos, sdPos, delta) {
+    if (!(delta > 0) || soPos == null || sdPos == null) return;
+    const legCells = entry.visitCells && entry.visitCells[legIndex];
+    const row = legCells && legCells[soPos];
+    if (row && row[sdPos] != null) row[sdPos] = Math.max(0, row[sdPos] - delta);
+}
+
+function syncVisitFlows(entry) {
+    entry.visitBoardings = {};
+    entry.visitAlightings = {};
+    const legs = entry.visitCells || {};
+    for (const legIndex in legs) {
+        const board = {};
+        const alight = {};
+        for (const soPos in legs[legIndex] || {}) {
+            let total = 0;
+            for (const sdPos in legs[legIndex][soPos] || {}) {
+                const flow = Math.max(0, Number(legs[legIndex][soPos][sdPos]) || 0);
+                if (!(flow > 0)) continue;
+                total += flow;
+                alight[sdPos] = (alight[sdPos] || 0) + flow;
+            }
+            if (total > 0) board[soPos] = total;
+        }
+        entry.visitBoardings[legIndex] = board;
+        entry.visitAlightings[legIndex] = alight;
+    }
+}
+
+function segmentLoadsFromVisits(visitCells, struct, segmentCount) {
+    const segmentLoads = new Array(segmentCount).fill(0);
+    for (const leg of (struct && struct.legs) || []) {
+        const cells = visitCells && visitCells[leg.legIndex];
+        if (!cells) continue;
+        const indices = leg.segmentIndices || [];
+        for (const soPos in cells) {
+            const i = Number(soPos);
+            for (const sdPos in cells[soPos] || {}) {
+                const j = Number(sdPos);
+                const load = Number(cells[soPos][sdPos]) || 0;
+                if (!(load > 0) || !(j > i)) continue;
+                for (let p = i; p < j; p++) {
+                    const segIndex = indices[p];
+                    if (segIndex != null) segmentLoads[segIndex] += load;
+                }
+            }
+        }
+    }
+    return segmentLoads;
+}
 
 // ── 2.4.5 constrained reassignment ────────────────────────────────
 //
@@ -205,6 +260,10 @@ function largestRemainderRound(floatMap, target) {
 // accepts riders can itself become full; the loop stops when no new refusal appears, when no
 // candidate has room, or at the explicit cap. It never invents walking or a transfer.
 const REASSIGNMENT_MAX_ITERATIONS = 12;
+// Minutes of route-choice penalty at a bus that is exactly full. The penalty grows with the square
+// of the load ratio, so light buses are barely affected and overcrowded routes lose riders.
+export const CROWDING_WEIGHT_MIN = 4;
+export const CROWDING_MAX_ITERATIONS = 3;
 
 function flattenAlloc(entry) {
     const flat = {};
@@ -253,8 +312,16 @@ function rebuildRouteDerived(entry, struct) {
     // added, not rebuilt from the flat cells. A loop route lists the same stop more than once and the
     // flat cell key cannot say which visit it belongs to; rebuilding would move those riders between
     // visits. Keep the solver's own per-leg assignment and change only the cells that changed.
+    syncVisitFlows(entry);
     const legBoard = {};
     for (const leg of struct.legs) {
+        const visitBoard = entry.visitBoardings && entry.visitBoardings[leg.legIndex];
+        if (visitBoard) {
+            let sum = 0;
+            for (const pos in visitBoard) sum += Number(visitBoard[pos]) || 0;
+            legBoard[leg.legIndex] = sum;
+            continue;
+        }
         const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex] || {};
         const seen = new Set();
         let sum = 0;
@@ -266,27 +333,8 @@ function rebuildRouteDerived(entry, struct) {
         legBoard[leg.legIndex] = sum;
     }
 
-    const segmentLoads = new Array(entry.segments.length).fill(0);
-    for (const key in intMap) {
-        const load = intMap[key];
-        if (!(load > 0)) continue;
-        const at = key.indexOf('||');
-        const so = key.slice(0, at);
-        const sd = key.slice(at + 2);
-        let startIdx = -1;
-        let endIdx = -1;
-        for (let i = 0; i < entry.segments.length; i++) {
-            const seg = entry.segments[i];
-            if (seg.isTerminalWaypoint) continue;
-            if (seg.startId === so && startIdx < 0) startIdx = i;
-            if (startIdx >= 0 && seg.endId === sd) { endIdx = i; break; }
-        }
-        if (startIdx >= 0 && endIdx >= startIdx) {
-            for (let k = startIdx; k <= endIdx; k++) segmentLoads[k] += load;
-        }
-    }
-    entry.segmentLoads = segmentLoads;
-    entry.legs = computeLegs(entry.segments, segmentLoads,
+    entry.segmentLoads = segmentLoadsFromVisits(entry.visitCells, struct, entry.segments.length);
+    entry.legs = computeLegs(entry.segments, entry.segmentLoads,
         struct.category === 'current' ? legBoard : {});
 }
 
@@ -310,12 +358,12 @@ const _pairFreeCache = new WeakMap();
 
 // How many extra riders the route could carry between these two stops, summed over its departures.
 // A departure's own queue already used the later runs, so this is the room left after that.
-function pairFree(built, legIndex, so, sd, afterMinute = null) {
+function pairFree(built, legIndex, so, sd, afterMinute = null, soPos = null, sdPos = null) {
     const cap = built && built.loads ? built.loads.capacityPerRun : null;
     if (!(cap > 0)) return 0;
     let routeCache = _pairFreeCache.get(built);
     if (!routeCache) { routeCache = new Map(); _pairFreeCache.set(built, routeCache); }
-    const cacheKey = `${legIndex}::${so}||${sd}`;
+    const cacheKey = `${legIndex}::${so}||${sd}::${soPos == null ? '' : soPos}:${sdPos == null ? '' : sdPos}`;
     let entry = routeCache.get(cacheKey);
     if (!entry) {
         const timed = [];
@@ -326,9 +374,11 @@ function pairFree(built, legIndex, so, sd, afterMinute = null) {
             const stops = leg.stops || [];
             let i = -1;
             let j = -1;
-            for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
+            if (Number.isInteger(soPos) && stops[soPos] && stops[soPos].stopId === so) i = soPos;
+            else for (let k = 0; k < stops.length; k++) if (stops[k].stopId === so) { i = k; break; }
             if (i < 0) continue;
-            for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
+            if (Number.isInteger(sdPos) && sdPos > i && stops[sdPos] && stops[sdPos].stopId === sd) j = sdPos;
+            else for (let k = i + 1; k < stops.length; k++) if (stops[k].stopId === sd) { j = k; break; }
             if (j < 0) continue;
             let peak = 0;
             for (let k = i; k < j; k++) if (stops[k].onboard > peak) peak = stops[k].onboard;
@@ -365,14 +415,15 @@ function pairFree(built, legIndex, so, sd, afterMinute = null) {
     return entry.untimed + (entry.prefix[entry.minutes.length] - entry.prefix[lo]);
 }
 
-function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false }) {
+function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null }) {
+    const slice = { t: nowMs() };
     const pending = new Map();
     const rejected = new Map();
     const changed = new Set();
-    // One solve owns one static cache: profile, track, expanded departures and stop clocks are
-    // rebuilt once per route instead of once per reassignment round. Loads still rebuild when a
-    // route's cells change.
-    const routeStaticCache = new Map();
+    // One static cache serves every solve of a computeAllAllocations() call (dwell and crowding
+    // passes included): profile, track, expanded departures and stop clocks are rebuilt once per
+    // route. Loads still rebuild when a route's cells change.
+    const routeStaticCache = staticCache instanceof Map ? staticCache : new Map();
     let cache = new Map();
     // Riders added to a route since its capacity loads were last built. A placement updates the
     // route's cells at once but leaves the full perDepartureLoads rebuild until the next query
@@ -390,6 +441,40 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     let iterations = 0;
     let converged = true;
 
+    // Transfer itineraries board on several routes. When one leg refuses a rider, the whole trip
+    // is taken off every route it used and moved as ONE demand chunk for its original place pair.
+    // This keeps the passenger count and the capacity arithmetic consistent.
+    const transferIndex = new Map();
+    if (Array.isArray(transferFlows)) {
+        for (const record of transferFlows) {
+            for (const leg of record.legs || []) {
+                const key = `${leg.routeKey}|${leg.legIndex}|${leg.soPos != null ? leg.soPos : leg.so}`;
+                if (!transferIndex.has(key)) transferIndex.set(key, []);
+                transferIndex.get(key).push(record);
+            }
+        }
+    }
+    function removeTransferAmount(record, take) {
+        const delta = Math.min(Math.max(0, Number(take) || 0), record.amount || 0);
+        if (!(delta > 1e-9)) return 0;
+        record.amount -= delta;
+        for (const leg of record.legs || []) {
+            const entry = perRoute[leg.routeKey];
+            if (!entry) continue;
+            subtractEntryVisitFlow(entry, leg.legIndex, leg.soPos, leg.sdPos, delta);
+            const row = entry.allocFloat && entry.allocFloat[leg.so];
+            if (row && row[leg.sd] != null) row[leg.sd] = Math.max(0, row[leg.sd] - delta);
+            const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex];
+            if (board && board[leg.so] != null) board[leg.so] = Math.max(0, board[leg.so] - delta);
+            const alight = entry.stopAlightings && entry.stopAlightings[leg.legIndex];
+            if (alight && alight[leg.sd] != null) alight[leg.sd] = Math.max(0, alight[leg.sd] - delta);
+            changed.add(leg.routeKey);
+            cache.delete(leg.routeKey);
+            pendingAdded.delete(leg.routeKey);
+        }
+        return delta;
+    }
+
     function builtFor(routeKey) {
         if (cache.has(routeKey) && !(pendingAdded.get(routeKey) > 0)) return cache.get(routeKey);
         const built = routeBuiltLoads(routeKey, perRoute, routeStaticCache);
@@ -400,17 +485,19 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
 
     // One origin is one (route, leg, stop) refusal. JSON keeps arbitrary route names safe: the key is
     // parsed only when the UI asks for rows, never used as a display label.
-    function originKey(routeKey, legIndex, stopId) {
-        return JSON.stringify([routeKey, Number(legIndex), String(stopId)]);
+    function originKey(routeKey, legIndex, stopId, stopPosition = null) {
+        return JSON.stringify([routeKey, Number(legIndex), String(stopId), Number.isInteger(stopPosition) ? stopPosition : null]);
     }
 
     function originMapToRows(map) {
         const rows = [];
         for (const [key, count] of map) {
             if (!(count > 1e-9)) continue;
-            let routeKey, legIndex, stopId;
-            try { [routeKey, legIndex, stopId] = JSON.parse(key); } catch (_) { continue; }
-            rows.push({ routeKey, legIndex, stopId: String(stopId), count });
+            let routeKey, legIndex, stopId, stopPosition;
+            try { [routeKey, legIndex, stopId, stopPosition] = JSON.parse(key); } catch (_) { continue; }
+            const row = { routeKey, legIndex, stopId: String(stopId), count };
+            if (Number.isInteger(stopPosition)) row.stopPosition = stopPosition;
+            rows.push(row);
         }
         return rows.sort((a, b) => b.count - a.count);
     }
@@ -464,17 +551,58 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // Remove an amount from this origin's destination cells and return it SPLIT BY PLACE PAIR, so a
     // refusal can be reported per pair rather than as one anonymous route total. The queue's own
     // unmet counts are per stop; the destination split comes from the allocation cells behind them.
-    function removeOrigin(routeKey, entry, leg, stopId, amount) {
-        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
-        const i0 = order.get(stopId);
+    function removeOrigin(routeKey, entry, leg, stopId, amount, stopPosition = null) {
+        const sequence = Array.isArray(leg.stopSequence) && leg.stopSequence.length
+            ? leg.stopSequence
+            : (leg.stopIds || []);
+        const i0 = Number.isInteger(stopPosition) && sequence[stopPosition] === stopId
+            ? stopPosition
+            : sequence.indexOf(stopId);
         const byPair = new Map();
-        if (i0 == null || !(amount > 1e-9)) return { leftover: amount, removed: 0, byPair };
+        if (i0 < 0 || !(amount > 1e-9)) return { leftover: amount, removed: 0, byPair };
+        const oPlace = placeOfStop[stopId];
+
+        // Visit-position mode: remove from the exact visit that was refused, then mirror the
+        // change into the stop-keyed totals the rest of the UI reads.
+        const visitLeg = entry.visitCells && entry.visitCells[leg.index];
+        const visitRow = visitLeg && visitLeg[i0];
+        if (visitRow) {
+            const cells = [];
+            let total = 0;
+            for (const sdPos in visitRow) {
+                const j = Number(sdPos);
+                const sd = sequence[j];
+                if (j <= i0 || !sd) continue;
+                if (!oPlace || !placeOfStop[sd] || placeOfStop[sd] === oPlace) continue;
+                const flow = Number(visitRow[sdPos]) || 0;
+                if (flow > 0) { cells.push({ sd, sdPos: j, flow }); total += flow; }
+            }
+            if (!(total > 0)) return { leftover: amount, removed: 0, byPair };
+            const take = Math.min(amount, total);
+            for (const cell of cells) {
+                const delta = take * (cell.flow / total);
+                visitRow[cell.sdPos] = Math.max(0, visitRow[cell.sdPos] - delta);
+                const legacyRow = entry.allocFloat && entry.allocFloat[stopId];
+                if (legacyRow && legacyRow[cell.sd] != null) legacyRow[cell.sd] = Math.max(0, legacyRow[cell.sd] - delta);
+                const board = entry.stopBoardings && entry.stopBoardings[leg.index];
+                if (board && board[stopId] != null) board[stopId] = Math.max(0, board[stopId] - delta);
+                const alight = entry.stopAlightings && entry.stopAlightings[leg.index];
+                if (alight && alight[cell.sd] != null) alight[cell.sd] = Math.max(0, alight[cell.sd] - delta);
+                const pair = oPlace + '||' + placeOfStop[cell.sd];
+                byPair.set(pair, (byPair.get(pair) || 0) + delta);
+            }
+            return { leftover: amount - take, removed: take, byPair };
+        }
+
+        // Fallback for an entry with no visit cells (older cached shapes and hand-built fixtures).
+        const order = new Map((leg.stopIds || []).map((id, i) => [id, i]));
+        const legacyStart = order.get(stopId);
+        if (legacyStart == null) return { leftover: amount, removed: 0, byPair };
         const cells = [];
         let total = 0;
-        const oPlace = placeOfStop[stopId];
         for (const sd in (entry.allocFloat[stopId] || {})) {
             const j = order.get(sd);
-            if (j == null || j <= i0) continue;
+            if (j == null || j <= legacyStart) continue;
             // A destination without a place cannot be named as a pair, so it cannot be reported
             // honestly. Leave it in the route and let the amount fall through as unattributed.
             if (!oPlace || !placeOfStop[sd] || placeOfStop[sd] === oPlace) continue;
@@ -502,10 +630,13 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // A refusal is extracted exactly ONCE per route. Re-extracting it after another route accepts it
     // made the same rider ping-pong between routes for every round of the cap and inflated both
     // "reassigned" and "rejected" beyond the demand that existed.
-    function lastClockForStop(built, legIndex, stopId) {
+    function lastClockForStop(built, legIndex, stopId, stopPosition = null) {
         for (let d = built.loads.departures.length - 1; d >= 0; d--) {
             const leg = built.loads.departures[d].legs.find(item => item.legIndex === legIndex);
-            const row = leg && (leg.stops || []).find(stop => stop.stopId === stopId);
+            const stops = (leg && leg.stops) || [];
+            const row = Number.isInteger(stopPosition) && stops[stopPosition] && stops[stopPosition].stopId === stopId
+                ? stops[stopPosition]
+                : stops.find(stop => stop.stopId === stopId);
             if (row) return Number.isFinite(row.minute) ? row.minute : null;
         }
         return null;
@@ -520,19 +651,34 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             for (const item of list || []) {
                 const leg = entry.legs.find(candidate => candidate.index === item.legIndex);
                 if (!leg) continue;
-                const result = removeOrigin(routeKey, entry, leg, item.stopId, item.count);
-                removed += result.removed;
                 // These riders are standing at the stop from `sinceMinute` onwards. A competing
                 // route whose only remaining room is on an earlier bus cannot carry them, and a bus
                 // leaving in the same minute is already gone.
-                const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId);
+                const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId, item.stopPosition);
                 const afterMinute = since == null ? null : since + 1e-6;
-                const origin = originKey(routeKey, item.legIndex, item.stopId);
-                for (const [pair, value] of result.byPair) {
-                    const at = pair.indexOf('||');
-                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, afterMinute, origin);
+                const origin = originKey(routeKey, item.legIndex, item.stopId, item.stopPosition);
+                let remaining = Number(item.count) || 0;
+                if (remaining > 1e-9 && transferIndex.size) {
+                    const records = transferIndex.get(`${routeKey}|${item.legIndex}|${Number.isInteger(item.stopPosition) ? item.stopPosition : item.stopId}`) || [];
+                    for (const record of records) {
+                        if (!(remaining > 1e-9)) break;
+                        if (!(record.amount > 1e-9)) continue;
+                        const take = removeTransferAmount(record, remaining);
+                        if (!(take > 1e-9)) continue;
+                        removed += take;
+                        remaining -= take;
+                        addPending(routeKey, record.oPlace, record.dPlace, take, afterMinute, origin);
+                    }
                 }
-                if (result.leftover > 1e-9) unattributed += result.leftover;
+                if (remaining > 1e-9) {
+                    const result = removeOrigin(routeKey, entry, leg, item.stopId, remaining, item.stopPosition);
+                    removed += result.removed;
+                    for (const [pair, value] of result.byPair) {
+                        const at = pair.indexOf('||');
+                        addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, afterMinute, origin);
+                    }
+                    if (result.leftover > 1e-9) unattributed += result.leftover;
+                }
             }
         };
         // Riders refused by a departure inside the window can wait for a later run of ANOTHER route
@@ -544,7 +690,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         if (removed > 1e-9) changed.add(routeKey);
     }
 
-    function rebuildChanged() {
+    function* rebuildChanged() {
         if (!changed.size) return;
         for (const routeKey of changed) {
             const struct = routeStructs[routeKey];
@@ -554,6 +700,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             // cost of the reassignment pass.
             cache.delete(routeKey);
             pendingAdded.delete(routeKey);
+            yield* slicePause(slice);
         }
         changed.clear();
     }
@@ -561,10 +708,81 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // Extract the initial refusal once. Everything after this point is a MOVE of that fixed demand:
     // a route that accepts riders is not re-read for its own unmet, because those riders were already
     // taken out of its cells and are now either carried elsewhere or waiting in `pending`.
-    for (const routeKey in perRoute) extractFromRoute(routeKey);
-    rebuildChanged();
+    for (const routeKey in perRoute) {
+        extractFromRoute(routeKey);
+        yield* slicePause(slice);
+    }
+    yield* rebuildChanged();
+    // One departure can carry capacity on every leg it serves, so the route's physical ceiling is
+    // the sum over departures of capacity times the legs that departure actually serves.
+    const capacityTotalCache = new WeakMap();
+    const routeCapacityTotal = (built) => {
+        const loads = built && built.loads;
+        const cap = Number(loads && loads.capacityPerRun);
+        if (!(cap > 0)) return 0;
+        let cached = capacityTotalCache.get(loads);
+        if (cached != null) return cached;
+        let legCount = 0;
+        for (const departure of loads.departures || []) {
+            for (const leg of departure.legs || []) {
+                if (leg && Array.isArray(leg.stops) && leg.stops.length) legCount += 1;
+            }
+        }
+        const total = cap * legCount;
+        capacityTotalCache.set(loads, total);
+        return total;
+    };
+    // Peak spill extraction can leave a small weighted tail above the physical route ceiling (a
+    // departure choice weight that sits between two runs). Trim that tail so the route never reports
+    // more boardings than seats across its legs; the trimmed riders go back to the pending queue.
+    const trimRouteToCeiling = (routeKey) => {
+        const entry = perRoute[routeKey];
+        if (!entry) return;
+        const built = builtFor(routeKey);
+        const ceiling = routeCapacityTotal(built);
+        if (!(ceiling > 0)) return;
+        let over = (Number(entry.totalBoardingsFloat) || 0) - ceiling;
+        if (!(over > 1e-7)) return;
+        // entry.legs is the shape with leg.index and the full stopSequence (repeated visits kept),
+        // which is what removeOrigin() and visitCells are keyed by. Route structs carry the deduped
+        // stops only, so reading those here would find no visit rows and trim nothing.
+        for (const leg of entry.legs || []) {
+            if (!(over > 1e-7)) break;
+            const visitLeg = entry.visitCells && entry.visitCells[leg.index];
+            if (!visitLeg) continue;
+            const sequence = Array.isArray(leg.stopSequence) && leg.stopSequence.length
+                ? leg.stopSequence : (leg.stopIds || []);
+            for (let pos = 0; pos < sequence.length && over > 1e-7; pos++) {
+                const row = visitLeg[pos];
+                if (!row) continue;
+                let total = 0;
+                for (const sdPos in row) {
+                    if (Number(sdPos) > pos) total += Number(row[sdPos]) || 0;
+                }
+                if (!(total > 1e-7)) continue;
+                const stopId = sequence[pos];
+                const result = removeOrigin(routeKey, entry, leg, stopId, Math.min(over, total), pos);
+                if (!(result.removed > 1e-7)) continue;
+                // The cells changed: rebuild totals and drop the stale capacity cache like any
+                // other removal, or the route reports more boardings than its ceiling forever.
+                changed.add(routeKey);
+                const origin = originKey(routeKey, leg.index, stopId, pos);
+                for (const [pair, value] of result.byPair) {
+                    const at = pair.indexOf('||');
+                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, null, origin);
+                }
+                over -= result.removed;
+            }
+        }
+    };
+    for (const routeKey in perRoute) {
+        trimRouteToCeiling(routeKey);
+        yield* slicePause(slice);
+    }
+    yield* rebuildChanged();
     let stalled = false;
     while (pending.size && iterations < maxIterations) {
+        yield;
         iterations += 1;
         let movedThisRound = 0;
         // Boardings added this round are not in the route total until the round ends, so keep a
@@ -573,10 +791,9 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         const addedByRoute = new Map();
 
         const routeRoomFor = (routeKey, built) => {
-            const departures = built.loads.departures.length;
-            const capacityTotal = built.loads.capacityPerRun * departures;
-            return Math.max(0, capacityTotal - perRoute[routeKey].totalBoardings
-                - (addedByRoute.get(routeKey) || 0));
+            const capacityTotal = routeCapacityTotal(built);
+            const used = Math.max(perRoute[routeKey].totalBoardings, perRoute[routeKey].totalBoardingsFloat || 0);
+            return Math.max(0, capacityTotal - used - (addedByRoute.get(routeKey) || 0));
         };
 
         // `enough`, when given, lets a dirty route skip its rebuild: return `enough` only when
@@ -584,22 +801,35 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         // remove at most one seat from a pair's spare; a destination-mix change can move existing
         // riders as well, so subtract twice the added riders. Any query the bound cannot clear
         // rebuilds the loads.
-        const roomFor = (option, afterMinute, enough = null) => {
-            const routeKey = option.routeKey;
+        const legRoomFor = (leg, afterMinute, enough = null) => {
+            const routeKey = leg.routeKey;
             const pending = pendingAdded.get(routeKey) || 0;
             const stale = pending > 0 ? cache.get(routeKey) : null;
             if (enough != null && stale && stale.loads && stale.loads.capacityKnown
                 && routeRoomFor(routeKey, stale) >= enough
-                && pairFree(stale, option.legIndex, option.so, option.sd, afterMinute) - 2 * pending >= enough) {
+                && pairFree(stale, leg.legIndex, leg.so, leg.sd, afterMinute, leg.soPos, leg.sdPos) - 2 * pending >= enough) {
                 return enough;
             }
             const built = builtFor(routeKey);
             if (!built || !built.loads || !built.loads.capacityKnown) return 0;
-            const pairRoom = pairFree(built, option.legIndex, option.so, option.sd, afterMinute);
+            const pairRoom = pairFree(built, leg.legIndex, leg.so, leg.sd, afterMinute, leg.soPos, leg.sdPos);
             // A route's total physical capacity is also a ceiling. The pair spare can overstate it
             // when the stop profile leaves a departure under-filled; the total guard is what keeps
             // reassignment from printing more boardings than the buses have places.
             return Math.min(pairRoom, routeRoomFor(routeKey, built));
+        };
+        // A transfer option needs room on EVERY leg. The tightest leg decides how many riders fit.
+        const optionRoomFor = (option, afterMinute, enough = null) => {
+            if (!option.transfer) return legRoomFor(option, afterMinute, enough);
+            let bound = enough;
+            let min = Infinity;
+            for (const leg of option.legs || []) {
+                const room = legRoomFor(leg, afterMinute, bound);
+                if (!(room > 1e-9)) return 0;
+                if (room < min) min = room;
+                if (bound != null && min < bound) bound = min;
+            }
+            return min === Infinity ? 0 : min;
         };
 
         for (const [key, chunk] of pending) {
@@ -607,14 +837,30 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             const options = [];
             const seen = new Set();
             for (const candidate of candidates) {
+                yield* slicePause(slice);
+                if (candidate.transfer) {
+                    const legs = candidate.legs || [];
+                    if (!legs.length || legs.some(leg => leg.routeKey === chunk.from)) continue;
+                    const dedupe = 'T|' + legs.map(leg => `${leg.routeKey}|${leg.legIndex}|${leg.soPos == null ? leg.so : leg.soPos}||${leg.sdPos == null ? leg.sd : leg.sdPos}`).join('>');
+                    if (seen.has(dedupe)) continue;
+                    const option = { transfer: true, legs, free: optionRoomFor({ transfer: true, legs }, chunk.afterMinute) };
+                    if (!(option.free > 1e-9)) continue;
+                    seen.add(dedupe);
+                    options.push(option);
+                    continue;
+                }
                 if (candidate.routeKey === chunk.from) continue;
                 const built = builtFor(candidate.routeKey);
                 if (!built || !built.loads || !built.loads.capacityKnown) continue;
                 for (const pair of candidate.pairs || []) {
-                    const dedupe = candidate.routeKey + '|' + pair.so + '||' + pair.sd;
+                    const dedupe = candidate.routeKey + '|' + candidate.legIndex + '|'
+                        + (pair.soPos == null ? pair.so : pair.soPos) + '||' + (pair.sdPos == null ? pair.sd : pair.sdPos);
                     if (seen.has(dedupe)) continue;
-                    const option = { routeKey: candidate.routeKey, legIndex: candidate.legIndex, so: pair.so, sd: pair.sd };
-                    const free = roomFor(option, chunk.afterMinute);
+                    const option = {
+                        routeKey: candidate.routeKey, legIndex: candidate.legIndex,
+                        so: pair.so, sd: pair.sd, soPos: pair.soPos, sdPos: pair.sdPos
+                    };
+                    const free = optionRoomFor(option, chunk.afterMinute);
                     if (!(free > 1e-9)) continue;
                     seen.add(dedupe);
                     options.push({ ...option, free });
@@ -627,22 +873,36 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             for (const option of options) {
                 const desired = place * (option.free / totalFree);
                 if (!(desired > 1e-9)) continue;
-                const add = Math.min(desired, roomFor(option, chunk.afterMinute, desired));
+                const add = Math.min(desired, optionRoomFor(option, chunk.afterMinute, desired));
                 if (!(add > 1e-9)) continue;
-                const entry = perRoute[option.routeKey];
-                if (!entry.allocFloat[option.so]) entry.allocFloat[option.so] = {};
-                entry.allocFloat[option.so][option.sd] = (entry.allocFloat[option.so][option.sd] || 0) + add;
-                const board = entry.stopBoardings && entry.stopBoardings[option.legIndex];
-                if (board) board[option.so] = (board[option.so] || 0) + add;
-                const alight = entry.stopAlightings && entry.stopAlightings[option.legIndex];
-                if (alight) alight[option.sd] = (alight[option.sd] || 0) + add;
-                addedByRoute.set(option.routeKey, (addedByRoute.get(option.routeKey) || 0) + add);
-                // Leave the route dirty; the next query that needs exact room rebuilds its loads
-                // once with every placement batched so far. A skipped rebuild is already covered
-                // by the bound in roomFor().
-                if (rebuildEachPlacement) cache.delete(option.routeKey);
-                else pendingAdded.set(option.routeKey, (pendingAdded.get(option.routeKey) || 0) + add);
-                changed.add(option.routeKey);
+                const legs = option.transfer ? option.legs : [option];
+                for (const leg of legs) {
+                    const entry = perRoute[leg.routeKey];
+                    if (!entry) continue;
+                    addEntryVisitFlow(entry, leg.legIndex, leg.soPos, leg.sdPos, add);
+                    if (!entry.allocFloat[leg.so]) entry.allocFloat[leg.so] = {};
+                    entry.allocFloat[leg.so][leg.sd] = (entry.allocFloat[leg.so][leg.sd] || 0) + add;
+                    const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex];
+                    if (board) board[leg.so] = (board[leg.so] || 0) + add;
+                    const alight = entry.stopAlightings && entry.stopAlightings[leg.legIndex];
+                    if (alight) alight[leg.sd] = (alight[leg.sd] || 0) + add;
+                    addedByRoute.set(leg.routeKey, (addedByRoute.get(leg.routeKey) || 0) + add);
+                    // Leave the route dirty; the next query that needs exact room rebuilds its loads
+                    // once with every placement batched so far. A skipped rebuild is already covered
+                    // by the bound in optionRoomFor().
+                    if (rebuildEachPlacement) cache.delete(leg.routeKey);
+                    else pendingAdded.set(leg.routeKey, (pendingAdded.get(leg.routeKey) || 0) + add);
+                    changed.add(leg.routeKey);
+                }
+                if (option.transfer && Array.isArray(transferFlows)) {
+                    transferFlows.push({
+                        pk: chunk.oPlace + '||' + chunk.dPlace,
+                        oPlace: chunk.oPlace, dPlace: chunk.dPlace,
+                        transfers: option.legs.length - 1,
+                        legs: option.legs.map(leg => ({ ...leg })),
+                        amount: add
+                    });
+                }
                 placed += add;
             }
             // Charge the move back to the stops that supplied it before reducing the chunk. The
@@ -653,8 +913,9 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
             moved += placed;
             movedThisRound += placed;
             if (chunk.amount <= 1e-9) pending.delete(key);
+            yield* slicePause(slice);
         }
-        rebuildChanged();
+        yield* rebuildChanged();
         if (!movedThisRound) { stalled = true; break; }
     }
     // Settled means every refusal was either placed or proved impossible: either the queue
@@ -662,13 +923,24 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
     // moving riders is NOT convergence — some demand is still in flight.
     converged = pending.size === 0 || stalled;
 
-    // Whatever is still pending is genuinely rejected inside this period, whether it was proved
-    // impossible by a stalled round or the cap stopped the search. This is the number the owner
-    // asked to see per place pair: the network's unmet demand, not a pass-up a later bus absorbs.
-    for (const chunk of pending.values()) {
-        rejected.set(chunk.oPlace + '||' + chunk.dPlace,
-            (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
-        for (const [origin, amount] of chunk.byOrigin) addToOrigin(rejectedByOrigin, origin, amount);
+    // Settled pending demand is genuinely rejected inside this period, whether it was proved
+    // impossible by a stalled round or the queue emptied. When the iteration cap stopped the
+    // search, the remaining riders were never fully retried: keep them unresolved instead of
+    // calling them rejected, and exclude them from served demand.
+    const unresolvedByPair = {};
+    let unresolvedTotal = 0;
+    if (converged) {
+        for (const chunk of pending.values()) {
+            rejected.set(chunk.oPlace + '||' + chunk.dPlace,
+                (rejected.get(chunk.oPlace + '||' + chunk.dPlace) || 0) + chunk.amount);
+            for (const [origin, amount] of chunk.byOrigin) addToOrigin(rejectedByOrigin, origin, amount);
+        }
+    } else {
+        for (const chunk of pending.values()) {
+            const pair = chunk.oPlace + '||' + chunk.dPlace;
+            unresolvedByPair[pair] = (unresolvedByPair[pair] || 0) + chunk.amount;
+            unresolvedTotal += chunk.amount;
+        }
     }
     // `unattributed` is a data-quality signal: demand that could not be named as a place pair. It is
     // NOT added to the rejected total, because those riders were never removed from the route either;
@@ -686,6 +958,8 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         rejected: rejectedTotal,
         rejectedByPair: byPair,
         rejectedPairs: rejected.size,
+        unresolved: unresolvedTotal,
+        unresolvedByPair,
         // Per-stop presentation of the same fixed demand. These rows are NOT used by the solver; they
         // let the Diagnostics view name the stop (and departure leg) that lost the riders, beside the
         // route-level "left by this route" figure and the per-departure pass-up in Capacity.
@@ -730,9 +1004,15 @@ function segmentTimesFingerprint() {
     return parts.join(',');
 }
 
-function computeAllocationSig() {
-    const rawSig = computeRawODSignature();
-    const demandSig = getDemandWiringSignature(computePlaces());
+function allocationContentSignature({ daily = false } = {}) {
+    const rawSig = computeRawODSignature(daily ? 'daily' : null);
+    const transferSig = JSON.stringify(normalizeTransferRouting(state.transferRouting));
+    let demandSig = getDemandWiringSignature(computePlaces());
+    // `gridsVersion` is a load counter, not a model input: it moves whenever the same
+    // global grids are re-applied after a reload. The persisted key strips it so a
+    // saved daily result still matches after the next page load. The real grid inputs
+    // (offsets, weights, ghost scale, zone version) stay inside the zone signature.
+    if (daily) demandSig = demandSig.replace(/\|gv=\d+/, '|gv=stable');
     const rulesSig = JSON.stringify([state.dutyRules || null, state.dutyRulesByMode || null]);
     const segmentTimesSig = segmentTimesFingerprint();
     let customGeometrySig = null;
@@ -776,12 +1056,157 @@ function computeAllocationSig() {
         }
     }
     parts.sort();
-    const sens = state.allocationSensitivity ?? 5;
-    const seg = state.segmentCacheVersion || 0;
-    const mv = state.modelVersion || 0;   // v2.3.11.1 (A11) — makes bumpModelVersion meaningful
+    return {
+        rawSig,
+        parts,
+        sens: state.allocationSensitivity ?? 5,
+        seg: state.segmentCacheVersion || 0,
+        mv: state.modelVersion || 0,
+        demandSig,
+        rulesSig,
+        segmentTimesSig,
+        transferSig
+    };
+}
+
+function computeAllocationSig() {
+    const p = allocationContentSignature();
     // The revision stamp records edits made through the domain API; the content parts above stay
     // the final guard so a direct state change is still noticed.
-    return `${rawSig}|${parts.join('$')}|${sens}|${seg}|${mv}|demand=${demandSig}|rules=${rulesSig}|times=${segmentTimesSig}|rev=${modelRevisionKey()}`;
+    return `${p.rawSig}|${p.parts.join('$')}|${p.sens}|${p.seg}|${p.mv}|demand=${p.demandSig}|rules=${p.rulesSig}|times=${p.segmentTimesSig}|rev=${modelRevisionKey()}|transfers=${p.transferSig}`;
+}
+
+// Stable hash for workspace geometry content. The session counter `segmentCacheVersion`
+// moves on every page load, so the persisted key uses this content hash instead.
+function stableValueHash(value) {
+    let h = 2166136261;
+    const mix = (text) => {
+        for (let i = 0; i < text.length; i++) {
+            h ^= text.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+    };
+    const walk = (v) => {
+        if (v === null) { mix('null;'); return; }
+        const t = typeof v;
+        if (t === 'number') { mix('n' + (Number.isFinite(v) ? v : String(v)) + ';'); return; }
+        if (t === 'string') { mix('s' + v.length + ':' + v + ';'); return; }
+        if (t === 'boolean') { mix(v ? 't;' : 'f;'); return; }
+        if (Array.isArray(v)) {
+            mix('a' + v.length + '[');
+            for (let i = 0; i < v.length; i++) walk(v[i]);
+            mix(']');
+            return;
+        }
+        if (t === 'object') {
+            const keys = Object.keys(v).sort();
+            mix('o' + keys.length + '{');
+            for (let i = 0; i < keys.length; i++) {
+                const k = keys[i];
+                mix(k.length + ':' + k + '=');
+                walk(v[k]);
+            }
+            mix('}');
+            return;
+        }
+        mix(t + ':' + String(v) + ';');
+    };
+    walk(value);
+    return (h >>> 0).toString(36);
+}
+
+function segmentCacheFingerprint() {
+    return stableValueHash({
+        segmentCache: state.segmentCache || {},
+        segmentOverrides: state.segmentOverrides || {}
+    });
+}
+
+// A short, stable digest for the long input key. The raw place signature is hundreds of
+// kilobytes on a large city, so the payload stores a 2x32-bit content fingerprint (plus the
+// source length) instead of repeating the whole model signature in every save.
+function stableTextDigest(text) {
+    let h1 = 2166136261;
+    let h2 = 3735928559;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ code, 16777619);
+        h2 = Math.imul(h2 ^ code, 2246822519);
+        h2 = (h2 << 13) | (h2 >>> 19);
+    }
+    return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+// The key saved with a daily allocation result. It covers the same model inputs as the runtime
+// signature, except the session-only counters that change on reload (segmentCacheVersion,
+// modelRevisionKey, gridsVersion). The content those counters guard is hashed directly.
+function computePersistedDailyAllocationKey() {
+    const p = allocationContentSignature({ daily: true });
+    const material = `cache-v${ALLOCATION_CACHE_VERSION}|${p.rawSig}|${p.parts.join('$')}|${p.sens}`
+        + `|seg=${segmentCacheFingerprint()}|mv=${p.mv}`
+        + `|demand=${p.demandSig}|rules=${p.rulesSig}|times=${p.segmentTimesSig}|transfers=${p.transferSig}`;
+    return `d${ALLOCATION_CACHE_VERSION}:${stableTextDigest(material)}`;
+}
+
+let _pendingAllocationCache = null;
+
+export function primePersistedAllocationCache(block) {
+    _pendingAllocationCache = (block && typeof block === 'object') ? block : null;
+}
+
+function resolveCachedRouteSegments(routeKey) {
+    const at = String(routeKey).indexOf('||');
+    if (at < 0) return null;
+    const op = routeKey.slice(0, at);
+    const rte = routeKey.slice(at + 2);
+    const route = state.operators?.[op]?.routes?.[rte];
+    if (!route) return null;
+    try { return getValidSegments(route.stopRefs || [], route); }
+    catch (e) { return null; }
+}
+
+function tryRestorePersistedAllocationCache() {
+    if (!_pendingAllocationCache) return false;
+    if ((state.period || 'daily') !== 'daily') return false;
+    const block = _pendingAllocationCache;
+    _pendingAllocationCache = null;
+    if (!block || block.v !== ALLOCATION_CACHE_VERSION) return false;
+    if (!block.routes || typeof block.routes !== 'object' || !Object.keys(block.routes).length) return false;
+    const key = computePersistedDailyAllocationKey();
+    if (block.key !== key) return false;
+    let places = [];
+    try { places = computePlaces(); } catch (e) { return false; }
+    const unpacked = unpackAllocationCache(block, {
+        resolveSegments: resolveCachedRouteSegments,
+        placeOfStop: buildPlaceOfStop(places)
+    });
+    if (!unpacked) return false;
+    state.allocatedCache = {
+        sig: computeAllocationSig(),
+        persistedKey: key,
+        source: unpacked.source,
+        perRoute: unpacked.perRoute,
+        summary: unpacked.summary
+    };
+    return true;
+}
+
+// The compact daily cache written into the workspace payload. Returns null when the
+// active window is not the whole day or the in-memory allocation is stale.
+export function getPersistedDailyAllocationCache() {
+    if ((state.period || 'daily') !== 'daily') return null;
+    if (!allocationIsFresh()) return null;
+    const cache = state.allocatedCache;
+    if (!cache || !cache.perRoute || !Object.keys(cache.perRoute).length) return null;
+    const key = cache.persistedKey || computePersistedDailyAllocationKey();
+    return packAllocationCache({ key, source: cache.source, summary: cache.summary, perRoute: cache.perRoute });
+}
+
+// Cheap check for the post-solve autosave hook (no packing).
+export function hasFreshDailyAllocationCache() {
+    if ((state.period || 'daily') !== 'daily') return false;
+    if (!allocationIsFresh()) return false;
+    return Boolean(state.allocatedCache?.perRoute && Object.keys(state.allocatedCache.perRoute).length);
 }
 
 function getActiveDemandMatrix(places, matrixOverride) {
@@ -830,10 +1255,6 @@ export function departuresInWindowList(departures, window) {
         if (shifted >= start && shifted < end) inside.push(shifted);
     }
     return inside.sort((a, b) => a - b);
-}
-
-function departuresInWindow(departures, window) {
-    return departuresInWindowList(departures, window).length;
 }
 
 // ── Which slice of the day the app is showing ────────────────────────────────────────
@@ -899,13 +1320,14 @@ export function setPeriod(id) {
     return state.period;
 }
 
-export function computeAllAllocations(matrixOverride = null, options = {}) {
-    // Two passes, and the reason is the model, not convenience: dwell depends on how many people
-    // board, and boarding depends on journey times, which now include dwell. Pass one solves with
-    // the flat per-hop constant the model used before, pass two re-solves with dwell computed from
-    // pass one's own stop counts. One refinement, not an iteration: the feedback (more riders ->
-    // longer dwell -> fewer riders) is self-limiting, and pretending it converges by looping would
-    // hide a non-convergence nobody measured.
+// One allocation call as a plan of solve passes. Both the synchronous and the UI-facing async
+// entry points run this same plan, so they cannot drift apart.
+function* allocationPassPlan(matrixOverride, options) {
+    // Dwell feedback: dwell depends on how many people board, and boarding depends on journey
+    // times, which include dwell. Pass one solves with the flat per-hop constant; each later pass
+    // re-solves with the dwell map computed from the previous stop counts. The loop stops when the
+    // map stops moving within the tolerance, or at the pass cap, and reports both the residual and
+    // whether it converged instead of assuming it did.
     // A period is applied here, once, so every caller that asks for "the allocation" gets the
     // slice the app is showing. An explicit matrix always wins, and `ignorePeriod` is for the
     // callers that must always describe the whole day (the period report itself).
@@ -919,17 +1341,172 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
         }
     }
 
+    // One route-static cache (profile, track, departures) for every solve in this call, so the
+    // dwell and crowding passes do not rebuild each route's geometry and timetable from scratch.
+    options = { ...options, staticCache: options.staticCache instanceof Map ? options.staticCache : new Map() };
+    const feedbackStaticCache = options.staticCache;
+    const maxDiff = (a, b) => {
+        let diff = 0;
+        const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+        for (const key of keys) {
+            const d = Math.abs((Number(a && a[key]) || 0) - (Number(b && b[key]) || 0));
+            if (d > diff) diff = d;
+        }
+        return diff;
+    };
+    let current;
+    let dwellMap = null;
+    let dwellReport;
     if (options.skipDwell) {
-        const single = solveAllocations(matrixOverride, options);
-        return { ...single, dwell: { applied: false, reason: 'skipped' } };
+        current = yield* solveAllocationsPlan(matrixOverride, options);
+        dwellReport = { applied: false, reason: 'skipped', converged: true, passes: 1 };
+    } else {
+        const maxPasses = Math.max(2, Math.floor(Number(options.dwellMaxPasses) > 0 ? Number(options.dwellMaxPasses) : 4));
+        const tolerance = Number.isFinite(Number(options.dwellToleranceMin))
+            ? Math.max(0, Number(options.dwellToleranceMin))
+            : 0.05;
+        let lastBuilt = null;
+        let passes = 1;
+        let converged = false;
+        let maxChange = null;
+        current = yield* solveAllocationsPlan(matrixOverride, options);
+        for (let pass = 1; pass < maxPasses; pass++) {
+            const built = buildDwellMap(current, options);
+            if (!built.map) {
+                lastBuilt = built;
+                converged = true;
+                break;
+            }
+            const change = dwellMap ? maxDiff(built.map, dwellMap) : null;
+            if (change !== null && change <= tolerance) {
+                lastBuilt = built;
+                maxChange = change;
+                converged = true;
+                break;
+            }
+            dwellMap = built.map;
+            lastBuilt = built;
+            current = yield* solveAllocationsPlan(matrixOverride, { ...options, dwellMap });
+            passes++;
+        }
+        if (!converged && lastBuilt && lastBuilt.map) {
+            const check = buildDwellMap(current, options);
+            if (check.map) {
+                lastBuilt = check;
+                maxChange = maxDiff(check.map, dwellMap || {});
+                converged = maxChange <= tolerance;
+            } else {
+                converged = true;
+                maxChange = 0;
+            }
+        }
+        const report = lastBuilt ? { ...lastBuilt.report } : { applied: false, reason: 'no dwell map' };
+        dwellReport = {
+            ...report,
+            passes,
+            maxPasses,
+            converged,
+            maxChangeMinutes: maxChange == null ? 0 : maxChange,
+            toleranceMinutes: tolerance
+        };
     }
 
-    const first = solveAllocations(matrixOverride, options);
-    const built = buildDwellMap(first, options);
-    if (!built.map) return { ...first, dwell: built.report };
+    // Crowding feedback: a crowded route pays extra minutes in the next route-choice pass. The
+    // loop is capped and reports whether the penalties settled, so a planner can see the result
+    // rather than assume convergence.
+    const crowdingWeight = Number.isFinite(Number(options.crowdingWeightMin))
+        ? Math.max(0, Number(options.crowdingWeightMin))
+        : CROWDING_WEIGHT_MIN;
+    const crowdingMax = Math.max(0, Math.floor(Number(options.crowdingMaxIterations) >= 0
+        ? Number(options.crowdingMaxIterations) : CROWDING_MAX_ITERATIONS));
+    const crowdingOff = options.crowding === false || options.constraints === false || !(crowdingWeight > 0) || crowdingMax === 0;
+    let crowdingReport = { applied: false, reason: crowdingOff ? 'off' : 'no cap iterations', weightMin: crowdingWeight, iterations: 0, converged: true, maxChangeMinutes: 0, penalties: {} };
+    if (!crowdingOff) {
+        const tolerance = Number.isFinite(Number(options.crowdingToleranceMin))
+            ? Math.max(0, Number(options.crowdingToleranceMin)) : 0.05;
+        let used = {};
+        let iterations = 0;
+        let converged = false;
+        let maxChange = null;
+        for (let i = 0; i < crowdingMax; i++) {
+            const next = routeCrowdingPenalties(current, crowdingWeight, feedbackStaticCache);
+            const change = maxDiff(next, used);
+            if (change <= tolerance) {
+                converged = true;
+                maxChange = change;
+                break;
+            }
+            used = next;
+            current = yield* solveAllocationsPlan(matrixOverride, {
+                ...options, dwellMap, crowdingPenalties: used
+            });
+            iterations++;
+        }
+        if (!converged) {
+            const check = routeCrowdingPenalties(current, crowdingWeight, feedbackStaticCache);
+            maxChange = maxDiff(check, used);
+            converged = maxChange <= tolerance;
+        }
+        let maxPenalty = 0;
+        for (const key in used) if ((Number(used[key]) || 0) > maxPenalty) maxPenalty = Number(used[key]);
+        crowdingReport = {
+            applied: true,
+            weightMin: crowdingWeight,
+            iterations,
+            maxIterations: crowdingMax,
+            converged,
+            maxChangeMinutes: maxChange == null ? 0 : maxChange,
+            toleranceMinutes: tolerance,
+            maxPenaltyMinutes: maxPenalty,
+            penalties: used
+        };
+    }
+    return { ...current, dwell: dwellReport, crowding: crowdingReport };
+}
 
-    const second = solveAllocations(matrixOverride, { ...options, dwellMap: built.map });
-    return { ...second, dwell: built.report };
+export function computeAllAllocations(matrixOverride = null, options = {}) {
+    return runPlanSync(allocationPassPlan(matrixOverride, options));
+}
+
+// Async entry for UI paths: same result as computeAllAllocations, but each solve pass runs in its
+// own task so the browser tab can repaint and handle input between passes.
+export async function computeAllAllocationsAsync(matrixOverride = null, options = {}) {
+    // A cold demand matrix is the largest single piece of work. Build it in slices first when the
+    // caller did not hand us an explicit matrix, so this call cannot lock the tab on that step.
+    if (!matrixOverride) await ensureDemandPlaceODAsync();
+    return runPlanAsync(allocationPassPlan(matrixOverride, options));
+}
+
+// Peak load over capacity on each current route, turned into route-choice minutes. Routes with no
+// service or no vehicle are skipped: they already have no finite wait or unknown capacity.
+function routeCrowdingPenalties(result, weightMin, staticCache = null) {
+    const out = {};
+    if (!(weightMin > 0) || !result || !result.perRoute) return out;
+    for (const routeKey in result.perRoute) {
+        const entry = result.perRoute[routeKey];
+        if (!entry || entry.category !== 'current') continue;
+        const at = routeKey.indexOf('||');
+        if (at < 0) continue;
+        const opKey = routeKey.slice(0, at);
+        const rteKey = routeKey.slice(at + 2);
+        let built;
+        try {
+            built = buildRouteCapacity(opKey, rteKey, entry, { loadsOnly: true, staticCache });
+        } catch (_) { built = null; }
+        if (!built || !built.available || !built.loads || !(built.loads.capacityPerRun > 0)) continue;
+        const cap = built.loads.capacityPerRun;
+        let peakRatio = 0;
+        for (const departure of built.loads.departures || []) {
+            for (const leg of departure.legs || []) {
+                for (const stop of leg.stops || []) {
+                    const ratio = (Number(stop.onboard) || 0) / cap;
+                    if (ratio > peakRatio) peakRatio = ratio;
+                }
+            }
+        }
+        if (peakRatio > 0) out[routeKey] = weightMin * peakRatio * peakRatio;
+    }
+    return out;
 }
 
 /**
@@ -992,7 +1569,16 @@ export function buildDwellMap(first, options = {}) {
     };
 }
 
-function solveAllocations(matrixOverride = null, options = {}) {
+function* slicePause(slice) {
+    if (nowMs() - slice.t >= 20) {
+        yield;
+        slice.t = nowMs();
+    }
+}
+
+function* solveAllocationsPlan(matrixOverride = null, options = {}) {
+    const slice = { t: nowMs() };
+    yield;
     const places = computePlaces();
     const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
@@ -1016,6 +1602,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const pairCompetitors = {};
     const allocByCell = {};
     const rawByCell = {};
+    const visitAllocByCell = {};
     const floatLegBoardings = {};
     // Waiting, per route, for this window. Reported because it is the thing that makes the peaks
     // differ, and a planner should be able to read the number the model charged.
@@ -1035,11 +1622,27 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // reporting code — one expansion, one departure list (AGENTS.md §8d D5).
     const departureMinutesInWindow = {};
     const windowUsed = {};
+    const transferSettings = normalizeTransferRouting(state.transferRouting);
+    const transferActive = transferSettings.enabled === true;
+    const transferLegs = [];
+    const transferFlows = transferActive ? [] : null;
+    const transferStats = { edgeCapHits: 0, labelCapHits: 0, optionCapHits: 0 };
+    const stopCoords = {};
+    if (transferActive) {
+        for (const id in state.stopDatabase) {
+            const stop = state.stopDatabase[id];
+            if (!stop) continue;
+            const lat = Number(stop.lat);
+            const lon = Number(stop.lon);
+            if (Number.isFinite(lat) && Number.isFinite(lon)) stopCoords[id] = { lat, lon };
+        }
+    }
 
     const waitTimeMin = state.modelConstants?.waitTimeMin ?? 1.5;
     // Second pass: a map of computed per-stop dwell minutes. Absent on the first pass, where every
     // hop keeps the flat constant, which is what the model did before dwell was modelled.
     const dwellMap = options.dwellMap || null;
+    const crowdingPenalties = options.crowdingPenalties || null;
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -1111,9 +1714,15 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         startMin: servedSpan[0],
                         lengthMin: Math.max(1, servedSpan[1] - servedSpan[0])
                     };
-                    const penalty = waitPenaltyMinutes(departureList.out, { ...window, beta });
+                    const inWindow = departuresInWindowList(departureList.out, window);
+                    const hasDepartureInWindow = inWindow.length > 0;
+                    const penalty = hasDepartureInWindow
+                        ? waitPenaltyMinutes(departureList.out, { ...window, beta })
+                        : Infinity;
                     waitPenalty = Number.isFinite(penalty) ? penalty : Infinity;
-                    waitState = Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures';
+                    waitState = !hasDepartureInWindow
+                        ? 'no-departures'
+                        : (Number.isFinite(penalty) ? (waitWindow ? 'period' : 'day') : 'no-departures');
                     // schema 22: waiting at a STOP is the waiting of the runs that actually call there.
                     // A run that enters service at a boundary has no bus for the stops before it, so it
                     // must not be priced into their choice set. The position is the route's own stopRefs
@@ -1144,13 +1753,15 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         if (waitAtStop.has(index)) return waitAtStop.get(index);
                         const serving = runsServingStop(spanStarts, spanEnds, index);
                         const minutes = serving.map(i => departureList.out[i]);
-                        const penalty = waitPenaltyMinutes(minutes, { ...window, beta });
+                        const penalty = departuresInWindowList(minutes, window).length
+                            ? waitPenaltyMinutes(minutes, { ...window, beta })
+                            : Infinity;
                         const value = Number.isFinite(penalty) ? penalty : Infinity;
                         waitAtStop.set(index, value);
                         return value;
                     };
-                    runsInWindow[routeKey] = departuresInWindow(departureList.out, window);
-                    departureMinutesInWindow[routeKey] = departuresInWindowList(departureList.out, window);
+                    runsInWindow[routeKey] = inWindow.length;
+                    departureMinutesInWindow[routeKey] = inWindow;
                     windowUsed[routeKey] = { startMin: window.startMin, lengthMin: window.lengthMin };
                 }
             } else {
@@ -1162,6 +1773,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
 
             allocByCell[routeKey] = {};
             rawByCell[routeKey] = {};
+            visitAllocByCell[routeKey] = {};
             floatLegBoardings[routeKey] = {};
 
             const legs = [];
@@ -1223,10 +1835,40 @@ function solveAllocations(matrixOverride = null, options = {}) {
                         const pk = `${soPlace}||${sdPlace}`;
                         if (!pairsByPlacePair[pk]) pairsByPlacePair[pk] = [];
                         // The waiting is the BOARDING stop's, not the route's best stop.
-                        pairsByPlacePair[pk].push({ so, sd, T, wait: stopWaitAt(i) });
+                        pairsByPlacePair[pk].push({ so, sd, soPos: i, sdPos: j, T, wait: stopWaitAt(i) });
                     }
                 }
-                legs.push({ legIndex: leg.legIndex, stops, tStart, pairsByPlacePair });
+                // A repeated visit of the SAME boarding and alighting stops is not a second
+                // choice: riding around the loop to the same stop is strictly slower. Keep the
+                // fastest visit of each so||sd pair, leaving the logit to choose between genuinely
+                // different stops of a place.
+                for (const pk in pairsByPlacePair) {
+                    const bestByStop = new Map();
+                    for (const pair of pairsByPlacePair[pk]) {
+                        const stopKey = `${pair.so}||${pair.sd}`;
+                        // A visit nobody can board at (wait Infinity) is not a choice, even when its
+                        // ride is shorter. Only compare ride-plus-wait when both numbers are usable.
+                        const usable = Number.isFinite(pair.T) && Number.isFinite(pair.wait);
+                        const score = {
+                            usable,
+                            cost: usable ? pair.T + pair.wait : Infinity,
+                            t: Number.isFinite(pair.T) ? pair.T : Infinity
+                        };
+                        const current = bestByStop.get(stopKey);
+                        const better = !current
+                            || (score.usable !== current.usable ? score.usable
+                                : (score.cost !== current.cost ? score.cost < current.cost : score.t < current.t));
+                        if (better) bestByStop.set(stopKey, { pair, ...score });
+                    }
+                    pairsByPlacePair[pk] = [...bestByStop.values()].map(item => item.pair);
+                }
+                legs.push({ legIndex: leg.legIndex, stops, tStart, pairsByPlacePair, segmentIndices: leg.segmentIndices });
+                if (transferActive && route.category === 'current') {
+                    transferLegs.push({
+                        routeKey, legIndex: leg.legIndex, stops, tAt,
+                        waitAt: stops.map((_, i) => stopWaitAt(i))
+                    });
+                }
 
                 if (route.category === 'current') {
                     for (const pk in pairsByPlacePair) {
@@ -1256,6 +1898,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             routeKey, legIndex: leg.legIndex,
                             T: entryT,
                             waitPenalty: entryWait,
+                            crowdingPenalty: crowdingPenalties ? Math.max(0, Number(crowdingPenalties[routeKey]) || 0) : 0,
                             // The route's span flag must travel WITH the competitor: the
                             // distribution below runs after the route loop has ended, so a local
                             // there would be out of scope (and threw "spanActive is not defined",
@@ -1282,12 +1925,48 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             const ck = `${pairs[i].so}||${pairs[i].sd}`;
                             rawByCell[routeKey][ck] = (rawByCell[routeKey][ck] || 0) + raw * shares[i];
                             const flow = raw * shares[i];
+                            addVisitFlow(visitAllocByCell, routeKey, leg.legIndex, pairs[i].soPos, pairs[i].sdPos, flow);
                             addStopFlow(boardAt, alightAt, routeKey, leg.legIndex, pairs[i].so, pairs[i].sd, flow);
                         }
                     }
                 }
             }
             routeStructs[routeKey] = { legs, segments, category: route.category };
+            yield* slicePause(slice);
+        }
+    }
+
+    if (transferActive) {
+        const transferByPair = buildTransferOptions({
+            legs: transferLegs,
+            placeOfStop,
+            stopCoords,
+            demandOD,
+            maxTransfers: MAX_TRANSFERS,
+            stats: transferStats
+        });
+        for (const pk in transferByPair) {
+            if (!pairCompetitors[pk]) pairCompetitors[pk] = [];
+            for (const option of transferByPair[pk]) {
+                let crowdingPenalty = 0;
+                if (crowdingPenalties) {
+                    for (const leg of option.legs || []) {
+                        const value = Math.max(0, Number(crowdingPenalties[leg.routeKey]) || 0);
+                        if (value > crowdingPenalty) crowdingPenalty = value;
+                    }
+                }
+                pairCompetitors[pk].push({
+                    transfer: true,
+                    routeKey: option.legs[0].routeKey,
+                    legIndex: option.legs[0].legIndex,
+                    T: option.cost,
+                    waitPenalty: 0,
+                    crowdingPenalty,
+                    pairs: null,
+                    legs: option.legs,
+                    transfers: option.transfers
+                });
+            }
         }
     }
 
@@ -1295,10 +1974,10 @@ function solveAllocations(matrixOverride = null, options = {}) {
     let unservedNoRoute = 0, unservedOneWay = 0, unservedNoService = 0;
     const servedPairs = new Set();
 
-    for (const oPlace in demandOD) {
-        for (const dPlace in demandOD[oPlace]) {
-            const raw = demandOD[oPlace][dPlace];
-            if (raw <= 0) continue;
+    // Coverage capture only needs pairs some route can serve. Walking the whole dense raw matrix
+    // just to count unserved pairs makes one solve pass much slower than the route shares need.
+    const servedOnly = options.servedOnly === true;
+    const processCell = (oPlace, dPlace, raw) => {
             totalRawAll += raw;
             const pk = `${oPlace}||${dPlace}`;
             const allCompetitors = pairCompetitors[pk] || [];
@@ -1316,14 +1995,38 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     if (reverseServed) unservedOneWay += raw;
                     else unservedNoRoute += raw;
                 }
-                continue;
+                return;
             }
 
-            const probs = logitShares(competitors.map(c => c.T + c.waitPenalty), beta);
+            const probs = logitShares(competitors.map(c => c.T + c.waitPenalty + (Number(c.crowdingPenalty) || 0)), beta);
 
             for (let k = 0; k < competitors.length; k++) {
                 const c = competitors[k];
                 const routeShare = raw * probs[k];
+                if (c.transfer) {
+                    if (!(routeShare > 0)) continue;
+                    for (const ride of c.legs || []) {
+                        floatLegBoardings[ride.routeKey][ride.legIndex] =
+                            (floatLegBoardings[ride.routeKey][ride.legIndex] || 0) + routeShare;
+                        const ck = `${ride.so}||${ride.sd}`;
+                        allocByCell[ride.routeKey][ck] = (allocByCell[ride.routeKey][ck] || 0) + routeShare;
+                        rawByCell[ride.routeKey][ck] = (rawByCell[ride.routeKey][ck] || 0) + routeShare;
+                        addVisitFlow(visitAllocByCell, ride.routeKey, ride.legIndex, ride.soPos, ride.sdPos, routeShare);
+                        addStopFlow(boardAt, alightAt, ride.routeKey, ride.legIndex, ride.so, ride.sd, routeShare);
+                    }
+                    if (transferFlows) {
+                        transferFlows.push({
+                            pk, oPlace, dPlace,
+                            transfers: c.transfers,
+                            legs: (c.legs || []).map(ride => ({
+                                routeKey: ride.routeKey, legIndex: ride.legIndex, so: ride.so, sd: ride.sd,
+                                soPos: ride.soPos, sdPos: ride.sdPos
+                            })),
+                            amount: routeShare
+                        });
+                    }
+                    continue;
+                }
                 const pairs = c.pairs;
                 // Within the route, the pair choice is ALSO stop-specific: a slower pair from a
                 // stop the buses actually call at can beat a faster one from a stop they skip.
@@ -1341,11 +2044,41 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     const flow = routeShare * shares[i];
                     allocByCell[c.routeKey][ck] = (allocByCell[c.routeKey][ck] || 0) + flow;
                     rawByCell[c.routeKey][ck] = (rawByCell[c.routeKey][ck] || 0) + raw * shares[i];
+                    addVisitFlow(visitAllocByCell, c.routeKey, c.legIndex, pairs[i].soPos, pairs[i].sdPos, flow);
                     addStopFlow(boardAt, alightAt, c.routeKey, c.legIndex, pairs[i].so, pairs[i].sd, flow);
                 }
             }
             servedPairs.add(pk);
             totalServed += raw;
+    };
+    if (servedOnly) {
+        const servedByOrigin = new Map();
+        for (const pk in pairCompetitors) {
+            const at = pk.indexOf('||');
+            if (at < 0) continue;
+            const oPlace = pk.slice(0, at);
+            const dPlace = pk.slice(at + 2);
+            let destinations = servedByOrigin.get(oPlace);
+            if (!destinations) { destinations = new Set(); servedByOrigin.set(oPlace, destinations); }
+            destinations.add(dPlace);
+        }
+        for (const [oPlace, destinations] of servedByOrigin) {
+            const row = demandOD[oPlace];
+            if (!row) continue;
+            for (const dPlace of destinations) {
+                const raw = row[dPlace];
+                if (raw > 0) processCell(oPlace, dPlace, raw);
+            }
+            yield* slicePause(slice);
+        }
+    } else {
+        for (const oPlace in demandOD) {
+            const row = demandOD[oPlace];
+            for (const dPlace in row) {
+                const raw = row[dPlace];
+                if (raw > 0) processCell(oPlace, dPlace, raw);
+            }
+            yield* slicePause(slice);
         }
     }
 
@@ -1413,22 +2146,8 @@ function solveAllocations(matrixOverride = null, options = {}) {
             }
         }
 
-        const segmentLoads = new Array(segments.length).fill(0);
-        for (const ck in intAlloc) {
-            const [so, sd] = ck.split('||');
-            const load = intAlloc[ck];
-            if (load === 0) continue;
-            let startIdx = -1, endIdx = -1;
-            for (let i = 0; i < segments.length; i++) {
-                const seg = segments[i];
-                if (seg.isTerminalWaypoint) continue;
-                if (seg.startId === so && startIdx < 0) startIdx = i;
-                if (startIdx >= 0 && seg.endId === sd) { endIdx = i; break; }
-            }
-            if (startIdx >= 0 && endIdx >= startIdx) {
-                for (let k = startIdx; k <= endIdx; k++) segmentLoads[k] += load;
-            }
-        }
+        const visitCells = visitAllocByCell[routeKey] || {};
+        const segmentLoads = segmentLoadsFromVisits(visitCells, struct, segments.length);
 
         const legBoardingsToUse = struct.category === 'current' ? intLegBoardings : {};
         const legsComputed = computeLegs(segments, segmentLoads, legBoardingsToUse);
@@ -1474,7 +2193,12 @@ function solveAllocations(matrixOverride = null, options = {}) {
             runs: runsInWindow[routeKey] ?? null,
             stopBoardings,
             stopAlightings,
+            visitCells,
+            visitBoardings: {},
+            visitAlightings: {}
         };
+        syncVisitFlows(perRoute[routeKey]);
+        yield* slicePause(slice);
     }
 
     // 2.4.5: the unconstrained solve above is the choice model. Capacity is applied once, at the
@@ -1484,21 +2208,44 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, rebuildEachPlacement: options.rebuildEachPlacement === true })
+        ? yield* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
-            rejectedByPair: {}, rejectedPairs: 0, reassignmentByStop: [], rejectionByStop: [],
-            unattributed: 0 };
-    const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected);
+            rejectedByPair: {}, rejectedPairs: 0, unresolved: 0, unresolvedByPair: {},
+            reassignmentByStop: [], rejectionByStop: [], unattributed: 0 };
+    const unresolved = Math.max(0, Number(constraints.unresolved) || 0);
+    const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected - unresolved);
+    const transferReport = {
+        enabled: transferActive, maxTransfers: MAX_TRANSFERS,
+        walkSpeedKmH: WALK_SPEED_KMH, walkDetourFactor: WALK_DETOUR_FACTOR,
+        passengers: 0, boardings: 0, byTransfers: { 1: 0, 2: 0 },
+        search: { ...transferStats, truncated: (transferStats.edgeCapHits + transferStats.labelCapHits + transferStats.optionCapHits) > 0 }
+    };
+    if (transferActive) {
+        for (const record of transferFlows || []) {
+            const amount = Math.max(0, Number(record.amount) || 0);
+            if (!(amount > 0)) continue;
+            transferReport.passengers += amount;
+            transferReport.boardings += amount * Math.max(1, (record.legs || []).length);
+            const key = Number(record.transfers) || 0;
+            transferReport.byTransfers[key] = (transferReport.byTransfers[key] || 0) + amount;
+        }
+    }
 
     return {
         perRoute,
         source: active.source,
         constraints,
+        transfers: transferReport,
         summary: {
             totalRawAll, totalServed: servedAfterCapacity, totalUnserved,
+            transferPassengers: transferReport.passengers,
+            transferBoardings: transferReport.boardings,
+            transferSearch: transferReport.search,
             rejected: constraints.rejected,
             rejectedByPair: constraints.rejectedByPair,
             rejectedPairs: constraints.rejectedPairs,
+            unresolved,
+            unresolvedByPair: constraints.unresolvedByPair || {},
             reassigned: constraints.reassigned,
             // Demand the queue refused but whose origin cell had no named place pair to remove. It is
             // NOT in `rejected`, because the rider could not be subtracted from served demand honestly.
@@ -1520,31 +2267,80 @@ function solveAllocations(matrixOverride = null, options = {}) {
     };
 }
 
-function getAllocationResult(op, rte) {
+
+function cacheAllocationResult(sig, result) {
+    state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
+}
+
+function ensureAllocationCacheSync() {
+    if (allocationIsFresh()) return state.allocatedCache;
     const sig = computeAllocationSig();
     if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
+        cacheAllocationResult(sig, computeAllAllocations());
     }
-    return state.allocatedCache.perRoute[`${op}||${rte}`] || null;
+    return state.allocatedCache;
+}
+
+let _allocationAsyncPromise = null;
+
+async function solveAllocationCacheAsync() {
+    // A model edit can land between yielded passes. Recheck the signature before caching and solve
+    // again when it changed, so the cache never stores a result under a signature it did not use.
+    let lastResult = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (allocationIsFresh()) return state.allocatedCache;
+        const sig = computeAllocationSig();
+        if (state.allocatedCache?.sig === sig) return state.allocatedCache;
+        const result = await computeAllAllocationsAsync();
+        lastResult = result;
+        if (computeAllocationSig() === sig) {
+            cacheAllocationResult(sig, result);
+            return state.allocatedCache;
+        }
+    }
+    return lastResult
+        ? { source: lastResult.source, perRoute: lastResult.perRoute, summary: lastResult.summary }
+        : state.allocatedCache;
+}
+
+async function ensureAllocationCacheAsync() {
+    if (allocationIsFresh()) return state.allocatedCache;
+    // Share one solve between concurrent callers: each pass yields, so two callers could otherwise
+    // run the whole allocation chain at the same time and fight over the shared result.
+    if (_allocationAsyncPromise) return _allocationAsyncPromise;
+    const promise = solveAllocationCacheAsync();
+    _allocationAsyncPromise = promise;
+    try {
+        return await promise;
+    } finally {
+        if (_allocationAsyncPromise === promise) _allocationAsyncPromise = null;
+    }
+}
+
+function getAllocationResult(op, rte) {
+    const cache = ensureAllocationCacheSync();
+    return cache.perRoute[`${op}||${rte}`] || null;
 }
 
 export function getAllocationSource() {
-    const sig = computeAllocationSig();
-    if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
-    }
-    return state.allocatedCache?.source || 'coverage';
+    return ensureAllocationCacheSync().source || 'coverage';
+}
+
+export async function getAllocationSourceAsync() {
+    return (await ensureAllocationCacheAsync()).source || 'coverage';
 }
 
 export function getNetworkSummary() {
-    const sig = computeAllocationSig();
-    if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
-    }
-    return state.allocatedCache.summary;
+    return ensureAllocationCacheSync().summary;
+}
+
+export async function getNetworkSummaryAsync() {
+    return (await ensureAllocationCacheAsync()).summary;
+}
+
+export async function computeRouteODAsync(op, rte, view = 'allocated') {
+    const cache = await ensureAllocationCacheAsync();
+    return routeODFromBase(cache.perRoute[`${op}||${rte}`] || null, view);
 }
 
 // The cached summary only. A sidebar note uses this so painting it never starts a full solve.
@@ -1575,31 +2371,34 @@ const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Da
  * Always runs on the COVERAGE matrix, whatever the app is assigning with, so the figures stay in the
  * same unit as `potential`.
  */
-export function computeCoverageCapture({ waitWindow = null, periods = false } = {}) {
-    const raw = computeRawOD();
-    if (!raw || !raw.matrix) return { ready: false, reason: 'no coverage matrix' };
+let _coverageCaptureCache = { key: null, result: null };
 
-    const describe = (result) => {
-        const perRoute = {};
-        for (const key in result.perRoute) {
-            const entry = result.perRoute[key];
-            let potential = 0;
-            for (const pk of entry.servedPlacePairs || []) {
-                const [o, d] = pk.split('||');
-                potential += raw.matrix[o]?.[d] || 0;
-            }
-            const captured = entry.totalBoardingsFloat || 0;
-            perRoute[key] = {
-                potential,
-                captured,
-                lostToCompetition: Math.max(0, potential - captured),
-                share: potential > 0 ? captured / potential : null
-            };
+function describeCoverageCapture(raw, result) {
+    const perRoute = {};
+    for (const key in result.perRoute) {
+        const entry = result.perRoute[key];
+        let potential = 0;
+        for (const pk of entry.servedPlacePairs || []) {
+            const [o, d] = pk.split('||');
+            potential += raw.matrix[o]?.[d] || 0;
         }
-        return { perRoute, summary: result.summary, source: 'coverage' };
-    };
+        const captured = entry.totalBoardingsFloat || 0;
+        perRoute[key] = {
+            potential,
+            captured,
+            lostToCompetition: Math.max(0, potential - captured),
+            share: potential > 0 ? captured / potential : null
+        };
+    }
+    return { perRoute, summary: result.summary, source: 'coverage' };
+}
 
-    const daily = describe(computeAllAllocations(raw.matrix, { waitWindow, constraints: false }));
+function coverageCacheKey(waitWindow, periods) {
+    return `${computeAllocationSig()}|window=${JSON.stringify(waitWindow)}|periods=${periods ? 1 : 0}`;
+}
+
+function* coverageCapturePlan(raw, waitWindow, periods, solve) {
+    const daily = describeCoverageCapture(raw, yield () => solve(raw.matrix, { waitWindow, constraints: false, servedOnly: true }));
     if (!periods) return { ready: true, daily };
 
     const windows = [];
@@ -1608,10 +2407,35 @@ export function computeCoverageCapture({ waitWindow = null, periods = false } = 
         const to = Number(period.to);
         if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
         const lengthMin = (((to - from) % 1440) + 1440) % 1440 || 1440;
-        const result = computeAllAllocations(raw.matrix, { waitWindow: { startMin: from, lengthMin }, constraints: false });
-        windows.push({ id: period.id, label: period.label, window: { startMin: from, lengthMin }, ...describe(result) });
+        const window = { startMin: from, lengthMin };
+        const result = yield () => solve(raw.matrix, { waitWindow: window, constraints: false, servedOnly: true });
+        windows.push({ id: period.id, label: period.label, window, ...describeCoverageCapture(raw, result) });
     }
     return { ready: true, daily, periods: windows };
+}
+
+function* coverageCaptureRun({ waitWindow = null, periods = false } = {}, solve, recheckKey) {
+    const raw = computeRawOD();
+    if (!raw || !raw.matrix) return { ready: false, reason: 'no coverage matrix' };
+    const cacheKey = coverageCacheKey(waitWindow, periods);
+    if (_coverageCaptureCache.key === cacheKey && _coverageCaptureCache.result) return _coverageCaptureCache.result;
+
+    const result = yield* coverageCapturePlan(raw, waitWindow, periods, solve);
+    // A model edit can land between async solves. Store only a result that still describes the
+    // current signature; the next call then recomputes instead of serving an old cache entry.
+    if (!recheckKey || coverageCacheKey(waitWindow, periods) === cacheKey) {
+        _coverageCaptureCache = { key: cacheKey, result };
+    }
+    return result;
+}
+
+export function computeCoverageCapture(options = {}) {
+    return runPlanSync(coverageCaptureRun(options, computeAllAllocations, false));
+}
+
+// Async version for the Diagnostics panel: yields between solve passes so the tab stays responsive.
+export async function computeCoverageCaptureAsync(options = {}) {
+    return runPlanAsync(coverageCaptureRun(options, computeAllAllocationsAsync, true));
 }
 
 function sumBoardingsFloat(perRoute) {
@@ -1624,6 +2448,7 @@ let _periodAllocCache = { sig: null, result: null };
 
 export function clearAllocationCaches() {
     _periodAllocCache = { sig: null, result: null };
+    _coverageCaptureCache = { key: null, result: null };
     _routeWindowCache.clear();
 }
 
@@ -1639,60 +2464,59 @@ export function clearAllocationCaches() {
  * numbers cannot add up to the rounded daily number. Use `boardingsFloat` to check conservation
  * and `routes[key].boardings` (the integer the readouts show) for display.
  */
-export function getPeriodAllocations({ force = false } = {}) {
+function periodAllocationSig(demand) {
+    return `${computeAllocationSig()}|demand=${demand.signature || ''}|periods=${demand.periods.map(p => p.id).join(',')}`;
+}
+
+function periodAllocationContext({ force = false, demand = null } = {}) {
     if (!isDemandModelEnabled()) return { ready: false, reason: 'Demand model is disabled.' };
-    const places = computePlaces();
-    const demand = getDemandPlaceOD({ places });
-    if (!demand.ready || !Array.isArray(demand.periods) || demand.periods.length === 0) {
-        return { ready: false, reason: demand.reason || 'No period split available.' };
+    const resolvedDemand = demand || getDemandPlaceOD({ places: computePlaces() });
+    if (!resolvedDemand.ready || !Array.isArray(resolvedDemand.periods) || resolvedDemand.periods.length === 0) {
+        return { ready: false, reason: resolvedDemand.reason || 'No period split available.' };
     }
-    const sig = `${computeAllocationSig()}|periods=${demand.periods.map(p => p.id).join(',')}`;
-    if (!force && _periodAllocCache.sig === sig) return _periodAllocCache.result;
+    const sig = periodAllocationSig(resolvedDemand);
+    if (!force && _periodAllocCache.sig === sig) return { ready: true, cached: _periodAllocCache.result };
+    return { ready: true, sig, demand: resolvedDemand };
+}
 
-    const dailyStart = nowMs();
-    // Always the whole day, whatever the selector shows: this report exists to prove that the
-    // periods add back up to it, and a period-shaped "daily" would make that proof vacuous.
-    const daily = computeAllAllocations(null, { ignorePeriod: true });
-    const dailyMs = nowMs() - dailyStart;
-    const dailyFloat = sumBoardingsFloat(daily.perRoute);
+function periodWaitWindow(period) {
+    // The period's own clock window: this is what makes the peaks differ. Waiting is measured
+    // for arrivals spread across THIS window, from each route's own departures, so a corridor
+    // can prefer one route in the morning and another in the evening (owner's ruling, §8d(4)).
+    const fromMin = Number(period.from);
+    const toMin = Number(period.to);
+    const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
+        ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+        : MINUTES_PER_DAY;
+    return Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
+}
 
-    const periods = demand.periods.map(period => {
-        const start = nowMs();
-        // The period's own clock window: this is what makes the peaks differ. Waiting is measured
-        // for arrivals spread across THIS window, from each route's own departures, so a corridor
-        // can prefer one route in the morning and another in the evening (owner's ruling, §8d(4)).
-        const fromMin = Number(period.from);
-        const toMin = Number(period.to);
-        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
-            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
-            : MINUTES_PER_DAY;
-        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
-        const result = computeAllAllocations(period.matrix, { waitWindow });
-        const ms = nowMs() - start;
-        const routes = {};
-        for (const key in result.perRoute) {
-            const entry = result.perRoute[key];
-            routes[key] = { boardings: entry.totalBoardings, boardingsFloat: entry.totalBoardingsFloat };
-        }
-        return {
-            id: period.id,
-            label: period.label,
-            from: period.from,
-            to: period.to,
-            matrixSum: period.matrixSum,
-            boardingsFloat: sumBoardingsFloat(result.perRoute),
-            summary: result.summary,
-            wait: result.wait,
-            dwell: result.dwell,
-            routes,
-            ms
-        };
-    });
+function periodAllocationEntry(period, result, ms) {
+    const routes = {};
+    for (const key in result.perRoute) {
+        const entry = result.perRoute[key];
+        routes[key] = { boardings: entry.totalBoardings, boardingsFloat: entry.totalBoardingsFloat };
+    }
+    return {
+        id: period.id,
+        label: period.label,
+        from: period.from,
+        to: period.to,
+        matrixSum: period.matrixSum,
+        boardingsFloat: sumBoardingsFloat(result.perRoute),
+        summary: result.summary,
+        wait: result.wait,
+        dwell: result.dwell,
+        routes,
+        ms
+    };
+}
 
+function periodAllocationResult(daily, dailyMs, periods) {
     const periodMs = periods.reduce((total, p) => total + p.ms, 0);
-    const result = {
+    return {
         ready: true,
-        dailyFloat,
+        dailyFloat: sumBoardingsFloat(daily.perRoute),
         dailyMs,
         periodMs,
         costRatio: dailyMs > 0 ? periodMs / dailyMs : null,
@@ -1700,8 +2524,62 @@ export function getPeriodAllocations({ force = false } = {}) {
         dailyDwell: daily.dwell,
         periods
     };
-    _periodAllocCache = { sig, result };
+}
+
+// One period report as a plan. Both entry points run the same daily and window solves with one
+// shared route cache, so the number of solves and their inputs cannot drift apart.
+function* periodAllocationPlan(context, solve) {
+    // Route geometry, tracks and departures do not change between periods: one static cache serves
+    // the daily solve and every period, so each route is built once for the whole report.
+    const staticCache = new Map();
+    const dailyStart = nowMs();
+    // Always the whole day, whatever the selector shows: this report exists to prove that the
+    // periods add back up to it, and a period-shaped "daily" would make that proof vacuous.
+    const daily = yield () => solve(null, { ignorePeriod: true, staticCache });
+    const dailyMs = nowMs() - dailyStart;
+
+    const periods = [];
+    for (const period of context.demand.periods) {
+        const start = nowMs();
+        const result = yield () => solve(period.matrix, { waitWindow: periodWaitWindow(period), staticCache });
+        periods.push(periodAllocationEntry(period, result, nowMs() - start));
+    }
+    return periodAllocationResult(daily, dailyMs, periods);
+}
+
+export function getPeriodAllocations({ force = false } = {}) {
+    const context = periodAllocationContext({ force });
+    if (!context.ready) return context;
+    if (context.cached) return context.cached;
+
+    const result = runPlanSync(periodAllocationPlan(context, computeAllAllocations));
+    _periodAllocCache = { sig: context.sig, result };
     return result;
+}
+
+// Async version for the Stats pivot: yields between solve passes so solving every period does not
+// lock the browser tab.
+export async function getPeriodAllocationsAsync({ force = false } = {}) {
+    let lastResult = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const demand = await ensureDemandPlaceODAsync();
+        if (demand.ready && demand.signature && demand.signature !== getDemandWiringSignature(computePlaces())) {
+            continue;
+        }
+        const context = periodAllocationContext({ force, demand });
+        if (!context.ready) return context;
+        if (context.cached) return context.cached;
+
+        const result = await runPlanAsync(periodAllocationPlan(context, computeAllAllocationsAsync));
+        lastResult = result;
+        // A model edit can land between yielded solves. Cache and return only a result that still
+        // describes the state it was solved for; otherwise rebuild for the current state.
+        if (periodAllocationSig(context.demand) === context.sig) {
+            _periodAllocCache = { sig: context.sig, result };
+            return result;
+        }
+    }
+    return lastResult;
 }
 
 export function getProposedMaximalDemand(op, rte) {
@@ -1755,7 +2633,8 @@ export function computeRouteGeometry(op, rte) {
         placeOfStop: {}, stopLeg, servedPlacePairs: new Set(),
         category: route.category || 'current',
         capacityWindow: null, departureMinutes: null, runs: null,
-        stopBoardings: {}, stopAlightings: {}
+        stopBoardings: {}, stopAlightings: {},
+        visitCells: {}, visitBoardings: {}, visitAlightings: {}
     };
 }
 
@@ -1767,8 +2646,21 @@ export function allocationSignature() {
 }
 
 export function allocationIsFresh() {
-    return Boolean(state.allocatedCache)
-        && state.allocatedCache.sig === computeAllocationSig();
+    if (!state.allocatedCache || !state.allocatedCache.sig) tryRestorePersistedAllocationCache();
+    const cache = state.allocatedCache;
+    if (!cache || !cache.sig) return false;
+    const sig = computeAllocationSig();
+    if (cache.sig === sig) return true;
+    // A restored workspace cache may cross a reload that moves a session counter (gridsVersion,
+    // segmentCacheVersion). Re-check the stable content key and re-stamp the runtime signature.
+    if (cache.persistedKey && (state.period || 'daily') === 'daily') {
+        if (cache.persistedKey === computePersistedDailyAllocationKey()) {
+            cache.sig = sig;
+            return true;
+        }
+        cache.persistedKey = null;
+    }
+    return false;
 }
 
 // The cached route OD for a caller that has already checked allocationIsFresh(). It never solves
@@ -1782,7 +2674,7 @@ export function cachedRouteOD(op, rte, view = 'allocated') {
 // a named period, so the two cannot produce different shapes.
 function routeODFromBase(base, view = 'allocated') {
     if (!base) {
-        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null };
+        return { orderedIds: [], segments: [], flowByOD: {}, segmentLoads: [], totalBoardings: 0, totalBoardingsFloat: 0, legs: [], bestAlloc: {}, bestRaw: {}, allocFloat: {}, rawFloat: {}, placeOfStop: {}, stopLeg: {}, servedPlacePairs: new Set(), category: null, visitCells: {}, visitBoardings: {}, visitAlightings: {} };
     }
 
     let flowByOD;
@@ -1832,6 +2724,9 @@ function routeODFromBase(base, view = 'allocated') {
         runs: base.runs ?? null,
         stopBoardings: base.stopBoardings || {},
         stopAlightings: base.stopAlightings || {},
+        visitCells: base.visitCells || {},
+        visitBoardings: base.visitBoardings || {},
+        visitAlightings: base.visitAlightings || {},
     };
 }
 
@@ -1842,43 +2737,54 @@ function routeODFromBase(base, view = 'allocated') {
 const _routeWindowCache = new Map();
 const ROUTE_WINDOW_CACHE_LIMIT = 4;
 
-function perRouteForWindow(id) {
+function resolveWindowPeriod(id) {
     // Resolve the window first: its bounds and label are part of what the cached
     // solve was computed FROM. computeAllocationSig already carries the bounds
     // (periodSignature's id@from-to), but the label travelled in the cached
     // entry alone, so a relabel would have served the old name. The demand
     // lookup itself is cached upstream, so resolving here costs no solve.
-    let period = null;
-    if (id !== 'daily' && isDemandModelEnabled()) {
-        const demand = getDemandPlaceOD({ places: computePlaces() });
-        period = demand.ready && Array.isArray(demand.periods)
-            ? demand.periods.find(p => p.id === id) : null;
-    }
-    const windowKey = id === 'daily'
+    if (id === 'daily' || !isDemandModelEnabled()) return null;
+    const demand = getDemandPlaceOD({ places: computePlaces() });
+    return demand.ready && Array.isArray(demand.periods)
+        ? demand.periods.find(p => p.id === id) : null;
+}
+
+function windowKeyFor(id, period) {
+    return id === 'daily'
         ? 'daily'
         : period ? `${id}@${period.from}-${period.to}:${period.label || id}` : id;
+}
+
+function* perRouteForWindowPlan(id, period, solve) {
+    const windowKey = windowKeyFor(id, period);
     const sig = `${computeAllocationSig()}|window=${windowKey}`;
     const hit = _routeWindowCache.get(sig);
-    if (hit) return hit;
+    if (hit) return { windowKey, sig, solved: hit, hit: true };
     let solved = null;
     if (id === 'daily') {
-        solved = { perRoute: computeAllAllocations(null, { ignorePeriod: true }).perRoute, label: null };
+        const result = yield () => solve(null, { ignorePeriod: true });
+        solved = { perRoute: result.perRoute, label: null };
     } else if (period) {
-        const fromMin = Number(period.from);
-        const toMin = Number(period.to);
-        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
-            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
-            : MINUTES_PER_DAY;
-        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
-        solved = {
-            perRoute: computeAllAllocations(period.matrix, { waitWindow }).perRoute,
-            label: period.label || id
-        };
+        const result = yield () => solve(period.matrix, { waitWindow: periodWaitWindow(period) });
+        solved = { perRoute: result.perRoute, label: period.label || id };
     }
     if (!solved) return null;
+    return { windowKey, sig, solved, hit: false };
+}
+
+function cacheWindowSolve(sig, solved) {
     if (_routeWindowCache.size >= ROUTE_WINDOW_CACHE_LIMIT) _routeWindowCache.clear();
     _routeWindowCache.set(sig, solved);
-    return solved;
+}
+
+function routeODFromWindow(op, rte, id, out) {
+    const solved = out ? out.solved : null;
+    const od = routeODFromBase(solved ? solved.perRoute[`${op}||${rte}`] : null);
+    // The report labels its window from this, not from the app's selector: the OD here is the
+    // asked-for window, and a label of "Whole day" over a 07:00–10:00 window is the exact bug the
+    // panel already fixed once.
+    od.windowLabel = id === 'daily' ? null : (solved ? solved.label : null);
+    return od;
 }
 
 /**
@@ -1889,13 +2795,43 @@ function perRouteForWindow(id) {
 export function computeRouteODInPeriod(op, rte, periodId) {
     const id = !periodId || String(periodId) === 'daily' ? 'daily' : String(periodId);
     if (id === activePeriodId()) return computeRouteOD(op, rte);
-    const solved = perRouteForWindow(id);
-    const od = routeODFromBase(solved ? solved.perRoute[`${op}||${rte}`] : null);
-    // The report labels its window from this, not from the app's selector: the OD here is the
-    // asked-for window, and a label of "Whole day" over a 07:00–10:00 window is the exact bug the
-    // panel already fixed once.
-    od.windowLabel = id === 'daily' ? null : (solved ? solved.label : null);
-    return od;
+    const period = resolveWindowPeriod(id);
+    const out = runPlanSync(perRouteForWindowPlan(id, period, computeAllAllocations));
+    if (out && !out.hit) cacheWindowSolve(out.sig, out.solved);
+    return routeODFromWindow(op, rte, id, out);
+}
+
+// Async twin for the charts and other UI callers: same plan and cache, but each window solve yields.
+export async function computeRouteODInPeriodAsync(op, rte, periodId) {
+    const id = !periodId || String(periodId) === 'daily' ? 'daily' : String(periodId);
+    if (id === activePeriodId()) return computeRouteODAsync(op, rte);
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        await ensureDemandPlaceODAsync();
+        const period = resolveWindowPeriod(id);
+        const out = await runPlanAsync(perRouteForWindowPlan(id, period, computeAllAllocationsAsync));
+        last = out;
+        if (!out) return routeODFromWindow(op, rte, id, null);
+        if (out.hit) return routeODFromWindow(op, rte, id, out);
+        // Do not cache or return a window solved while the model was changing under it.
+        if (`${computeAllocationSig()}|window=${out.windowKey}` === out.sig) {
+            cacheWindowSolve(out.sig, out.solved);
+            return routeODFromWindow(op, rte, id, out);
+        }
+    }
+    return routeODFromWindow(op, rte, id, last);
+}
+
+export function getTransferRoutingSettings() {
+    return normalizeTransferRouting(state.transferRouting);
+}
+
+export function setTransferRoutingEnabled(enabled) {
+    const next = normalizeTransferRouting({ ...getTransferRoutingSettings(), enabled: enabled === true });
+    state.transferRouting = next;
+    state.allocatedCache = null;
+    clearAllocationCaches();
+    return next;
 }
 
 export { computeLegs };
@@ -1907,5 +2843,8 @@ if (typeof window !== 'undefined') {
     window.periodWindows = periodWindows;
     // Read by the period selector and by cost measurement; the daily readouts never need it.
     window.getPeriodAllocations = getPeriodAllocations;
+    window.getPeriodAllocationsAsync = getPeriodAllocationsAsync;
     window.clearAllocationCaches = clearAllocationCaches;
+    window.getTransferRoutingSettings = getTransferRoutingSettings;
+    window.setTransferRoutingEnabled = setTransferRoutingEnabled;
 }

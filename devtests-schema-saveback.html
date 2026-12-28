@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Older-schema save-back regression check</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+    body { font: 13px/1.5 -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 20px; background: #12141a; color: #d8dde6; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    .sub { color: #8b95a5; margin-bottom: 16px; max-width: 900px; }
+    .summary { padding: 10px 14px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; }
+    .ok { background: #10331f; color: #6ee7a8; border: 1px solid #1e6b43; }
+    .bad { background: #3a1418; color: #ff9b9b; border: 1px solid #7a2630; }
+    .wait { background: #2a2a16; color: #e8d98a; border: 1px solid #6b6326; }
+    table { border-collapse: collapse; width: 100%; max-width: 900px; margin-bottom: 20px; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #23262f; vertical-align: top; }
+    th { color: #8b95a5; font-weight: 500; font-size: 11px; text-transform: uppercase; }
+    .pass { color: #6ee7a8; }
+    .fail { color: #ff9b9b; font-weight: 600; }
+    code { color: #9ecbff; font-size: 12px; }
+    #map { position: absolute; left: -9999px; width: 600px; height: 300px; }
+</style>
+</head>
+<body>
+<h1>Older-schema save-back regression check</h1>
+<div class="sub">Seeds the local backend with a workspace stored one schema version behind
+<code>SCHEMA_VERSION</code>, calls the real <code>loadWorkspaceList()</code> hydration path, and
+checks that the migrated workspace is written back with the current schema version.</div>
+<div id="summary" class="summary wait">Loading…</div>
+<table><thead><tr><th>Check</th><th>Result</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+
+<!-- firebase.local.js imports map.js -> leaflet.js. It needs #map and global L. -->
+<div id="map"></div>
+
+<script>
+(function () {
+    var boot = window.__harnessBoot = { stage: "module has not started", started: Date.now() };
+    function report(label, err) {
+        if (window.__RESULT) return;
+        var detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err || "");
+        var el = document.getElementById("summary");
+        if (el) {
+            el.className = "summary bad";
+            el.textContent = "Harness stopped before it could run: " + label + " (" + boot.stage + ")";
+        }
+        window.__RESULT = { mode: "boot-error", stage: boot.stage, error: label, detail: detail };
+    }
+    window.addEventListener("error", function (e) {
+        var where = e.target && e.target.tagName === "SCRIPT"
+            ? ("script failed to load: " + (e.target.src || "inline"))
+            : (e.message || "error");
+        report(where, e.error || (e.filename ? (e.filename + ":" + e.lineno) : null));
+    }, true);
+    window.addEventListener("unhandledrejection", function (e) { report("unhandled rejection", e.reason); });
+})();
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module">
+import { state, SCHEMA_VERSION } from './state.js';
+import { loadWorkspaceList, readChunkParts } from './firebase.local.js';
+import { decodeWorkspaceData, decodeChunkedWorkspace, isChunkedManifest } from './workspaceCodec.js';
+
+const boot = window.__harnessBoot;
+const rows = document.getElementById('rows');
+const summary = document.getElementById('summary');
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const addRow = (name, passed, detail) => {
+    rows.insertAdjacentHTML('beforeend',
+        `<tr><td>${name}</td><td class="${passed ? 'pass' : 'fail'}">${passed ? 'PASS' : 'FAIL'}</td><td>${detail}</td></tr>`);
+};
+
+try {
+    rows.innerHTML = '';
+    boot.stage = 'seeding store';
+    const oldVersion = SCHEMA_VERSION - 1;
+    const oldPayload = {
+        schemaVersion: oldVersion,
+        workspaceName: 'Old Schema Test',
+        operators: { Op: { visible: true, routes: { R1: {
+            uid: 'uid_old1', number: '1', name: '', stopRefs: [], visible: true,
+            category: 'current', scope: 'municipal', color: '0d6efd', annualRidership: 0
+        } } } },
+        stopDatabase: {},
+        segmentCache: {},
+        segmentOverrides: {},
+        inventoryMode: false,
+        nextStopId: 1,
+        sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
+        tripPenalty: { minKm: 0.4, fullKm: 1.0, placeKm: 0.4 },
+        modelConstants: { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null },
+        weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
+        vehicleLibrary: [],
+        patterns: [], defaultPatternId: null, dayTypes: [], activeDayTypeId: null
+    };
+
+    // Keep storage isolated for this focused check.
+    localStorage.removeItem('dev_workspaces');
+    localStorage.removeItem('dev_backup');
+    localStorage.removeItem('myWorkspaceId');
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('dev_chunk_ws_local_')) localStorage.removeItem(key);
+    }
+    localStorage.setItem('dev_workspaces', JSON.stringify({
+        ws_local: { ownerId: 'dev-local', editors: [], name: 'Old Schema Test', data: JSON.stringify(oldPayload) }
+    }));
+
+    // The local save is permission-gated. Hydration waits for grids; a truthy placeholder
+    // lets it continue without loading the large grid data, and computeEffectiveGrids()
+    // exits early when the real baseline grid is not loaded.
+    window.canEditWorkspace = () => true;
+    window.populationGrid = {};
+
+    boot.stage = 'hydrating old-schema workspace';
+    await loadWorkspaceList();
+
+    boot.stage = 'waiting for save-back';
+    let saved = null;
+    let lastError = null;
+    let historyLength = 0;
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+        await sleep(100);
+        try {
+            const store = JSON.parse(localStorage.getItem('dev_workspaces') || '{}');
+            const rec = store.ws_local;
+            if (!rec) continue;
+            historyLength = Array.isArray(rec.history) ? rec.history.length : 0;
+            if (isChunkedManifest(rec.manifest)) {
+                saved = await decodeChunkedWorkspace(rec.manifest, readChunkParts('ws_local', rec.manifest.chunkCount));
+            } else if (rec.data) {
+                saved = await decodeWorkspaceData(rec.data);
+            }
+            if (saved && saved.schemaVersion === SCHEMA_VERSION && historyLength > 0) break;
+        } catch (e) {
+            lastError = e.message;
+        }
+    }
+
+    const passed = state.isHydrated === true
+        && saved?.schemaVersion === SCHEMA_VERSION
+        && saved?.workspaceName === 'Old Schema Test'
+        && historyLength > 0;
+    const detail = saved
+        ? `stored v${oldVersion} -> v${saved.schemaVersion}; hydrated=${state.isHydrated}; history=${historyLength}`
+        : `no stored payload decoded${lastError ? ' (' + lastError + ')' : ''}`;
+    addRow('older-schema load saves back at the current schema', passed, detail);
+
+    summary.className = 'summary ' + (passed ? 'ok' : 'bad');
+    summary.textContent = passed ? '1 passed, 0 failed.' : '0 passed, 1 failed.';
+    window.__RESULT = {
+        mode: 'schema-saveback',
+        passed,
+        oldVersion,
+        savedVersion: saved?.schemaVersion ?? null,
+        historyLength,
+        detail
+    };
+} catch (e) {
+    addRow('older-schema load saves back at the current schema', false, e.message);
+    summary.className = 'summary bad';
+    summary.textContent = '0 passed, 1 failed.';
+    window.__RESULT = { mode: 'schema-saveback', passed: false, error: e.message, stack: e.stack };
+    console.error('[schema-saveback]', e);
+}
+</script>
+</body>
+</html>

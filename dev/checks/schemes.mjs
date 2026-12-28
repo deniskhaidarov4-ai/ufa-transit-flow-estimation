@@ -12,7 +12,8 @@ const {
     dropSameNameNearEnds,
 } = await import('../../routeSchematic.js');
 const { getMercatorY } = await import('../../geo.js');
-const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
+const { colorContrastRatio, readableTextColor } = await import('../../schemeStyles.js');
+const { snapMarkerDelta, schemeEditsKey, sanitizeMarkerEdits, sanitizeEditorWorkEdits, stopsBetweenMarkers, moveMarkerSlot, applyEditsToSvg, buildEditorWork, parseEditorWork, syncCapsuleShapes, capsuleRotationSnap, sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, transferLinkLayers, renderTransferLinks, sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows, sanitizeRoutePills, routePillShapeForMode, routePillOutline, routePillSize, routePillPointAtFraction, routePillFractionFromNearest, routePillFromEdgeHit, renderRoutePills, sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, endStopRouteIds, sanitizeSheetExtras, sheetExtrasState, renderSheetExtras, sheetOverflowElements, editorOctilinearPlan, installEditorGrid, captureDragGuides, updateDragGuideAngles, shiftStopLive, stampChangesNewestFirst, normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson, sheetWidthOf, offsetPxFromShare, offsetShareFromPx } = await import('../../schemeEditor.js');
 const { capsuleMarkerGrid, capsuleConnectedCells } = await import('../../routeOrder.js');
 const {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -22,7 +23,8 @@ const {
     emptyGeometryEdits, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, snapRelativeAngle, angleBetweenRays,
+    alignmentTargets, snapAxisAlignment, snapLineAlignment, snapRelativeAngle, angleBetweenRays,
+    equalizeStopsAlongLine,
     segmentAngleFromHorizontalDeg,
     snapOctilinearPositions, graphOctilinearDeviation, capsuleSpacingFactor, roundedRectUnionPath,
     autoPlaceRouteStops,
@@ -1547,6 +1549,43 @@ check('scheme geometry: alignment axes use markers, line points and midpoints, a
     assert.equal(angleBetweenRays({ x: 0, y: 0 }, { x: 1, y: 1 }), 0, 'zero vector has no angle');
 });
 
+check('scheme geometry: a dragged point snaps onto the line position of another segment', () => {
+    const horizontal = [{ x: 0, y: 100 }, { x: 200, y: 100 }];
+    const snap = snapLineAlignment({ x: 50, y: 104 }, { segments: [horizontal], threshold: 8 });
+    assert.ok(snap && snap.snapped, 'a point near the line snaps onto it');
+    assert.ok(Math.abs(snap.x - 50) < 1e-6 && Math.abs(snap.y - 100) < 1e-6, 'horizontal line snap keeps X and fixes Y');
+    assert.ok(Math.abs(snap.distance - 4) < 1e-6, 'snap reports the perpendicular distance');
+    assert.ok(Math.abs(snap.line.unit.x - 1) < 1e-6 && Math.abs(snap.line.unit.y) < 1e-6, 'snap reports the unit direction');
+    const beyond = snapLineAlignment({ x: 320, y: 97 }, { segments: [horizontal], threshold: 8 });
+    assert.ok(beyond && Math.abs(beyond.y - 100) < 1e-6, 'a point past the segment end still snaps onto its line');
+    const diagonal = snapLineAlignment({ x: 13, y: 12 }, { segments: [[{ x: 0, y: 0 }, { x: 100, y: 100 }]], threshold: 6 });
+    assert.ok(diagonal && Math.abs(diagonal.x - 12.5) < 1e-6 && Math.abs(diagonal.y - 12.5) < 1e-6, 'diagonal snap projects onto the line');
+    const far = snapLineAlignment({ x: 50, y: 120 }, { segments: [horizontal], threshold: 8 });
+    assert.equal(far, null, 'a line beyond the threshold does not snap');
+    const degenerate = snapLineAlignment({ x: 1, y: 1 }, { segments: [[{ x: 0, y: 0 }, { x: 0, y: 0 }]], threshold: 8 });
+    assert.equal(degenerate, null, 'a zero-length piece is ignored');
+});
+
+check('scheme geometry: equalize lengths places the stops between two ends at equal distances', () => {
+    const plan = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 300, y: 0 }, ['B', 'C']);
+    assert.ok(plan, 'equalize returns a plan');
+    assert.equal(plan.segments, 3, 'two middle stops split the line into three segments');
+    assert.ok(Math.abs(plan.length - 100) < 1e-6, 'each segment is one third of the span');
+    assert.ok(Math.abs(plan.positions.B.x - 100) < 1e-6 && Math.abs(plan.positions.B.y) < 1e-6, 'first middle stop sits one third along');
+    assert.ok(Math.abs(plan.positions.C.x - 200) < 1e-6, 'second middle stop sits two thirds along');
+    const diagonal = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 300, y: 300 }, ['B', 'C']);
+    assert.ok(Math.abs(diagonal.positions.B.x - 100) < 1e-6 && Math.abs(diagonal.positions.B.y - 100) < 1e-6, 'diagonal equalize keeps the line direction');
+    const inner = equalizeStopsAlongLine({ x: 10, y: 20 }, { x: 130, y: 20 }, ['B']);
+    assert.ok(Math.abs(inner.positions.B.x - 70) < 1e-6 && Math.abs(inner.positions.B.y - 20) < 1e-6, 'one middle stop lands at the midpoint');
+    const none = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 80, y: 0 }, []);
+    assert.deepEqual(none.positions, {}, 'no middle stops means no positions');
+    assert.equal(none.segments, 1, 'no middle stops is one segment');
+    const dup = equalizeStopsAlongLine({ x: 0, y: 0 }, { x: 90, y: 0 }, ['B', 'B', 'C', '']);
+    assert.deepEqual(Object.keys(dup.positions).sort(), ['B', 'C'], 'empty and repeated keys are dropped');
+    assert.ok(Math.abs(dup.positions.C.x - 60) < 1e-6, 'two unique middle stops still make three segments');
+    assert.equal(equalizeStopsAlongLine(null, { x: 1, y: 1 }, ['B']), null, 'missing endpoints give no plan');
+});
+
 check('scheme geometry: relative angle snap sets a line at 45-degree steps to an example line', () => {
     const pivot = { x: 100, y: 100 };
     const r = 80;
@@ -1624,6 +1663,25 @@ check('scheme geometry: a move-segment drag shifts every interior waypoint and k
     updateGeometryEdgeMove(chainEdits, chainSnap, 0, 4);
     assert.deepEqual(chainEdits.edges.seg_AB.coords, [[0, 0], [3, 7], [7, 7], [10, 0]], 'all interior waypoints move together');
     assert.deepEqual(routeConnectivityIssues(chain, chainEdits), [], 'moving a segment keeps the route connected');
+
+    // Several selected edges move by one delta, so their internal layout is unchanged.
+    const twoEdges = { type: 'FeatureCollection', features: [
+        pt('A', 0, 0), pt('B', 10, 0), pt('C', 10, 10),
+        edge('seg_AB', 'A', 'B', [[0, 0], [4, 2], [10, 0]]),
+        edge('seg_BC', 'B', 'C', [[10, 0], [8, 5], [10, 10]]),
+    ] };
+    const twoBuilt = buildEditorGeometry(twoEdges, emptyGeometryEdits());
+    const twoEdits = emptyGeometryEdits();
+    const first = beginGeometryEdgeMove(twoEdits, twoBuilt.edgeMeta.seg_AB, 'seg_AB', [4, 2], 'gw:seg:m1');
+    const second = beginGeometryEdgeMove(twoEdits, twoBuilt.edgeMeta.seg_BC, 'seg_BC', [8, 5], 'gw:seg:m2');
+    assert.ok(first && second, 'both selected edges get a snapshot');
+    updateGeometryEdgeMove(twoEdits, first, 8, -8);
+    updateGeometryEdgeMove(twoEdits, second, 8, -8);
+    assert.deepEqual(twoEdits.edges.seg_AB.coords, [[0, 0], [12, -6], [10, 0]], 'first selected edge moves');
+    assert.deepEqual(twoEdits.edges.seg_BC.coords, [[10, 0], [16, -3], [10, 10]], 'second selected edge moves by the same delta');
+    const gapBefore = { x: 4 - 8, y: 2 - 5 };
+    const gapAfter = { x: twoEdits.edges.seg_AB.coords[1][0] - twoEdits.edges.seg_BC.coords[1][0], y: twoEdits.edges.seg_AB.coords[1][1] - twoEdits.edges.seg_BC.coords[1][1] };
+    assert.ok(Math.abs(gapBefore.x - gapAfter.x) < 1e-9 && Math.abs(gapBefore.y - gapAfter.y) < 1e-9, 'the relative offset between selected edges stays untouched');
 });
 
 check('scheme geometry: deleting one vertex rebuilds the line between the remaining vertices', () => {
@@ -3118,6 +3176,398 @@ check('layout anchor: place a missing stop splits its route edge and links both 
     assert.equal(alone.edges.length, 0, 'no neighbour adds no link');
     assert.deepEqual(anchorPlaceStop(anchor, { stopId: '', point: [1, 2], routes: [] }), anchor, 'bad input leaves the anchor');
     return 'shared edge split by uid; one or no neighbour links; bad input no change';
+});
+
+check('scheme editor: mid-route number pills follow route mode, line angle and scheme font', () => {
+    assert.equal(routePillShapeForMode('bus'), 'pill');
+    assert.equal(routePillShapeForMode('trolleybus'), 'hexagon');
+    assert.equal(routePillShapeForMode('tram'), 'rectangle');
+    assert.equal(routePillShapeForMode('subway'), 'pill', 'other modes use the regular pill');
+    assert.equal(routePillShapeForMode(undefined), 'pill');
+    const hex = routePillOutline('hexagon', 40, 14);
+    assert.equal(hex.length, 6, 'trolleybus is a stretched hexagon');
+    assert.equal(hex[0].y, -7);
+    assert.ok(hex[0].x > -20 && hex[0].x < hex[1].x, 'left corner is cut off');
+    assert.ok(hex[2].x === 20 && hex[2].y === 0, 'right point sits on the line centre');
+    assert.equal(routePillOutline('pill', 30, 12), null, 'regular pill uses a rounded rect');
+    assert.equal(routePillOutline('rectangle', 30, 12), null, 'tram uses a plain rect');
+    const size = routePillSize('39', 13);
+    assert.equal(size.height, 12);
+    assert.equal(size.fontSize, 9);
+    assert.ok(size.width >= size.height + 2);
+    const flat = routePillPointAtFraction([{ x: 0, y: 0 }, { x: 100, y: 0 }], 0.25);
+    assert.deepEqual({ x: flat.x, y: flat.y, angle: flat.angle }, { x: 25, y: 0, angle: 0 });
+    const down = routePillPointAtFraction([{ x: 0, y: 0 }, { x: 0, y: 100 }], 0.5);
+    assert.equal(down.angle, 90, 'vertical line reads downward, never upside down');
+    const back = routePillPointAtFraction([{ x: 100, y: 0 }, { x: 0, y: 0 }], 0.5);
+    assert.equal(back.angle, 0, 'right-to-left line stays readable');
+    const diag = routePillPointAtFraction([{ x: 100, y: 0 }, { x: 0, y: 100 }], 0.5);
+    assert.equal(diag.angle, -45, 'falling diagonal is flipped to stay readable');
+    const fraction = routePillFractionFromNearest([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }], { segment: 1, t: 0.5 });
+    assert.ok(Math.abs(fraction - 0.75) < 1e-9, 'fraction counts the whole polyline length');
+    const line = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e1', 'data-base-edge-id': 'e1', 'data-from': 'A', 'data-to': 'B', points: '0,0 100,0' })[k] || null;
+        },
+    };
+    const clickPill = routePillFromEdgeHit(line, { segment: 0, t: 0.4 }, 'pill_1');
+    assert.ok(clickPill && clickPill.id === 'pill_1' && clickPill.routeId === 'Op||39');
+    assert.ok(Math.abs(clickPill.t - 0.4) < 1e-9 && Math.abs(clickPill.x - 40) < 1e-9);
+    assert.equal(clickPill.angle, 0);
+    const clean = sanitizeRoutePills([
+        clickPill,
+        { id: 'bad', routeId: '', x: 1, y: 2 },
+        { id: 'clamp', routeId: 'Op||1', t: 5, angle: 135, x: 'x', y: 10 },
+    ]);
+    assert.equal(clean.length, 2, 'a pill without a route is dropped');
+    const clamped = clean.find((p) => p.id === 'clamp');
+    assert.equal(clamped.t, 1, 'line fraction is clamped');
+    assert.equal(clamped.angle, -45, 'angle is signed for readable text');
+    assert.equal(clamped.x, 0, 'junk coordinates fall back to zero');
+    const work = sanitizeEditorWorkEdits({ routePills: clean });
+    assert.equal(work.routePills.length, 2, 'editor work keeps mid-route pills');
+    const exported = parseEditorWork(JSON.parse(JSON.stringify(buildEditorWork({ routePills: clean }))));
+    assert.equal(exported.edits.routePills.length, 2, 'export/import round-trip keeps pills');
+    const merged = mergeEditorWorkEdits({ routePills: [clean[0]] }, { routePills: [clamped] });
+    assert.equal(merged.routePills.length, 2, 'selection edits merge with master pills');
+    const over = editorWorkOverride({ routePills: [clean[0], clamped] }, { routePills: [clean[0]] });
+    assert.equal(over.routePills.length, 1, 'selection override stores only its own pill');
+    assert.equal(over.routePills[0].id, 'clamp');
+
+    const fakeNode = (tag) => {
+        const node = {
+            tagName: tag, attrs: {}, classes: [], children: [],
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        };
+        return node;
+    };
+    const doc = { createElementNS: (_ns, tag) => fakeNode(tag) };
+    const polyline = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e1', 'data-base-edge-id': 'e1', 'data-from': 'A', 'data-to': 'B', points: '0,0 100,100' })[k] || null;
+        },
+    };
+    let layer = null;
+    const root = {
+        ownerDocument: doc,
+        querySelector(sel) { return sel === '.scheme-route-pills' ? layer : null; },
+        querySelectorAll(sel) { return sel === 'polyline.metro-edge' ? [polyline] : []; },
+        appendChild(child) { if (child.attrs.class === 'scheme-route-pills') layer = child; return child; },
+    };
+    const drawn = renderRoutePills(root, clean, {
+        fontFamily: 'Golos Text', fontSize: 13,
+        resolveRoute: (rid) => (rid === 'Op||39' ? { label: '39', color: '#e03131', mode: 'trolleybus' } : { label: '7', color: '#0d6efd', mode: 'tram' }),
+    });
+    assert.ok(drawn && layer, 'pill layer is added');
+    assert.equal(layer.children.length, 2);
+    const trolley = layer.children[0];
+    assert.equal(trolley.getAttribute('data-shape'), 'hexagon');
+    assert.equal(trolley.getAttribute('data-mode'), 'trolleybus');
+    assert.ok(trolley.getAttribute('transform').includes('rotate(45)'), 'pill turns with the current line');
+    assert.ok(trolley.getAttribute('transform').includes('translate(40 40)'), 'pill follows the current line point');
+    const hexShape = trolley.children[0];
+    assert.equal(hexShape.tagName, 'polygon');
+    assert.equal(hexShape.getAttribute('fill'), '#ffffff', 'default fill is white');
+    assert.equal(hexShape.getAttribute('stroke'), '#000000', 'default outline is black');
+    assert.equal(hexShape.getAttribute('stroke-width'), '1');
+    const text = trolley.children[1];
+    assert.equal(text.textContent, '39', 'pill text is the route number');
+    assert.equal(text.getAttribute('fill'), '#e03131', 'text uses the route colour');
+    assert.equal(text.getAttribute('font-family'), 'Golos Text', 'pill uses the scheme font');
+    const tram = layer.children[1];
+    assert.equal(tram.getAttribute('data-shape'), 'rectangle');
+    assert.equal(tram.children[0].tagName, 'rect');
+    assert.equal(tram.children[0].getAttribute('rx'), '0', 'tram is a plain rectangle');
+    // A bus pill is rounded.
+    layer.children = [];
+    renderRoutePills(root, [clean[0]], { fontSize: 13, resolveRoute: () => ({ label: '1', color: '#000000', mode: 'bus' }) });
+    const layer2 = root.querySelector('.scheme-route-pills');
+    assert.equal(layer2.children.length, 1);
+    assert.equal(layer2.children[0].getAttribute('data-shape'), 'pill');
+    assert.equal(layer2.children[0].children[0].getAttribute('rx'), '6', 'bus pill is rounded');
+    // A pill only follows its own clicked segment, never another segment of
+    // the same route; with its segment gone it stays at its stored point.
+    const otherLine = {
+        getAttribute(k) {
+            return ({ 'data-route-id': 'Op||39', 'data-edge-id': 'e_other', 'data-base-edge-id': 'e_other', 'data-from': 'C', 'data-to': 'D', points: '0,0 100,100' })[k] || null;
+        },
+    };
+    let otherLayer = null;
+    const otherRoot = {
+        ownerDocument: doc,
+        querySelector(sel) { return sel === '.scheme-route-pills' ? otherLayer : null; },
+        querySelectorAll(sel) { return sel === 'polyline.metro-edge' ? [otherLine] : []; },
+        appendChild(child) { if (child.attrs.class === 'scheme-route-pills') otherLayer = child; return child; },
+    };
+    renderRoutePills(otherRoot, [clean[0]], {
+        fontSize: 13,
+        resolveRoute: () => ({ label: '39', color: '#e03131', mode: 'bus' }),
+    });
+    const held = otherLayer.children[0].getAttribute('transform') || '';
+    assert.ok(held.includes('translate(40 0)'), 'a pill on another segment keeps its stored point instead of jumping');
+    assert.ok(held.includes('rotate(0)'), 'a pill on another segment keeps its stored angle');
+    return 'bus pill, trolleybus hexagon, tram rectangle; route colour text; scheme font; exact segment only';
+});
+
+check('scheme editor: end-stop pills are independent and end-stop route lists link to the stop centroid', () => {
+    const pills = sanitizeEndStopPills({ S: { dx: 0.05, dy: -0.02 }, bad: {}, junk: { dx: 'x', dy: 'y' } });
+    assert.deepEqual(pills, { S: { dx: 0.05, dy: -0.02 } }, 'pill offsets keep real moves and drop empty entries');
+    assert.deepEqual(sanitizeEndStopPills([{ dx: 1 }]), {}, 'pill offsets reject a list');
+    const lists = sanitizeEndStopLists([
+        { stopId: 'S', dx: 0.1, dy: -0.02 },
+        { id: 'dup', stopId: 'S', dx: 0.2, dy: 0.03 },
+        { id: 'bad' },
+    ]);
+    assert.equal(lists.length, 1, 'one table per end-stop');
+    assert.deepEqual(lists[0], { id: 'dup', stopId: 'S', dx: 0.2, dy: 0.03 }, 'the last valid table for a stop wins');
+    const work = sanitizeEditorWorkEdits({ endStopPills: pills, endStopLists: lists });
+    assert.deepEqual(work.endStopPills, pills, 'editor work keeps end-stop pill offsets');
+    assert.equal(work.endStopLists.length, 1, 'editor work keeps end-stop lists');
+    const exported = parseEditorWork(JSON.parse(JSON.stringify(buildEditorWork({ endStopPills: pills, endStopLists: lists }))));
+    assert.deepEqual(exported.edits.endStopPills, pills, 'export/import round-trip keeps pill offsets');
+    assert.equal(exported.edits.endStopLists[0].id, 'dup', 'export/import round-trip keeps lists');
+    const merged = mergeEditorWorkEdits({ endStopPills: { A: { dx: 0.01, dy: 0 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }] },
+        { endStopPills: { S: { dx: 0.05, dy: -0.02 } }, endStopLists: lists });
+    assert.equal(Object.keys(merged.endStopPills).length, 2, 'selection pill offsets merge with master');
+    assert.equal(merged.endStopLists.length, 2, 'selection lists merge with master');
+    const over = editorWorkOverride({ endStopPills: { A: { dx: 0.01, dy: 0 }, S: { dx: 0.05, dy: -0.02 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }, ...lists] },
+        { endStopPills: { A: { dx: 0.01, dy: 0 } }, endStopLists: [{ id: 'a', stopId: 'A', dx: 0.1, dy: 0 }] });
+    assert.deepEqual(Object.keys(over.endStopPills), ['S'], 'override stores only its own pill offset');
+    assert.equal(over.endStopLists.length, 1, 'override stores only its own list');
+
+    const node = (tag, attrs = {}, classes = []) => {
+        const n = {
+            tagName: tag, attrs: { ...attrs }, classes: [...classes], children: [], parentNode: null,
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.classes = String(v).split(/\s+/).filter(Boolean); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+            removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
+            get firstChild() { return this.children[0] || null; },
+        };
+        n.classList = {
+            contains: (name) => n.classes.includes(name),
+            add: (name) => { if (!n.classes.includes(name)) n.classes.push(name); },
+            remove: (name) => { n.classes = n.classes.filter((c) => c !== name); },
+        };
+        return n;
+    };
+    const doc = { createElementNS: (_ns, tag) => node(tag) };
+    const marker = node('g', { transform: 'translate(100 80)', 'data-stop-id': 'S' }, ['metro-stop']);
+    const squares = [
+        node('rect', { 'data-route-id': 'Op||1' }, ['metro-stop-square']),
+        node('rect', { 'data-route-id': 'Op||2' }, ['metro-stop-square']),
+    ];
+    marker.querySelectorAll = (sel) => (sel.includes('metro-stop-square') ? squares : []);
+    const label = node('text', { 'data-stop-id': 'S' }, ['metro-label']);
+    label.textContent = 'Alpha';
+    const stations = node('g', {}, ['metro-stations']);
+    const root = node('g', { viewBox: '0 0 1000 600' });
+    root.ownerDocument = doc;
+    root.appendChild(stations);
+    root.insertBefore = (child, anchor) => {
+        const at = root.children.indexOf(anchor);
+        root.children.splice(at < 0 ? root.children.length : at, 0, child);
+        child.parentNode = root;
+        return child;
+    };
+    root.querySelector = (sel) => {
+        if (sel === '.metro-stations') return stations;
+        if (sel.startsWith('.')) return root.children.find((c) => c.classes.includes(sel.slice(1))) || null;
+        return null;
+    };
+    root.querySelectorAll = (sel) => {
+        if (sel === 'text.scheme-label, text.metro-label') return [label];
+        if (sel === '.scheme-stop, .metro-stop') return [marker];
+        return [];
+    };
+    const tableLayer = renderEndStopLists(root, lists, {
+        sheetWidth: 1000, fontFamily: 'Golos Text', fontSize: 13,
+        resolveRoute: (rid) => (rid === 'Op||1'
+            ? { label: '1', color: '#e03131', mode: 'bus', name: 'First route' }
+            : { label: '2', color: '#0d6efd', mode: 'tram', name: 'Second route' }),
+        modeLabel: (mode) => (mode === 'bus' ? 'Bus' : 'Tram'),
+    });
+    assert.ok(tableLayer && tableLayer.classes.includes('scheme-end-stop-lists'), 'table layer is added');
+    const pointerLayer = root.children.find((c) => c.classes.includes('scheme-end-stop-pointers'));
+    assert.ok(pointerLayer, 'pointer layer is added');
+    assert.ok(root.children.indexOf(pointerLayer) < root.children.indexOf(stations), 'pointer line sits below the stop markers');
+    assert.ok(root.children.indexOf(tableLayer) > root.children.indexOf(stations), 'tables sit above the stop markers');
+    const line = pointerLayer.children[0];
+    assert.equal(line.classes.includes('scheme-end-stop-pointer'), true, 'gray pointer line has its class');
+    assert.equal(line.getAttribute('stroke'), '#868e96', 'pointer line is gray');
+    assert.deepEqual([line.getAttribute('x1'), line.getAttribute('y1')], ['100', '80'], 'pointer line starts at the stop centroid');
+    assert.deepEqual([line.getAttribute('x2'), line.getAttribute('y2')], ['300', '110'], 'pointer line ends at the table centre');
+    const table = tableLayer.children[0];
+    assert.equal(table.getAttribute('data-list-id'), 'dup');
+    assert.equal(table.getAttribute('data-stop-id'), 'S');
+    const card = table.children[0];
+    assert.equal(card.getAttribute('fill'), '#ffffff', 'table has an opaque white card that hides the line under it');
+    const tr = /translate\((-?[\d.]+) (-?[\d.]+)\)/.exec(table.getAttribute('transform'));
+    assert.ok(tr, 'table has a position transform');
+    const centerX = Number(tr[1]) + Number(card.getAttribute('width')) / 2;
+    const centerY = Number(tr[2]) + Number(card.getAttribute('height')) / 2;
+    assert.ok(Math.abs(centerX - 300) < 0.05 && Math.abs(centerY - 110) < 0.05, 'table centre sits at the stop centroid plus its offset');
+    assert.equal(table.children.find((c) => c.classes.includes('scheme-end-stop-heading')).textContent, 'Alpha', 'heading is the end-stop name');
+    const modes = table.children.filter((c) => c.classes.includes('scheme-end-stop-mode'));
+    assert.deepEqual(modes.map((c) => c.textContent), ['Bus', 'Tram'], 'each row shows the route mode');
+    const numbers = table.children.filter((c) => c.classes.includes('scheme-end-stop-number'));
+    assert.deepEqual(numbers.map((c) => c.getAttribute('data-route-id')), ['Op||1', 'Op||2'], 'each row has one route-number pill');
+    assert.deepEqual(numbers.map((c) => c.getAttribute('data-shape')), ['pill', 'rectangle'], 'number pills follow route mode shape');
+    assert.deepEqual(numbers.map((c) => c.children[0].getAttribute('fill')), ['#e03131', '#0d6efd'], 'number pills use route colours');
+    assert.deepEqual(numbers.map((c) => c.children[1].textContent), ['1', '2'], 'number pills show route numbers');
+    const names = table.children.filter((c) => c.classes.includes('scheme-end-stop-route-name'));
+    assert.deepEqual(names.map((c) => c.textContent), ['First route', 'Second route'], 'each row shows the route name');
+    assert.equal(numbers[0].children[1].getAttribute('font-family'), 'Golos Text', 'table uses the scheme font');
+
+    // Dragging the list changes the table centre and the pointer line together.
+    renderEndStopLists(root, [{ ...lists[0], dx: 0.3, dy: 0.1 }], {
+        sheetWidth: 1000, fontSize: 13,
+        resolveRoute: (rid) => ({ label: rid.endsWith('1') ? '1' : '2', color: '#000000', mode: 'bus', name: 'R' }),
+    });
+    const movedLine = pointerLayer.children[0];
+    assert.deepEqual([movedLine.getAttribute('x1'), movedLine.getAttribute('y1')], ['100', '80'], 'moved table still points to the same stop centroid');
+    assert.deepEqual([movedLine.getAttribute('x2'), movedLine.getAttribute('y2')], ['400', '180'], 'pointer line follows the moved table');
+
+    // End-stop pill offsets add to the stop offset for the pill group only.
+    const pillGroup = node('g', {}, ['route-pills', 'metro-route-pills']);
+    pillGroup.setAttribute('data-node-key', 'S');
+    const pillRoot = node('g', {});
+    pillRoot.ownerDocument = doc;
+    pillRoot.querySelectorAll = (sel) => {
+        if (sel === '.scheme-stop, .metro-stop') return [marker];
+        if (sel === 'g.route-pills') return [pillGroup];
+        return [];
+    };
+    pillRoot.querySelector = () => null;
+    applyEditsToSvg(pillRoot, {}, { sheetWidth: 1000, endStopPills: { S: { dx: 0.05, dy: -0.02 } } });
+    assert.equal(pillGroup.getAttribute('transform'), 'translate(50 -20)', 'end-stop pill offset moves the pill group');
+    return 'pill offsets, one table per stop, heading/mode/pill/name rows, gray pointer to centroid, table stays linked when dragged';
+});
+
+check('readable pill contrast helpers pick light or dark text and flag pale colours', () => {
+    assert.ok(Math.abs(colorContrastRatio('#000000', '#ffffff') - 21) < 0.01, 'black on white is 21:1');
+    assert.equal(readableTextColor('#ffd43b'), '#111111', 'yellow fill gets dark text');
+    assert.equal(readableTextColor('#0d6efd'), '#ffffff', 'strong blue fill gets white text');
+    assert.ok(colorContrastRatio('#ffd43b', '#ffffff') < 2, 'pale yellow on white is flagged');
+    return 'WCAG ratio and readableTextColor choose light or dark pill text';
+});
+
+check('scheme editor: sheet extras sanitize sparse values and merge by selection', () => {
+    const sanitized = sanitizeSheetExtras({
+        showTitle: false, showLegend: true, title: '  Ufa tram  ', subtitle: '  Night  ',
+        titleDx: 0.1, titleDy: -0.2, legendDx: 0, legendDy: 0.3,
+    });
+    assert.deepEqual(sanitized, {
+        showTitle: false, title: 'Ufa tram', subtitle: 'Night', titleDx: 0.1, titleDy: -0.2, legendDy: 0.3,
+    }, 'only non-default sparse values are stored');
+    const state = sheetExtrasState(sanitized);
+    assert.equal(state.showTitle, false, 'stored false hides the title');
+    assert.equal(state.showLegend, true, 'legend is shown by default');
+    assert.equal(state.title, 'Ufa tram', 'title survives state conversion');
+    const merged = mergeEditorWorkEdits({ sheetExtras: { title: 'Master', showLegend: false } }, { sheetExtras: { title: 'Child', titleDx: 0.2 } });
+    assert.equal(merged.sheetExtras.title, 'Child', 'selection title overrides the master');
+    assert.equal(merged.sheetExtras.showLegend, false, 'master false survives a partial override');
+    assert.equal(merged.sheetExtras.titleDx, 0.2, 'selection offset is kept');
+    const over = editorWorkOverride({ sheetExtras: { title: 'Child', showLegend: false } }, { sheetExtras: { title: 'Master', showLegend: false } });
+    assert.deepEqual(over.sheetExtras, { title: 'Child' }, 'override stores only the difference from the master');
+    return 'sparse sanitize, defaults, merge and override';
+});
+
+check('scheme editor: sheet title block and legend render on the sheet', () => {
+    const makeNode = (tag) => {
+        const n = {
+            tagName: tag, attrs: {}, classes: [], children: [], parentNode: null, textContent: '',
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'class') this.classes = String(v).split(/\s+/).filter(Boolean); },
+            removeAttribute(k) { delete this.attrs[k]; },
+            appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+            removeChild(child) { this.children = this.children.filter((c) => c !== child); return child; },
+            get firstChild() { return this.children[0] || null; },
+        };
+        return n;
+    };
+    const doc = { createElementNS: (_ns, tag) => makeNode(tag) };
+    const oldTitle = makeNode('g'); oldTitle.setAttribute('id', 'title');
+    const oldLegend = makeNode('g'); oldLegend.setAttribute('id', 'legend');
+    const root = makeNode('svg');
+    root.ownerDocument = doc;
+    root.setAttribute('viewBox', '0 0 1000 600');
+    let extrasLayer = null;
+    root.querySelector = (sel) => (sel === '.scheme-sheet-extras' ? extrasLayer : null);
+    const baseAppend = root.appendChild.bind(root);
+    root.appendChild = (child) => {
+        if (child.classes && child.classes.includes('scheme-sheet-extras')) extrasLayer = child;
+        return baseAppend(child);
+    };
+    root.querySelectorAll = (sel) => {
+        if (sel === '#title, #legend') return [oldTitle, oldLegend];
+        return [];
+    };
+    const layer = renderSheetExtras(root, { title: 'Ufa', subtitle: 'Tram', titleDx: 0.05, legendDy: -0.1 }, {
+        sheetWidth: 1000, sheetHeight: 600, fontSize: 13, fontFamily: 'Golos Text',
+        date: '26.12.2026', legendItems: [{ routeKey: 'Op||1', label: '1', color: '#0d6efd', modeText: 'Tram' }],
+    });
+    assert.ok(layer && layer.classes.includes('scheme-sheet-extras'), 'extras layer is added');
+    assert.equal(oldTitle.getAttribute('display'), 'none', 'old generated title is hidden');
+    assert.equal(oldLegend.getAttribute('display'), 'none', 'old generated legend is hidden');
+    const title = layer.children.find((c) => c.classes.includes('scheme-sheet-title'));
+    const legend = layer.children.find((c) => c.classes.includes('scheme-sheet-legend'));
+    assert.ok(title && legend, 'title block and legend groups exist');
+    const titleText = title.children.filter((c) => c.tagName === 'text').map((c) => c.textContent);
+    assert.deepEqual(titleText, ['Ufa', 'Tram', '26.12.2026'], 'title block shows title, subtitle and date');
+    const card = title.children[0];
+    assert.equal(card.getAttribute('fill'), '#ffffff', 'title card is opaque white');
+    assert.ok(Math.abs(Number(card.getAttribute('x')) - 66) < 0.01, 'title offset uses the sheet width share');
+    const legendText = legend.children.filter((c) => c.tagName === 'text').map((c) => c.textContent);
+    assert.deepEqual(legendText, ['1 · Tram'], 'legend shows route label and mode');
+    const swatch = legend.children.find((c) => c.tagName === 'rect' && c.getAttribute('fill') === '#0d6efd');
+    assert.ok(swatch, 'legend row has a route colour swatch');
+    // Hidden extras are not drawn.
+    renderSheetExtras(root, { showTitle: false, showLegend: false }, { sheetWidth: 1000, sheetHeight: 600, legendItems: [{ label: '1', color: '#0d6efd' }] });
+    assert.equal(layer.children.length, 0, 'showTitle/showLegend false leave no cards');
+    return 'title, subtitle, date, legend row, opaque cards, offsets and hiding';
+});
+
+check('scheme editor: geographic end-stop rows read data-end-routes', () => {
+    const marker = {
+        attrs: { 'data-stop-id': 'G', 'data-end-routes': JSON.stringify(['Op||1', 'Op||2', 'Op||1']) },
+        getAttribute(k) { return this.attrs[k] == null ? null : String(this.attrs[k]); },
+        querySelectorAll: () => [],
+    };
+    const root = {
+        querySelectorAll: (sel) => (sel === '.scheme-stop, .metro-stop' ? [marker] : []),
+        querySelector: () => null,
+    };
+    assert.deepEqual(endStopRouteIds(root, 'G'), ['Op||1', 'Op||2'], 'unique route keys come from the geographic marker');
+    return 'geographic markers list their ending routes';
+});
+
+check('scheme editor: sheetOverflowElements reports visible items outside the sheet', () => {
+    const el = (box, attrs = {}, classes = []) => ({
+        tagName: 'rect', attrs, classes, parentNode: null,
+        getAttribute(k) { return this.attrs[k] == null ? null : String(this.attrs[k]); },
+        getBBox() { return box; },
+    });
+    const inside = el({ x: 10, y: 10, width: 50, height: 20 }, {}, ['scheme-end-stop-card']);
+    const hanging = el({ x: 950, y: 10, width: 100, height: 20 }, { class: 'scheme-end-stop-card' });
+    const hidden = el({ x: 900, y: 900, width: 10, height: 10 }, { display: 'none' }, ['scheme-end-stop-card']);
+    const background = el({ x: -50, y: -50, width: 2000, height: 2000 }, { id: 'background' });
+    background.id = 'background';
+    background.matches = (sel) => sel.includes('#background');
+    const skip = el({ x: 2000, y: 2000, width: 10, height: 10 }, {}, ['metro-waypoint']);
+    skip.matches = (sel) => sel.includes('.metro-waypoint');
+    const root = {
+        querySelectorAll: (sel) => (sel.includes('path') ? [inside, hanging, hidden, background, skip] : []),
+    };
+    const out = sheetOverflowElements(root, { x: 0, y: 0, width: 1000, height: 600 });
+    assert.equal(out.length, 1, 'only the visible item outside the sheet is reported');
+    assert.equal(out[0].x, 950, 'reported item keeps its box');
+    assert.deepEqual(sheetOverflowElements(root, { x: 0, y: 0, width: 1200, height: 600 }), [], 'a wider sheet has no overflow');
+    return 'inside, hidden, background and waypoint elements are skipped; outside items are reported';
 });
 
 console.log(`\nschemes: ${passed} checks passed${process.exitCode ? ' (with failures above)' : ''}`);

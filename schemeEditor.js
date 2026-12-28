@@ -6,7 +6,7 @@
 // (for export), so what the user sees is what they download.
 
 import { sanitizeGeometryEdits, angleBetweenRays, segmentAngleFromHorizontalDeg, snapOctilinearPositions, capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
-import { sanitizeLineStyleState } from './schemeStyles.js';
+import { sanitizeLineStyleState, readableTextColor } from './schemeStyles.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -116,7 +116,80 @@ export function sanitizeEditorWorkEdits(raw) {
         lineStyles: sanitizeLineStyleState(edit.lineStyles),
         transferLinks: sanitizeTransferLinks(edit.transferLinks),
         directionArrows: sanitizeDirectionArrows(edit.directionArrows),
+        routePills: sanitizeRoutePills(edit.routePills),
+        endStopPills: sanitizeEndStopPills(edit.endStopPills),
+        endStopLists: sanitizeEndStopLists(edit.endStopLists),
+        sheetExtras: sanitizeSheetExtras(edit.sheetExtras),
     };
+}
+
+// Sparse sheet extras: only keys that differ from the default are stored, so
+// a selection can override the master cleanly.
+export function sanitizeSheetExtras(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    if (raw.showTitle === false) out.showTitle = false;
+    if (raw.showLegend === false) out.showLegend = false;
+    const title = String(raw.title == null ? '' : raw.title).trim().slice(0, 120);
+    const subtitle = String(raw.subtitle == null ? '' : raw.subtitle).trim().slice(0, 160);
+    if (title) out.title = title;
+    if (subtitle) out.subtitle = subtitle;
+    const legendDx = num(raw.legendDx), legendDy = num(raw.legendDy);
+    const titleDx = num(raw.titleDx), titleDy = num(raw.titleDy);
+    if (legendDx) out.legendDx = legendDx;
+    if (legendDy) out.legendDy = legendDy;
+    if (titleDx) out.titleDx = titleDx;
+    if (titleDy) out.titleDy = titleDy;
+    return out;
+}
+
+export function sheetExtrasState(raw) {
+    const extra = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+        showTitle: extra.showTitle !== false,
+        showLegend: extra.showLegend !== false,
+        title: String(extra.title || '').trim(),
+        subtitle: String(extra.subtitle || '').trim(),
+        legendDx: num(extra.legendDx),
+        legendDy: num(extra.legendDy),
+        titleDx: num(extra.titleDx),
+        titleDy: num(extra.titleDy),
+    };
+}
+
+// Per-end-stop pill group offset from its default place near the stop marker.
+// Stored as shares of the sheet width, like marker edits.
+export function sanitizeEndStopPills(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [key, value] of Object.entries(raw)) {
+        if (!key || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const dx = num(value.dx);
+        const dy = num(value.dy);
+        if (!dx && !dy) continue;
+        out[String(key)] = { dx, dy };
+    }
+    return out;
+}
+
+// A table linked to an end-stop. The position is the table centre relative to
+// the stop centroid, as a share of the sheet width. One table per stop.
+export function sanitizeEndStopLists(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const byStop = new Map();
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const stopId = String(item.stopId == null ? '' : item.stopId).trim();
+        if (!stopId) continue;
+        const id = String(item.id || '').trim() || `endstop:${stopId}`;
+        byStop.set(stopId, {
+            id,
+            stopId,
+            dx: num(item.dx),
+            dy: num(item.dy),
+        });
+    }
+    return [...byStop.values()];
 }
 
 // Portable editor work for one scheme. Export on one device and import on
@@ -288,6 +361,720 @@ export function renderDirectionArrows(root, marks = []) {
         layer.appendChild(g);
     }
     return layer;
+}
+
+// Mid-route number pills: manually placed route-number pills that sit on one
+// route line, parallel to it. Each pill stores the route, the line it belongs
+// to, the fraction along that line and a fallback point/angle. The pill shape
+// follows the route mode: bus and other modes use a rounded pill, trolleybus a
+// stretched hexagon, tram a plain rectangle. Default fill is white with a thin
+// black outline; the text uses the route colour and the scheme font.
+export const ROUTE_PILL_SHAPES = ['pill', 'hexagon', 'rectangle'];
+
+export function routePillShapeForMode(mode) {
+    const id = String(mode == null ? '' : mode).trim().toLowerCase();
+    if (id === 'trolleybus') return 'hexagon';
+    if (id === 'tram') return 'rectangle';
+    return 'pill';
+}
+
+function clampFraction(value, fallback = 0.5) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(0, Math.min(1, n));
+}
+
+function readableLineAngleDeg(deg) {
+    const n = Number(deg);
+    if (!Number.isFinite(n)) return 0;
+    let d = ((n % 180) + 180) % 180;
+    if (d > 90) d -= 180;
+    return d;
+}
+
+export function sanitizeRoutePills(raw) {
+    const list = Array.isArray(raw) ? raw : [];
+    const byId = new Map();
+    for (const item of list) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const routeId = String(item.routeId == null ? '' : item.routeId).trim();
+        if (!routeId) continue;
+        const x = Number(item.x), y = Number(item.y);
+        const angle = Number(item.angle);
+        const id = String(item.id || '').trim() || `${routeId}@${String(item.edgeId || '')}:${clampFraction(item.t)}`;
+        const pill = {
+            id,
+            routeId,
+            edgeId: String(item.edgeId == null ? '' : item.edgeId),
+            baseEdgeId: String(item.baseEdgeId == null ? '' : item.baseEdgeId),
+            from: String(item.from == null ? '' : item.from),
+            to: String(item.to == null ? '' : item.to),
+            t: clampFraction(item.t),
+            x: Number.isFinite(x) ? x : 0,
+            y: Number.isFinite(y) ? y : 0,
+            angle: Number.isFinite(angle) ? readableLineAngleDeg(angle) : 0,
+        };
+        byId.set(id, pill);
+    }
+    return [...byId.values()];
+}
+
+// Point and readable angle at a fraction (0..1) of a polyline's length.
+export function routePillPointAtFraction(points, fraction) {
+    const pts = Array.isArray(points) ? points.filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) : [];
+    if (pts.length < 2) return null;
+    const lens = [];
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(Number(pts[i + 1].x) - Number(pts[i].x), Number(pts[i + 1].y) - Number(pts[i].y));
+        lens.push(len);
+        total += len;
+    }
+    if (!(total > 1e-9)) return null;
+    const f = clampFraction(fraction);
+    let target = total * f;
+    let idx = lens.length - 1;
+    for (let i = 0; i < lens.length; i++) {
+        if (target <= lens[i] + 1e-9) { idx = i; break; }
+        target -= lens[i];
+    }
+    const a = pts[idx], b = pts[idx + 1];
+    const segLen = lens[idx] || 0;
+    const u = segLen > 1e-9 ? Math.max(0, Math.min(1, target / segLen)) : 0;
+    const x = Number(a.x) + (Number(b.x) - Number(a.x)) * u;
+    const y = Number(a.y) + (Number(b.y) - Number(a.y)) * u;
+    const angle = Math.atan2(Number(b.y) - Number(a.y), Number(b.x) - Number(a.x)) * 180 / Math.PI;
+    return { x, y, angle: readableLineAngleDeg(angle), t: f };
+}
+
+// Fraction along a polyline from an editor nearest-point hit ({ segment, t }).
+export function routePillFractionFromNearest(points, nearest) {
+    const pts = Array.isArray(points) ? points.filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))) : [];
+    if (pts.length < 2 || !nearest) return 0.5;
+    const lens = [];
+    let total = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(Number(pts[i + 1].x) - Number(pts[i].x), Number(pts[i + 1].y) - Number(pts[i].y));
+        lens.push(len);
+        total += len;
+    }
+    if (!(total > 1e-9)) return 0.5;
+    const seg = Math.max(0, Math.min(lens.length - 1, Math.round(Number(nearest.segment) || 0)));
+    let before = 0;
+    for (let i = 0; i < seg; i++) before += lens[i];
+    const within = seg < lens.length ? lens[seg] * clampFraction(nearest.t) : 0;
+    return clampFraction((before + within) / total);
+}
+
+// Build one stored pill from a clicked route line and the nearest-point hit.
+export function routePillFromEdgeHit(el, nearest, id) {
+    if (!el || typeof el.getAttribute !== 'function' || !nearest) return null;
+    const routeId = String(el.getAttribute('data-route-id') || '').trim();
+    if (!routeId) return null;
+    const pts = parsePolylinePoints(el);
+    const t = routePillFractionFromNearest(pts, nearest);
+    const point = routePillPointAtFraction(pts, t);
+    if (!point) return null;
+    return sanitizeRoutePills([{
+        id: id || `pill_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        routeId,
+        edgeId: String(el.getAttribute('data-edge-id') || ''),
+        baseEdgeId: String(el.getAttribute('data-base-edge-id') || ''),
+        from: String(el.getAttribute('data-from') || ''),
+        to: String(el.getAttribute('data-to') || ''),
+        t: point.t,
+        x: point.x,
+        y: point.y,
+        angle: point.angle,
+    }])[0] || null;
+}
+
+// Pure pill outline points for a shape. Returns a point list for a hexagon and
+// null for the rect shapes (the caller builds their rect element).
+export function routePillOutline(shape, width, height) {
+    const w = Math.max(1, Number(width) || 1);
+    const h = Math.max(1, Number(height) || 1);
+    const kind = ROUTE_PILL_SHAPES.includes(shape) ? shape : 'pill';
+    if (kind !== 'hexagon') return null;
+    const cut = Math.min(h * 0.5, w * 0.3);
+    const hw = w / 2, hh = h / 2;
+    return [
+        { x: -hw + cut, y: -hh },
+        { x: hw - cut, y: -hh },
+        { x: hw, y: 0 },
+        { x: hw - cut, y: hh },
+        { x: -hw + cut, y: hh },
+        { x: -hw, y: 0 },
+    ];
+}
+
+export function routePillSize(label, fontSize = 13) {
+    const fs = Number.isFinite(Number(fontSize)) && Number(fontSize) > 0 ? Number(fontSize) : 13;
+    const height = Math.max(11, Math.round(fs * 0.95));
+    const pillFontSize = Math.max(8, Math.round(fs * 0.72));
+    const text = String(label == null ? '' : label);
+    const width = Math.max(height + 2, 8 + text.length * pillFontSize * 0.62);
+    return { width, height, fontSize: pillFontSize };
+}
+
+function routePillLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-route-pills');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-route-pills');
+    const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
+    if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+        anchor.parentNode.insertBefore(layer, anchor);
+    } else if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+    } else {
+        return null;
+    }
+    return layer;
+}
+
+// Draw the mid-route number pills. A pill follows its route line when the line
+// moves: its centre and angle come from the current polyline at the stored
+// fraction, and the stored point is the fallback when the line is gone.
+export function renderRoutePills(root, pills = [], options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = routePillLayerFor(root);
+    if (!layer) return null;
+    const clean = sanitizeRoutePills(pills);
+    if (!clean.length) return layer;
+    const polylines = [...root.querySelectorAll('polyline.metro-edge')];
+    const resolve = options && typeof options.resolveRoute === 'function' ? options.resolveRoute : null;
+    const fontSize = options && options.fontSize != null ? options.fontSize : 13;
+    const fontFamily = options && options.fontFamily ? String(options.fontFamily) : '';
+    const fill = options && options.fill ? String(options.fill) : '#ffffff';
+    const stroke = options && options.stroke ? String(options.stroke) : '#000000';
+    const strokeWidth = options && options.strokeWidth != null ? String(options.strokeWidth) : '1';
+    const doc = root.ownerDocument || document;
+    // A pill belongs to the exact segment that was clicked. If that segment
+    // line is gone, keep the pill at its stored point instead of jumping to
+    // another segment of the same route.
+    const findLine = (pill) => {
+        const lines = polylines.filter((el) => String(el.getAttribute('data-route-id') || '') === pill.routeId);
+        if (!lines.length) return null;
+        if (pill.edgeId) return lines.find((el) => String(el.getAttribute('data-edge-id') || '') === pill.edgeId) || null;
+        if (pill.baseEdgeId) return lines.find((el) => String(el.getAttribute('data-base-edge-id') || '') === pill.baseEdgeId) || null;
+        return lines.find((el) => pill.from && pill.to && ((String(el.getAttribute('data-from') || '') === pill.from && String(el.getAttribute('data-to') || '') === pill.to)
+            || (String(el.getAttribute('data-from') || '') === pill.to && String(el.getAttribute('data-to') || '') === pill.from))) || null;
+    };
+    for (const pill of clean) {
+        const info = (resolve && resolve(pill.routeId)) || {};
+        const label = String(info.label == null ? pill.routeId : info.label);
+        const color = info.color && String(info.color).trim() ? String(info.color) : '#0d6efd';
+        const mode = info.mode == null ? 'bus' : info.mode;
+        const shape = routePillShapeForMode(mode);
+        const el = findLine(pill);
+        const point = el ? routePillPointAtFraction(parsePolylinePoints(el), pill.t) : null;
+        const x = point ? point.x : pill.x;
+        const y = point ? point.y : pill.y;
+        const angle = point ? point.angle : pill.angle;
+        const size = routePillSize(label, fontSize);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-route-pill');
+        g.setAttribute('data-pill-id', pill.id);
+        g.setAttribute('data-route-id', pill.routeId);
+        g.setAttribute('data-mode', String(mode));
+        g.setAttribute('data-shape', shape);
+        g.setAttribute('transform', `translate(${fmt(x)} ${fmt(y)}) rotate(${fmt(angle)})`);
+        g.setAttribute('pointer-events', 'none');
+        let shapeEl;
+        if (shape === 'hexagon') {
+            shapeEl = doc.createElementNS(SVG_NS, 'polygon');
+            const pts = routePillOutline(shape, size.width, size.height) || [];
+            shapeEl.setAttribute('points', pts.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(' '));
+        } else {
+            shapeEl = doc.createElementNS(SVG_NS, 'rect');
+            shapeEl.setAttribute('x', fmt(-size.width / 2));
+            shapeEl.setAttribute('y', fmt(-size.height / 2));
+            shapeEl.setAttribute('width', fmt(size.width));
+            shapeEl.setAttribute('height', fmt(size.height));
+            shapeEl.setAttribute('rx', shape === 'pill' ? fmt(size.height / 2) : '0');
+        }
+        shapeEl.setAttribute('class', 'scheme-route-pill-shape');
+        shapeEl.setAttribute('fill', fill);
+        shapeEl.setAttribute('stroke', stroke);
+        shapeEl.setAttribute('stroke-width', strokeWidth);
+        g.appendChild(shapeEl);
+        const text = doc.createElementNS(SVG_NS, 'text');
+        text.setAttribute('class', 'scheme-route-pill-text');
+        text.setAttribute('x', '0');
+        text.setAttribute('y', fmt(size.fontSize * 0.36));
+        text.setAttribute('text-anchor', 'middle');
+        text.setAttribute('font-size', fmt(size.fontSize));
+        text.setAttribute('font-weight', '700');
+        if (fontFamily) text.setAttribute('font-family', fontFamily);
+        text.setAttribute('fill', color);
+        text.textContent = label;
+        g.appendChild(text);
+        layer.appendChild(g);
+    }
+    return layer;
+}
+
+const END_STOP_MODE_WORDS = {
+    bus: 'Bus', trolleybus: 'Trolleybus', tram: 'Tram',
+    railroad: 'Railroad', subway: 'Subway', ferry: 'Ferry',
+};
+
+function endStopLayerFor(root, className, beforeStations) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.' + className);
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', className);
+    layer.setAttribute('pointer-events', 'none');
+    if (beforeStations) {
+        const anchor = root.querySelector('.metro-stations') || root.querySelector('#stops') || null;
+        if (anchor && anchor.parentNode && typeof anchor.parentNode.insertBefore === 'function') {
+            anchor.parentNode.insertBefore(layer, anchor);
+            return layer;
+        }
+    }
+    if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+        return layer;
+    }
+    return null;
+}
+
+// Draw the end-stop route tables. Each table is linked to its end-stop centroid
+// by a gray pointer line. The pointer layer sits below the stop markers and the
+// table cards sit above them, so the line is hidden under the end-stop capsule
+// and under the table card.
+export function endStopRouteIds(root, stopKey) {
+    const marker = findMarker(root, stopKey);
+    if (!marker) return [];
+    const out = [];
+    if (typeof marker.querySelectorAll === 'function') {
+        for (const sq of marker.querySelectorAll('.metro-stop-square[data-route-id]')) {
+            const routeId = String(sq.getAttribute('data-route-id') || '').trim();
+            if (routeId && !out.includes(routeId)) out.push(routeId);
+        }
+    }
+    if (out.length) return out;
+    const raw = marker.getAttribute ? marker.getAttribute('data-end-routes') : '';
+    if (raw) {
+        try {
+            const list = JSON.parse(raw);
+            if (Array.isArray(list)) for (const id of list) {
+                const routeId = String(id || '').trim();
+                if (routeId && !out.includes(routeId)) out.push(routeId);
+            }
+        } catch (e) { /* not JSON */ }
+    }
+    return out;
+}
+
+export function renderEndStopLists(root, lists = [], options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const pointerLayer = endStopLayerFor(root, 'scheme-end-stop-pointers', true);
+    const tableLayer = endStopLayerFor(root, 'scheme-end-stop-lists', false);
+    if (!pointerLayer || !tableLayer) return null;
+    const clean = sanitizeEndStopLists(lists);
+    if (!clean.length) return tableLayer;
+    const sheetWidth = validSheetWidth(options.sheetWidth) || sheetWidthOf(root);
+    const centers = new Map(currentCenters(root).map((c) => [String(c.key), c]));
+    const resolve = options && typeof options.resolveRoute === 'function' ? options.resolveRoute : null;
+    const modeLabel = options && typeof options.modeLabel === 'function'
+        ? options.modeLabel : (mode) => END_STOP_MODE_WORDS[mode] || END_STOP_MODE_WORDS.bus;
+    const fontFamily = options && options.fontFamily ? String(options.fontFamily) : '';
+    const fontSize = options && options.fontSize != null ? Number(options.fontSize) : 13;
+    const doc = root.ownerDocument || document;
+    const pad = 8, colGap = 8, headerGap = 4;
+    const headFs = Math.max(11, Math.round(fontSize));
+    const rowFs = Math.max(9, Math.round(fontSize * 0.78));
+    const nameFs = Math.max(9, Math.round(fontSize * 0.85));
+    const rowH = Math.max(18, Math.round(fontSize * 1.45));
+    const headerH = Math.max(20, Math.round(fontSize * 1.55));
+    const textWidth = (text, fs) => String(text == null ? '' : text).length * fs * 0.58;
+    const setFontFamily = (el) => { if (fontFamily) el.setAttribute('font-family', fontFamily); };
+    for (const list of clean) {
+        const center = centers.get(String(list.stopId));
+        const marker = findMarker(root, list.stopId);
+        if (!center || !marker) continue;
+        const rows = [];
+        const seen = new Set();
+        for (const routeId of endStopRouteIds(root, list.stopId)) {
+            if (seen.has(routeId)) continue;
+            seen.add(routeId);
+            const info = (resolve && resolve(routeId)) || {};
+            const mode = info.mode == null ? 'bus' : String(info.mode);
+            const label = String(info.label == null ? routeId : info.label);
+            const color = info.color && String(info.color).trim() ? String(info.color) : '#0d6efd';
+            const size = routePillSize(label, fontSize);
+            rows.push({
+                routeId, mode, label, color, size,
+                name: String(info.name == null ? '' : info.name),
+                shape: routePillShapeForMode(mode),
+                modeText: String(modeLabel(mode) || END_STOP_MODE_WORDS[mode] || END_STOP_MODE_WORDS.bus),
+            });
+        }
+        if (!rows.length) continue;
+        const stopName = markerDisplayName(root, list.stopId) || String(list.stopId);
+        const modeW = Math.max(24, ...rows.map((r) => textWidth(r.modeText, rowFs)));
+        const pillW = Math.max(...rows.map((r) => r.size.width));
+        const nameW = Math.max(24, ...rows.map((r) => textWidth(r.name, nameFs)));
+        const columnsW = modeW + colGap + pillW + colGap + nameW;
+        const width = Math.max(110, pad * 2 + Math.max(columnsW, textWidth(stopName, headFs)));
+        const height = pad * 2 + headerH + headerGap + rows.length * rowH;
+        const cx = center.x + offsetPxFromShare(list.dx, sheetWidth);
+        const cy = center.y + offsetPxFromShare(list.dy, sheetWidth);
+        const pointer = doc.createElementNS(SVG_NS, 'line');
+        pointer.setAttribute('class', 'scheme-end-stop-pointer');
+        pointer.setAttribute('data-list-id', String(list.id));
+        pointer.setAttribute('data-stop-id', String(list.stopId));
+        pointer.setAttribute('x1', fmt(center.x));
+        pointer.setAttribute('y1', fmt(center.y));
+        pointer.setAttribute('x2', fmt(cx));
+        pointer.setAttribute('y2', fmt(cy));
+        pointer.setAttribute('stroke', '#868e96');
+        pointer.setAttribute('stroke-width', '1.5');
+        pointer.setAttribute('stroke-linecap', 'round');
+        pointer.setAttribute('pointer-events', 'none');
+        pointerLayer.appendChild(pointer);
+
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-end-stop-list');
+        g.setAttribute('data-list-id', list.id);
+        g.setAttribute('data-stop-id', String(list.stopId));
+        g.setAttribute('data-table-width', fmt(width));
+        g.setAttribute('data-table-height', fmt(height));
+        g.setAttribute('transform', `translate(${fmt(cx - width / 2)} ${fmt(cy - height / 2)})`);
+        g.setAttribute('pointer-events', 'none');
+        const card = doc.createElementNS(SVG_NS, 'rect');
+        card.setAttribute('class', 'scheme-end-stop-card');
+        card.setAttribute('x', '0');
+        card.setAttribute('y', '0');
+        card.setAttribute('width', fmt(width));
+        card.setAttribute('height', fmt(height));
+        card.setAttribute('rx', '8');
+        card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#495057');
+        card.setAttribute('stroke-width', '1.2');
+        g.appendChild(card);
+        const heading = doc.createElementNS(SVG_NS, 'text');
+        heading.setAttribute('class', 'scheme-end-stop-heading');
+        heading.setAttribute('x', fmt(pad));
+        heading.setAttribute('y', fmt(pad + headerH / 2 + headFs * 0.35));
+        heading.setAttribute('font-size', fmt(headFs));
+        heading.setAttribute('font-weight', '700');
+        heading.setAttribute('fill', '#212529');
+        setFontFamily(heading);
+        heading.textContent = stopName;
+        g.appendChild(heading);
+        const divider = doc.createElementNS(SVG_NS, 'line');
+        divider.setAttribute('class', 'scheme-end-stop-divider');
+        divider.setAttribute('x1', fmt(pad));
+        divider.setAttribute('x2', fmt(width - pad));
+        divider.setAttribute('y1', fmt(pad + headerH + headerGap / 2));
+        divider.setAttribute('y2', fmt(pad + headerH + headerGap / 2));
+        divider.setAttribute('stroke', '#dee2e6');
+        divider.setAttribute('stroke-width', '1');
+        g.appendChild(divider);
+        const rowTop = pad + headerH + headerGap;
+        rows.forEach((row, idx) => {
+            const rowMid = rowTop + idx * rowH + rowH / 2;
+            const modeText = doc.createElementNS(SVG_NS, 'text');
+            modeText.setAttribute('class', 'scheme-end-stop-mode');
+            modeText.setAttribute('data-mode', row.mode);
+            modeText.setAttribute('x', fmt(pad));
+            modeText.setAttribute('y', fmt(rowMid + rowFs * 0.35));
+            modeText.setAttribute('font-size', fmt(rowFs));
+            modeText.setAttribute('fill', '#495057');
+            setFontFamily(modeText);
+            modeText.textContent = row.modeText;
+            g.appendChild(modeText);
+            const pillLeft = pad + modeW + colGap + (pillW - row.size.width) / 2;
+            const pill = doc.createElementNS(SVG_NS, 'g');
+            pill.setAttribute('class', 'scheme-end-stop-number');
+            pill.setAttribute('data-route-id', row.routeId);
+            pill.setAttribute('data-mode', row.mode);
+            pill.setAttribute('data-shape', row.shape);
+            pill.setAttribute('transform', `translate(${fmt(pillLeft + row.size.width / 2)} ${fmt(rowMid)})`);
+            let shapeEl;
+            if (row.shape === 'hexagon') {
+                shapeEl = doc.createElementNS(SVG_NS, 'polygon');
+                const pts = routePillOutline(row.shape, row.size.width, row.size.height) || [];
+                shapeEl.setAttribute('points', pts.map((p) => `${fmt(p.x)},${fmt(p.y)}`).join(' '));
+            } else {
+                shapeEl = doc.createElementNS(SVG_NS, 'rect');
+                shapeEl.setAttribute('x', fmt(-row.size.width / 2));
+                shapeEl.setAttribute('y', fmt(-row.size.height / 2));
+                shapeEl.setAttribute('width', fmt(row.size.width));
+                shapeEl.setAttribute('height', fmt(row.size.height));
+                shapeEl.setAttribute('rx', row.shape === 'pill' ? fmt(row.size.height / 2) : '0');
+            }
+            shapeEl.setAttribute('class', 'scheme-end-stop-number-shape');
+            shapeEl.setAttribute('fill', row.color);
+            pill.appendChild(shapeEl);
+            const number = doc.createElementNS(SVG_NS, 'text');
+            number.setAttribute('class', 'scheme-end-stop-number-text');
+            number.setAttribute('x', '0');
+            number.setAttribute('y', fmt(row.size.fontSize * 0.36));
+            number.setAttribute('text-anchor', 'middle');
+            number.setAttribute('font-size', fmt(row.size.fontSize));
+            number.setAttribute('font-weight', '700');
+            number.setAttribute('fill', readableTextColor(row.color));
+            setFontFamily(number);
+            number.textContent = row.label;
+            pill.appendChild(number);
+            g.appendChild(pill);
+            const nameEl = doc.createElementNS(SVG_NS, 'text');
+            nameEl.setAttribute('class', 'scheme-end-stop-route-name');
+            nameEl.setAttribute('x', fmt(pad + modeW + colGap + pillW + colGap));
+            nameEl.setAttribute('y', fmt(rowMid + nameFs * 0.35));
+            nameEl.setAttribute('font-size', fmt(nameFs));
+            nameEl.setAttribute('fill', '#343a40');
+            setFontFamily(nameEl);
+            nameEl.textContent = row.name;
+            g.appendChild(nameEl);
+        });
+        tableLayer.appendChild(g);
+    }
+    return tableLayer;
+}
+
+function sheetExtrasLayerFor(root) {
+    if (!root || typeof root.querySelector !== 'function') return null;
+    let layer = root.querySelector('.scheme-sheet-extras');
+    if (layer) {
+        if (typeof layer.removeChild === 'function') {
+            while (layer.firstChild) layer.removeChild(layer.firstChild);
+        } else if (typeof layer.replaceChildren === 'function') {
+            layer.replaceChildren();
+        }
+        return layer;
+    }
+    const doc = root.ownerDocument || document;
+    if (!doc || typeof doc.createElementNS !== 'function') return null;
+    layer = doc.createElementNS(SVG_NS, 'g');
+    layer.setAttribute('class', 'scheme-sheet-extras');
+    layer.setAttribute('pointer-events', 'none');
+    if (typeof root.appendChild === 'function') {
+        root.appendChild(layer);
+        return layer;
+    }
+    return null;
+}
+
+function sheetHeightOf(root) {
+    if (!root || typeof root.getAttribute !== 'function') return 1;
+    const dataHeight = num(root.getAttribute('data-sheet-height'));
+    if (dataHeight > 0) return dataHeight;
+    const box = String(root.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    if (box.length >= 4 && Number.isFinite(box[3]) && box[3] > 0) return box[3];
+    const attr = num(root.getAttribute('height'));
+    return attr > 0 ? attr : sheetWidthOf(root);
+}
+
+// Draw the movable title block and legend on top of the scheme. Existing
+// generated title and legend are hidden so the sheet has one of each.
+export function renderSheetExtras(root, extras = {}, options = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return null;
+    const layer = sheetExtrasLayerFor(root);
+    if (!layer) return null;
+    for (const old of root.querySelectorAll('#title, #legend')) old.setAttribute('display', 'none');
+    const state = sheetExtrasState(extras);
+    const sheetWidth = validSheetWidth(options.sheetWidth) || sheetWidthOf(root);
+    const sheetHeight = validSheetWidth(options.sheetHeight) || sheetHeightOf(root);
+    const fontFamily = options.fontFamily ? String(options.fontFamily) : '';
+    const fontSize = options.fontSize != null ? Number(options.fontSize) : 13;
+    const doc = root.ownerDocument || document;
+    const setFont = (el) => { if (fontFamily) el.setAttribute('font-family', fontFamily); };
+    const textW = (text, fs) => String(text == null ? '' : text).length * fs * 0.58;
+    const titleText = state.title || String(options.title || '').trim();
+    const subtitleText = state.subtitle || String(options.subtitle || '').trim();
+    const dateText = String(options.date || '').trim();
+    if (state.showTitle && (titleText || subtitleText || dateText)) {
+        const pad = 9;
+        const headFs = Math.max(14, Math.round(fontSize * 1.15));
+        const subFs = Math.max(10, Math.round(fontSize * 0.82));
+        const lineH = Math.max(15, Math.round(fontSize * 1.25));
+        const lines = [];
+        if (subtitleText) lines.push({ text: subtitleText, fs: subFs, fill: '#495057', weight: '400' });
+        if (dateText) lines.push({ text: dateText, fs: subFs, fill: '#868e96', weight: '400' });
+        const width = Math.max(160, Math.min(sheetWidth - 32, Math.ceil(Math.max(textW(titleText, headFs), ...lines.map((l) => textW(l.text, l.fs)), 120)) + pad * 2));
+        const height = pad * 2 + headFs + lines.length * lineH;
+        const x = 16 + offsetPxFromShare(state.titleDx, sheetWidth);
+        const y = 16 + offsetPxFromShare(state.titleDy, sheetWidth);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-sheet-title');
+        g.setAttribute('data-sheet-extra', 'title');
+        g.setAttribute('pointer-events', 'none');
+        const card = doc.createElementNS(SVG_NS, 'rect');
+        card.setAttribute('x', fmt(x)); card.setAttribute('y', fmt(y));
+        card.setAttribute('width', fmt(width)); card.setAttribute('height', fmt(height));
+        card.setAttribute('rx', '6'); card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#495057'); card.setAttribute('stroke-width', '1.2');
+        g.appendChild(card);
+        const titleBaseline = y + pad + headFs * 0.82;
+        if (titleText) {
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('class', 'scheme-sheet-title-text');
+            t.setAttribute('x', fmt(x + pad)); t.setAttribute('y', fmt(titleBaseline));
+            t.setAttribute('font-size', fmt(headFs)); t.setAttribute('font-weight', '700');
+            t.setAttribute('fill', '#212529'); setFont(t); t.textContent = titleText;
+            g.appendChild(t);
+        }
+        const linesTop = y + pad + (titleText ? headFs + 2 : 0);
+        lines.forEach((line, i) => {
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('class', 'scheme-sheet-title-sub');
+            t.setAttribute('x', fmt(x + pad)); t.setAttribute('y', fmt(linesTop + i * lineH + line.fs * 0.82));
+            t.setAttribute('font-size', fmt(line.fs)); t.setAttribute('font-weight', line.weight);
+            t.setAttribute('fill', line.fill); setFont(t); t.textContent = line.text;
+            g.appendChild(t);
+        });
+        layer.appendChild(g);
+    }
+    const items = Array.isArray(options.legendItems) ? options.legendItems : [];
+    if (state.showLegend && items.length) {
+        const pad = 8, rowH = Math.max(16, Math.round(fontSize * 1.25)), swatchW = 18, swatchH = Math.max(5, Math.round(fontSize * 0.42)), gap = 8, colGap = 16;
+        const labels = items.map((it) => `${it.label || it.routeKey || ''}${it.modeText ? ` · ${it.modeText}` : ''}`);
+        const rowsPerCol = Math.min(10, items.length);
+        const columns = Math.max(1, Math.ceil(items.length / rowsPerCol));
+        const colW = swatchW + 6 + Math.max(60, ...labels.map((label) => textW(label, fontSize)));
+        const width = pad * 2 + columns * colW + (columns - 1) * colGap;
+        const rows = Math.ceil(items.length / columns);
+        const height = pad * 2 + rows * rowH;
+        const x = 16 + offsetPxFromShare(state.legendDx, sheetWidth);
+        const y = sheetHeight - height - 16 + offsetPxFromShare(state.legendDy, sheetWidth);
+        const g = doc.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'scheme-sheet-legend');
+        g.setAttribute('data-sheet-extra', 'legend');
+        g.setAttribute('pointer-events', 'none');
+        const card = doc.createElementNS(SVG_NS, 'rect');
+        card.setAttribute('x', fmt(x)); card.setAttribute('y', fmt(y));
+        card.setAttribute('width', fmt(width)); card.setAttribute('height', fmt(height));
+        card.setAttribute('rx', '6'); card.setAttribute('fill', '#ffffff');
+        card.setAttribute('stroke', '#adb5bd'); card.setAttribute('stroke-width', '1');
+        g.appendChild(card);
+        items.forEach((it, i) => {
+            const col = Math.floor(i / rows), row = i % rows;
+            const ix = x + pad + col * (colW + colGap);
+            const iy = y + pad + row * rowH + rowH / 2;
+            const sw = doc.createElementNS(SVG_NS, 'rect');
+            sw.setAttribute('x', fmt(ix)); sw.setAttribute('y', fmt(iy - swatchH / 2));
+            sw.setAttribute('width', String(swatchW)); sw.setAttribute('height', String(swatchH));
+            sw.setAttribute('rx', String(swatchH / 2)); sw.setAttribute('fill', it.color || '#0d6efd');
+            g.appendChild(sw);
+            const t = doc.createElementNS(SVG_NS, 'text');
+            t.setAttribute('x', fmt(ix + swatchW + 6)); t.setAttribute('y', fmt(iy + fontSize * 0.35));
+            t.setAttribute('font-size', fmt(fontSize)); t.setAttribute('fill', '#212529');
+            setFont(t); t.textContent = labels[i]; g.appendChild(t);
+        });
+        layer.appendChild(g);
+    }
+    return layer;
+}
+
+// Report visible export elements whose bounding box hangs outside the sheet.
+// Editor-only handles and the white background are ignored. In a browser this
+// uses live SVG bounding boxes, so strokes, text and transforms are included.
+export function sheetOverflowElements(root, bounds) {
+    if (!root || !bounds || typeof root.querySelectorAll !== 'function') return [];
+    const sheet = { x: Number(bounds.x) || 0, y: Number(bounds.y) || 0, w: Number(bounds.width) || 0, h: Number(bounds.height) || 0 };
+    if (!(sheet.w > 0) || !(sheet.h > 0)) return [];
+    const skipSelector = '.scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit, .metro-waypoint, defs, #background, #title, #legend';
+    const skipped = (el) => {
+        let cur = el;
+        while (cur) {
+            if (typeof cur.matches === 'function') { try { if (cur.matches(skipSelector)) return true; } catch (e) { /* ignore */ } }
+            cur = cur.parentNode;
+        }
+        return false;
+    };
+    const tolerance = 0.5;
+    const out = [];
+    let inv = null;
+    if (typeof root.getScreenCTM === 'function') {
+        try {
+            const ctm = root.getScreenCTM();
+            if (ctm && typeof ctm.inverse === 'function') inv = ctm.inverse();
+        } catch (e) { /* fall back to getBBox */ }
+    }
+    const screenBox = (el) => {
+        if (!inv || typeof el.getBoundingClientRect !== 'function') return null;
+        const r = el.getBoundingClientRect();
+        if (!r || (!(r.width > 0) && !(r.height > 0))) return { x: 0, y: 0, width: 0, height: 0 };
+        const corners = [[r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const [px, py] of corners) {
+            const x = inv.a * px + inv.c * py + inv.e;
+            const y = inv.b * px + inv.d * py + inv.f;
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+        return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+    };
+    for (const el of root.querySelectorAll('path, polyline, polygon, rect, circle, line, text, image, use')) {
+        if (skipped(el)) continue;
+        if (el.getAttribute) {
+            if (String(el.getAttribute('visibility') || '') === 'hidden' || String(el.getAttribute('display') || '') === 'none') continue;
+        }
+        let b = screenBox(el);
+        if (!b) {
+            if (typeof el.getBBox !== 'function') continue;
+            try { b = el.getBBox(); } catch (e) { continue; }
+        }
+        if (!b || (!(b.width > 0) && !(b.height > 0))) continue;
+        const x = Number(b.x) || 0, y = Number(b.y) || 0, w = Number(b.width) || 0, h = Number(b.height) || 0;
+        if (x >= sheet.x - tolerance && y >= sheet.y - tolerance
+            && x + w <= sheet.x + sheet.w + tolerance && y + h <= sheet.y + sheet.h + tolerance) continue;
+        out.push({
+            tag: String(el.tagName || '').toLowerCase(),
+            id: el.getAttribute ? String(el.getAttribute('id') || '') : '',
+            cls: el.getAttribute ? String(el.getAttribute('class') || '') : '',
+            x, y, width: w, height: h,
+            node: el,
+        });
+    }
+    return out;
+}
+
+// Measure overflow for export markup. The SVG is attached off-screen for the
+// synchronous measurement, so the save dialog can still open from the click.
+export function measureSvgOverflow(markup, width, height) {
+    if (typeof document === 'undefined' || typeof DOMParser === 'undefined') return [];
+    try {
+        const doc = new DOMParser().parseFromString(String(markup || ''), 'image/svg+xml');
+        const root = doc.documentElement;
+        if (!root || String(root.nodeName).toLowerCase() === 'parsererror') return [];
+        const host = document.createElement('div');
+        host.setAttribute('aria-hidden', 'true');
+        host.style.cssText = 'position:fixed;left:-100000px;top:-100000px;opacity:0;pointer-events:none;';
+        const svg = document.importNode(root, true);
+        host.appendChild(svg);
+        document.body.appendChild(host);
+        const out = sheetOverflowElements(svg, { x: 0, y: 0, width, height });
+        host.remove();
+        return out;
+    } catch (e) {
+        return [];
+    }
 }
 
 export const MARKER_GRID_PX = 8;
@@ -1183,34 +1970,46 @@ function shiftMetroEdges(root, edits, sheetWidth = 1) {
 // render; also used on the detached copy built for SVG/PNG export.
 export function applyEditsToSvg(root, edits = {}, options = {}) {
     if (!root || !edits || typeof edits !== 'object') return;
-    const entries = Object.entries(edits).filter(([, m]) => m && typeof m === 'object');
-    if (!entries.length) return;
     const opts = options && typeof options === 'object' ? options : {};
+    const markerEdits = edits && typeof edits === 'object' && !Array.isArray(edits) ? edits : {};
+    const endStopPills = sanitizeEndStopPills(opts.endStopPills);
+    const entries = new Map(Object.entries(markerEdits).filter(([, m]) => m && typeof m === 'object'));
+    for (const key of Object.keys(endStopPills)) if (!entries.has(key)) entries.set(key, {});
+    if (!entries.size) return;
     const explicitWidth = validSheetWidth(opts.sheetWidth);
     const sheetWidth = explicitWidth || sheetWidthOf(root);
     const centers = currentCenters(root);
     for (const [key, edit] of entries) {
         const el = findMarker(root, key);
         if (!el) continue;
-        if (el.classList) {
-            if (edit.autoPlaced) el.classList.add('edit-auto-placed');
-            else if (typeof el.classList.remove === 'function') el.classList.remove('edit-auto-placed');
+        const markerEdit = markerEdits[key] && typeof markerEdits[key] === 'object' ? markerEdits[key] : null;
+        if (markerEdit) {
+            if (el.classList) {
+                if (markerEdit.autoPlaced) el.classList.add('edit-auto-placed');
+                else if (typeof el.classList.remove === 'function') el.classList.remove('edit-auto-placed');
+            }
+            applyMarkerEdit(el, markerEdit, sheetWidth);
+            applyRouteMarkerShapes(el, markerEdit.markerShapes);
+            applyRouteMarkerRotations(el, markerEdit.markerRotations);
         }
-        const dx = offsetPxFromShare(edit.dx, sheetWidth);
-        const dy = offsetPxFromShare(edit.dy, sheetWidth);
-        applyMarkerEdit(el, edit, sheetWidth);
-        applyRouteMarkerShapes(el, edit.markerShapes);
-        applyRouteMarkerRotations(el, edit.markerRotations);
-        const labelDx = dx + num(edit.labelDx);
-        const labelDy = dy + num(edit.labelDy);
-        for (const label of matchingTextEls(root, key)) applyLabelTransform(label, labelDx, labelDy);
+        const dx = markerEdit ? offsetPxFromShare(markerEdit.dx, sheetWidth) : 0;
+        const dy = markerEdit ? offsetPxFromShare(markerEdit.dy, sheetWidth) : 0;
+        if (markerEdit) {
+            const labelDx = dx + num(markerEdit.labelDx);
+            const labelDy = dy + num(markerEdit.labelDy);
+            for (const label of matchingTextEls(root, key)) applyLabelTransform(label, labelDx, labelDy);
+        }
+        const pillEdit = endStopPills[key] || {};
+        const pillDx = dx + offsetPxFromShare(pillEdit.dx, sheetWidth);
+        const pillDy = dy + offsetPxFromShare(pillEdit.dy, sheetWidth);
         for (const pill of matchingPills(root, key)) {
-            if (dx || dy) pill.setAttribute('transform', `translate(${fmt(dx)} ${fmt(dy)})`);
+            if (pillDx || pillDy) pill.setAttribute('transform', `translate(${fmt(pillDx)} ${fmt(pillDy)})`);
+            else pill.removeAttribute('transform');
         }
     }
     syncCapsuleShapes(root);
-    shiftSchematicPaths(root, edits, centers, sheetWidth);
-    shiftMetroEdges(root, edits, sheetWidth);
+    shiftSchematicPaths(root, markerEdits, centers, sheetWidth);
+    shiftMetroEdges(root, markerEdits, sheetWidth);
 }
 
 function transferLayerFor(root) {
@@ -1548,7 +2347,9 @@ export function markerDisplayName(root, key) {
         const text = (t.textContent || '').trim();
         if (text) return text;
     }
-    return String(key);
+    const marker = findMarker(root, key);
+    const stored = marker && marker.getAttribute ? String(marker.getAttribute('data-stop-name') || '').trim() : '';
+    return stored || String(key);
 }
 
 // Move one route marker to a slot inside its stop group. Dropping on an
@@ -1931,6 +2732,39 @@ export function renderAlignmentGuides(root, opts = {}) {
     root.appendChild(group);
 }
 
+export function clearLineAlignGuide(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const g of root.querySelectorAll('.scheme-line-align-guides')) g.remove();
+}
+
+// Blue guide along another line when a dragged point snaps onto its position.
+export function renderLineAlignmentGuide(root, opts = {}) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    clearLineAlignGuide(root);
+    const point = opts.point;
+    const line = opts.line;
+    const px = Number(point && point.x), py = Number(point && point.y);
+    const ux = Number(line && line.unit && line.unit.x), uy = Number(line && line.unit && line.unit.y);
+    if (![px, py, ux, uy].every(Number.isFinite) || Math.hypot(ux, uy) < 1e-9) return;
+    const doc = root.ownerDocument || document;
+    const vb = viewBoxRect(root);
+    const cx = vb.x + vb.w / 2, cy = vb.y + vb.h / 2;
+    const t = (cx - px) * ux + (cy - py) * uy;
+    const ox = px + ux * t, oy = py + uy * t;
+    const span = Math.hypot(vb.w, vb.h) || 1000;
+    const group = doc.createElementNS(SVG_NS, 'g');
+    group.setAttribute('class', 'scheme-line-align-guides');
+    group.setAttribute('pointer-events', 'none');
+    const guide = doc.createElementNS(SVG_NS, 'line');
+    guide.setAttribute('class', 'scheme-line-align-guide');
+    guide.setAttribute('x1', fmt(ox - ux * span));
+    guide.setAttribute('y1', fmt(oy - uy * span));
+    guide.setAttribute('x2', fmt(ox + ux * span));
+    guide.setAttribute('y2', fmt(oy + uy * span));
+    group.appendChild(guide);
+    root.appendChild(group);
+}
+
 export function clearAngleAlignGuide(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const g of root.querySelectorAll('.scheme-angle-align-guides')) g.remove();
@@ -1979,5 +2813,5 @@ export function renderAngleAlignGuide(root, opts = {}) {
 export function clearDragGuides(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     for (const el of root.querySelectorAll('[data-guide-pair]')) el.removeAttribute?.('data-guide-pair');
-    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides')) g.remove();
+    for (const g of root.querySelectorAll('.scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides')) g.remove();
 }

@@ -473,3 +473,483 @@ export function buildDutyTimeline(duty, options = {}) {
         draftTotals: totalsOf(draftOut)
     };
 }
+
+// ── Time–stop diagram ───────────────────────────────────────────────
+// The same duty, drawn in the reference stringline orientation: TIME runs LEFT TO RIGHT and the
+// route's stops run TOP TO BOTTOM in ROUTE ORDER (never by distance). Each run is a polyline
+// through the stops it calls at; a stand is a horizontal hold along one stop's row. The vertical
+// axis is the order of calls, not distance on the ground. Geometry only, like the bar above:
+// no DOM, no second plan.
+
+function diagramStopName(id, stopName) {
+    const key = String(id == null ? '' : id);
+    if (!key) return '';
+    if (typeof stopName !== 'function') return key;
+    try {
+        const named = stopName(key);
+        return named ? String(named) : key;
+    } catch (_) {
+        return key;
+    }
+}
+
+function diagramTickStep(duration) {
+    const span = Math.max(1, duration);
+    if (span <= 90) return 10;
+    if (span <= 200) return 15;
+    if (span <= 420) return 30;
+    if (span <= 1200) return 60;
+    return 120;
+}
+
+function finishTimeStopDiagram(baseStops, lanes, options = {}) {
+    const stopName = options.stopName;
+    const isWaypoint = typeof options.isWaypoint === 'function' ? options.isWaypoint : () => false;
+    const stops = [];
+    // Every stop owns one row (`diagramStopOrderFromSequence`). A waypoint is a shape point on the
+    // route, not a stop the timetable keeps, so it gets no row.
+    const stopIndex = new Map();
+    const addStop = (id) => {
+        const key = String(id == null ? '' : id);
+        if (!key || stopIndex.has(key) || isWaypoint(key)) return;
+        stopIndex.set(key, stops.length);
+        stops.push({ id: key, name: diagramStopName(key, stopName), index: stops.length });
+    };
+    (Array.isArray(baseStops) ? baseStops : []).forEach((entry) => {
+        addStop(entry && typeof entry === 'object' ? entry.id : entry);
+    });
+    const laneNames = Object.keys(lanes || {});
+    for (const laneName of laneNames) {
+        const lane = lanes[laneName];
+        for (const run of lane.runs) for (const point of run.points) addStop(point.stopId);
+        for (const hold of lane.holds) addStop(hold.stopId);
+    }
+    let rawMin = Infinity;
+    let rawMax = -Infinity;
+    for (const laneName of laneNames) {
+        const lane = lanes[laneName];
+        lane.runs = lane.runs.filter(run => Array.isArray(run.points) && run.points.length >= 2);
+        for (const run of lane.runs) {
+            // A waypoint also loses its point, so the line runs straight from the stop before it to
+            // the stop after it instead of bending to a row it does not have.
+            run.points = run.points.filter((point) => !isWaypoint(String(point && point.stopId == null ? '' : point.stopId)));
+        }
+        lane.runs = lane.runs.filter(run => run.points.length >= 2);
+        for (const run of lane.runs) {
+            for (const point of run.points) {
+                point.stopId = String(point.stopId == null ? '' : point.stopId);
+                point.stopIndex = stopIndex.get(point.stopId);
+                point.minute = num(point.minute);
+                if (point.minute < rawMin) rawMin = point.minute;
+                if (point.minute > rawMax) rawMax = point.minute;
+            }
+            if (run.start == null) run.start = run.points[0].minute;
+            if (run.end == null) run.end = run.points[run.points.length - 1].minute;
+        }
+        lane.holds = lane.holds.filter((hold) => {
+            hold.stopId = String(hold.stopId == null ? '' : hold.stopId);
+            if (!hold.stopId || !stopIndex.has(hold.stopId)) return false;
+            hold.start = num(hold.start);
+            hold.end = num(hold.end);
+            return hold.end > hold.start;
+        });
+        for (const hold of lane.holds) {
+            hold.stopIndex = stopIndex.get(hold.stopId);
+            if (hold.start < rawMin) rawMin = hold.start;
+            if (hold.end > rawMax) rawMax = hold.end;
+        }
+    }
+    if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
+        return { stops, start: 0, end: 60, ticks: [0, 60], lanes };
+    }
+    if (!(rawMax > rawMin)) rawMax = rawMin + 1;
+    const step = diagramTickStep(rawMax - rawMin);
+    const start = Math.floor(rawMin / step) * step;
+    let end = Math.ceil(rawMax / step) * step;
+    if (!(end > start)) end = start + step;
+    const ticks = [];
+    for (let minute = start; minute <= end + 1e-9; minute += step) ticks.push(Math.round(minute));
+    return { stops, start, end, ticks, lanes };
+}
+
+/**
+ * Turn a route's stop sequence and end-stop ids into the diagram's top-to-bottom row order.
+ *
+ * Every stop keeps ONE row, arranged so no leg of a trip ever moves backwards:
+ *   * a one-way route (last stop differs from the first) keeps its unique stops in travel order;
+ *   * a route that comes back to its first stop puts the stop at stopRefs 1 and n on the top row,
+ *     and the OTHER end stop on the bottom row. If there is no other declared end stop (the route
+ *     has only that one end stop, or is a circle loop with none), the stop halfway along the list
+ *     is the bottom bound;
+ *   * below the top the rows alternate: the first outbound stop after the top (stopRefs 2), then
+ *     the last return stop before the shared stop (stopRefs n-1), then stopRefs 3, then n-2, and
+ *     so on. A leg's line thus skips the rows that belong to the other leg, but never turns round.
+ * When one leg has more stops than the other, its extra stops follow in travel order next to the
+ * bottom end stop, so the line stays monotone: outbound only moves down and return only moves up.
+ * Waypoints are not listed at all: `diagramStopOrder` drops them before this function sees them.
+ */
+export function diagramStopOrderFromSequence(sequence, endIds = []) {
+    const raw = (Array.isArray(sequence) ? sequence : [])
+        .map(id => String(id == null ? '' : id)).filter(Boolean);
+    // Two identical stop refs in a row are one call at that stop.
+    const seq = [];
+    for (const id of raw) if (!seq.length || seq[seq.length - 1] !== id) seq.push(id);
+    const unique = [];
+    const seen = new Set();
+    for (const id of seq) if (!seen.has(id)) { seen.add(id); unique.push(id); }
+    if (unique.length <= 2) return unique;
+    // A one-way route never turns round: travel order is already monotone.
+    if (seq[0] !== seq[seq.length - 1]) return unique;
+    // Closed route: shared start/finish stop at the top, the turnaround stop at the bottom.
+    const shared = seq[0];
+    const ends = (Array.isArray(endIds) ? endIds : [])
+        .map(id => String(id == null ? '' : id)).filter(Boolean);
+    let turnAt = -1;
+    for (const id of ends) {
+        if (id === shared) continue;
+        const at = seq.indexOf(id);
+        if (at > 0 && at < seq.length - 1) { turnAt = at; break; }
+    }
+    // No other declared end stop: the stop halfway along the list is the bottom bound.
+    if (turnAt < 0) turnAt = Math.floor((seq.length - 1) / 2);
+    const outMid = seq.slice(1, turnAt);
+    const retMid = seq.slice(turnAt + 1, seq.length - 1);
+    const retRev = retMid.slice().reverse();
+    const rows = [];
+    const placed = new Set();
+    const add = (id) => {
+        if (id && !placed.has(id)) { placed.add(id); rows.push(id); }
+    };
+    add(shared);
+    const pairs = Math.max(outMid.length, retRev.length);
+    for (let k = 0; k < pairs; k++) {
+        if (k < outMid.length) add(outMid[k]);
+        if (k < retRev.length) add(retRev[k]);
+    }
+    add(seq[turnAt]);
+    // Safety net: a stop that a repeated id hid in the middle still gets its row.
+    for (const id of unique) add(id);
+    return rows;
+}
+
+/** The diagram row order for a route object, read from its stopRefs and end-stop marks.
+ * `isWaypoint` (optional) names the route's shape points: those refs get no row. */
+export function diagramStopOrder(route, isWaypoint = null) {
+    const skip = typeof isWaypoint === 'function' ? isWaypoint : () => false;
+    const refs = Array.isArray(route && route.stopRefs) ? route.stopRefs : [];
+    const sequence = [];
+    const endIds = [];
+    const seenEnd = new Set();
+    for (const ref of refs) {
+        const id = ref && ref.id != null ? String(ref.id) : '';
+        if (!id || skip(id)) continue;
+        sequence.push(id);
+        if (ref.isEndStop && !seenEnd.has(id)) { seenEnd.add(id); endIds.push(id); }
+    }
+    return diagramStopOrderFromSequence(sequence, endIds);
+}
+
+function engineRunPoints(part, run, block, shift) {
+    const times = Array.isArray(run && run.stopTimes) ? run.stopTimes : [];
+    const fromId = String((part && part.fromStopId) || (block && block.fromStopId) || '');
+    const toId = String((part && part.toStopId) || (block && block.toStopId) || '');
+    const requestedFrom = Number.isFinite(Number(part && part.fromIndex)) ? Number(part.fromIndex) : 0;
+    const requestedTo = Number.isFinite(Number(part && part.toIndex)) ? Number(part.toIndex) : times.length - 1;
+    let slice = [];
+    if (times.length >= 2 && requestedFrom >= 0 && requestedTo > requestedFrom && requestedTo < times.length) {
+        const candidate = times.slice(requestedFrom, requestedTo + 1);
+        const firstOk = !fromId || String(candidate[0] && candidate[0].stopId) === fromId;
+        const lastOk = !toId || String(candidate[candidate.length - 1] && candidate[candidate.length - 1].stopId) === toId;
+        if (firstOk && lastOk) slice = candidate;
+    }
+    if (!slice.length && times.length >= 2) {
+        let startAt = fromId ? times.findIndex(entry => String(entry && entry.stopId) === fromId) : 0;
+        if (startAt < 0) startAt = 0;
+        let endAt = -1;
+        if (toId) {
+            for (let i = times.length - 1; i >= startAt; i--) {
+                if (String(times[i] && times[i].stopId) === toId) { endAt = i; break; }
+            }
+        }
+        if (endAt <= startAt) endAt = Math.min(times.length - 1, startAt + Math.max(1, requestedTo - requestedFrom));
+        if (endAt > startAt) slice = times.slice(startAt, endAt + 1);
+    }
+    if (slice.length >= 2) {
+        const points = [];
+        for (let i = 0; i < slice.length; i++) {
+            const entry = slice[i] || {};
+            const stopId = String(entry.stopId || '');
+            if (i === 0) {
+                points.push({ stopId, minute: block.start, kind: 'start' });
+            } else if (i === slice.length - 1) {
+                points.push({ stopId, minute: block.end, kind: 'end' });
+            } else {
+                const arrive = num(entry.arriveMinute, num(entry.departMinute));
+                const depart = entry.departMinute == null ? arrive : num(entry.departMinute, arrive);
+                points.push({ stopId, minute: arrive + shift, kind: 'arrive' });
+                if (depart > arrive) points.push({ stopId, minute: depart + shift, kind: 'dwell' });
+            }
+        }
+        return points;
+    }
+    return [
+        { stopId: fromId, minute: block.start, kind: 'start' },
+        { stopId: toId, minute: block.end, kind: 'end' }
+    ];
+}
+
+/**
+ * One engine duty -> a time–stop diagram model with the engine's lane and the planner's draft.
+ * `options` are buildDutyTimeline()'s options plus:
+ *   timeline   an already-built buildDutyTimeline() result (avoids building it twice);
+ *   stopName   (stopId) -> display name, read from the workspace by the caller;
+ *   titleFor   (kind, block, lane) -> tooltip text ('run' | 'hold', lane: 'engine' | 'draft').
+ *
+ * Returns { stops, start, end, ticks, lanes: { engine: { runs, holds }, draft: { runs, holds } } }.
+ * Both lanes share one time scale and one stop axis, so the draft can be read against the engine.
+ */
+export function buildTimeStopDiagram(duty, options = {}) {
+    const timeline = options.timeline || buildDutyTimeline(duty, options);
+    const route = options.route || null;
+    const titleFor = typeof options.titleFor === 'function' ? options.titleFor : null;
+    const parts = Array.isArray(duty && duty.parts) ? duty.parts.slice() : [];
+    const runsById = new Map();
+    const runList = options.runs instanceof Map ? [...options.runs.values()] : (Array.isArray(options.runs) ? options.runs : []);
+    for (const run of runList) if (run && run.id) runsById.set(String(run.id), run);
+    const baseStops = diagramStopOrder(route, options.isWaypoint);
+    const fallbackTitle = (kind, block, lane) => {
+        const text = block && block.label ? String(block.label) : '';
+        const span = block && block.spanText ? String(block.spanText) : '';
+        return [lane === 'draft' ? 'draft' : '', text, span].filter(Boolean).join(' · ');
+    };
+    const runTitle = (block, lane) => (titleFor ? titleFor('run', block, lane) : fallbackTitle('run', block, lane));
+    const holdTitle = (block, lane) => (titleFor ? titleFor('hold', block, lane) : fallbackTitle('hold', block, lane));
+
+    const laneOf = (blocks, lane) => {
+        const runBlocks = blocks.filter(block => block.kind === 'run');
+        const runs = [];
+        runBlocks.forEach((block, index) => {
+            const part = parts[index] || {};
+            const run = runsById.get(String(part.runId || block.runId || ''));
+            const partStart = num(part.startMinute, num(block.start));
+            const shift = num(block.start) - partStart;
+            const points = engineRunPoints(part, run, block, shift);
+            runs.push({
+                kind: 'run',
+                id: String(block.id || ('run:' + index)).replace(/^draft:/, ''),
+                runId: block.runId || null,
+                shortLabel: String(block.runId || ''),
+                colour: block.colour,
+                leg: block.leg,
+                trimmed: Boolean(block.trimmed),
+                garage: Boolean(block.garage),
+                start: num(block.start),
+                end: num(block.end),
+                minutes: num(block.minutes),
+                fromStopId: block.fromStopId || '',
+                toStopId: block.toStopId || '',
+                spanText: block.spanText || '',
+                pushedBy: num(block.pushedBy),
+                points,
+                title: runTitle(block, lane)
+            });
+        });
+        const holds = blocks.filter(block => block.kind !== 'run').map((block, index) => ({
+            kind: block.kind,
+            id: String(block.id || ('hold:' + index)).replace(/^draft:/, ''),
+            stopId: String(block.stopId || ''),
+            start: num(block.start),
+            end: num(block.end),
+            minutes: num(block.minutes),
+            requested: block.requested == null ? num(block.minutes) : num(block.requested),
+            colour: block.colour,
+            label: block.label || '',
+            inserted: Boolean(block.inserted),
+            fits: block.fits !== false,
+            manual: Boolean(block.manual),
+            title: holdTitle(block, lane)
+        }));
+        return { runs, holds };
+    };
+
+    const lanes = {
+        engine: laneOf(timeline.blocks, 'engine'),
+        draft: laneOf(timeline.draft.blocks, 'draft')
+    };
+    return finishTimeStopDiagram(baseStops, lanes, { stopName: options.stopName, isWaypoint: options.isWaypoint });
+}
+
+/**
+ * One hand-written (precise mode) duty -> a time–stop diagram model. The manual duty only stores
+ * its FROM/TO stops and clock times, so each run is a polyline through the route's stop order
+ * between those two calls; a stand is a horizontal hold on the stop where it happens.
+ * `options`: stops (route stop ids in order), firstId, lastId, stopName, titleFor(kind, item, i).
+ */
+export function buildManualTimeStopDiagram(geometry, options = {}) {
+    const runs = Array.isArray(geometry && geometry.runs) ? geometry.runs : [];
+    const gaps = Array.isArray(geometry && geometry.gaps) ? geometry.gaps : [];
+    const isWaypoint = typeof options.isWaypoint === 'function' ? options.isWaypoint : () => false;
+    const stops = Array.isArray(options.stops)
+        ? options.stops.map(id => String(id)).filter(id => id && !isWaypoint(id))
+        : [];
+    const firstId = String(options.firstId || stops[0] || '');
+    const lastId = String(options.lastId || stops[stops.length - 1] || '');
+    const titleFor = typeof options.titleFor === 'function' ? options.titleFor : () => '';
+    const colour = options.runColour || LEG_COLOURS.out;
+    // The display rows follow the same end-stop-aware order as the engine charts, while the line
+    // itself still passes through the route's real stop sequence between FROM and TO.
+    const displayStops = Array.isArray(options.displayStops)
+        ? options.displayStops.map(id => String(id))
+        : (Array.isArray(options.endStopIds) && options.endStopIds.length
+            ? diagramStopOrderFromSequence(stops, options.endStopIds)
+            : stops.map(id => String(id)));
+    // The manual duty stores only FROM, TO and two clock times. Its line still follows the route's
+    // stop order between those two calls (an out-and-back run D -> C -> B -> A on [A,B,C,D,C,B,A],
+    // or a loop D -> E -> F -> G -> A on [A,B,C,D,E,F,G,A]); intermediate minutes are interpolated
+    // along the way, never claimed to be a second timetable.
+    const fullOrder = stops.map(id => String(id));
+    const stopSequence = (fromId, toId) => {
+        const startAt = fullOrder.indexOf(fromId);
+        if (startAt < 0) return [fromId, toId];
+        let endAt = -1;
+        for (let i = fullOrder.length - 1; i > startAt; i--) {
+            if (fullOrder[i] === toId) { endAt = i; break; }
+        }
+        return endAt > startAt ? fullOrder.slice(startAt, endAt + 1) : [fromId, toId];
+    };
+    const diagramRuns = runs.map((run, index) => {
+        const fromId = String(run.from || firstId || '');
+        const toId = String(run.to || lastId || '');
+        const sequence = stopSequence(fromId, toId);
+        const startMinute = num(run.start);
+        const endMinute = num(run.end);
+        const points = sequence.map((stopId, i) => ({
+            stopId,
+            minute: i === 0 ? startMinute : (i === sequence.length - 1 ? endMinute : startMinute + (endMinute - startMinute) * (i / (sequence.length - 1))),
+            kind: i === 0 ? 'start' : (i === sequence.length - 1 ? 'end' : 'pass')
+        }));
+        return {
+            kind: 'run',
+            id: `run:${index}`,
+            shortLabel: String(index + 1),
+            colour,
+            start: startMinute,
+            end: endMinute,
+            minutes: num(run.minutes),
+            fromStopId: fromId,
+            toStopId: toId,
+            points,
+            title: titleFor('run', run, index)
+        };
+    });
+    const holds = [];
+    gaps.forEach((gap, index) => {
+        const prev = runs[index];
+        const next = runs[index + 1];
+        if (!prev || !next) return;
+        const overlap = gap.level === 'bad' || num(gap.minutes) < 0;
+        const stopId = String((overlap ? (next.from || firstId) : (prev.to || next.from || firstId)) || '');
+        const start = overlap ? Math.min(num(next.start), num(prev.end)) : num(prev.end);
+        const end = overlap ? Math.max(num(next.start), num(prev.end)) : num(next.start);
+        if (!stopId || !(end > start)) return;
+        const holdColour = overlap ? '#dc3545' : ((TIMELINE_KIND[gap.kind] && TIMELINE_KIND[gap.kind].colour) || TIMELINE_KIND.stand.colour);
+        holds.push({
+            kind: overlap ? 'overlap' : gap.kind,
+            id: `hold:${index}`,
+            stopId,
+            start,
+            end,
+            minutes: Math.abs(num(gap.minutes)),
+            colour: holdColour,
+            label: overlap ? 'overlap ' + Math.round(Math.abs(num(gap.minutes))) + ' min' : Math.round(num(gap.minutes)) + ' min',
+            title: titleFor('hold', gap, index)
+        });
+    });
+    return finishTimeStopDiagram(displayStops, { engine: { runs: diagramRuns, holds } }, { stopName: options.stopName, isWaypoint: options.isWaypoint });
+}
+
+// Duty colours on the complete schedule graph: a smooth hue wheel with a slow lightness and
+// saturation drift, so a busy day gets a different, readable colour for every duty instead of
+// cycling through a short list. The pill on every line repeats the duty id, so colour is a
+// reading aid, never the only way to tell two duties apart.
+export function dutyColour(index, total = 0) {
+    const i = Math.max(0, Math.floor(Number(index) || 0));
+    const count = Math.max(0, Math.floor(Number(total) || 0));
+    const step = count > 1 ? 360 / count : 24;
+    const hue = (i * step + 205) % 360;
+    const lightness = 34 + (i % 3) * 5;
+    const saturation = 58 + (i % 2) * 10;
+    return `hsl(${Math.round(hue)}, ${saturation}%, ${lightness}%)`;
+}
+
+export const DUTY_COLOURS = Object.freeze(Array.from({ length: 24 }, (_, i) => dutyColour(i, 24)));
+
+/**
+ * The complete schedule for one route -> one time–stop diagram with every duty's runs together.
+ * `report` is dutyReport()'s output (the same plan the Shifts tab shows); every revenue part of
+ * every duty becomes one line, coloured by duty, with `shortLabel` set to the duty id so the chart
+ * can put a small pill on the line. Garage movements are not passenger runs and stay out.
+ * `options`: route, stopName(id), titleFor(run) -> tooltip.
+ *
+ * Returns { stops, start, end, ticks, duties, lanes: { schedule: { runs, holds } } }.
+ */
+export function buildScheduleDiagram(report, options = {}) {
+    const route = options.route || null;
+    const duties = Array.isArray(report && report.duties) ? report.duties : [];
+    const runList = Array.isArray(report && report.runs) ? report.runs : [];
+    const runsById = new Map();
+    for (const run of runList) if (run && run.id) runsById.set(String(run.id), run);
+    const titleFor = typeof options.titleFor === 'function' ? options.titleFor : null;
+    const baseStops = diagramStopOrder(route, options.isWaypoint);
+    const runs = [];
+    const dutyLegend = [];
+    duties.forEach((duty, dutyIndex) => {
+        const colour = dutyColour(dutyIndex, duties.length);
+        const parts = Array.isArray(duty && duty.parts) ? duty.parts : [];
+        let runCount = 0;
+        let firstStart = Infinity;
+        let lastEnd = -Infinity;
+        parts.forEach((part, partIndex) => {
+            const run = runsById.get(String(part.runId || ''));
+            if ((run && run.garage === true) || part.garage === true) return;
+            const start = num(part.startMinute);
+            const end = num(part.endMinute);
+            const block = { start, end, fromStopId: part.fromStopId || '', toStopId: part.toStopId || '' };
+            const points = engineRunPoints(part, run, block, 0);
+            if (!points.length) return;
+            const entry = {
+                kind: 'run',
+                id: String(part.runId || ('run:' + (partIndex + 1))),
+                runId: part.runId || null,
+                dutyId: String(duty.id || ('D' + (dutyIndex + 1))),
+                dutyIndex,
+                shortLabel: String(duty.id || ('D' + (dutyIndex + 1))),
+                colour,
+                trimmed: Boolean(part.startTrimmed === true || part.endTrimmed === true
+                    || part.shortTurn === true || part.partial === true
+                    || (run && (run.startTrimmed === true || run.endTrimmed === true
+                        || run.shortTurn === true || run.partial === true))),
+                garage: false,
+                start,
+                end,
+                minutes: Math.max(0, end - start),
+                fromStopId: block.fromStopId,
+                toStopId: block.toStopId,
+                spanText: clockText(start) + '–' + clockText(end),
+                points,
+                title: ''
+            };
+            entry.title = titleFor ? titleFor(entry) : `${entry.dutyId} · ${entry.runId || entry.id} · ${entry.spanText}`;
+            runs.push(entry);
+            runCount += 1;
+            if (start < firstStart) firstStart = start;
+            if (end > lastEnd) lastEnd = end;
+        });
+        if (runCount > 0) {
+            dutyLegend.push({ id: String(duty.id || ('D' + (dutyIndex + 1))), colour, runs: runCount, start: firstStart, end: lastEnd });
+        }
+    });
+    const diagram = finishTimeStopDiagram(baseStops, { schedule: { runs, holds: [] } }, { stopName: options.stopName, isWaypoint: options.isWaypoint });
+    diagram.duties = dutyLegend;
+    return diagram;
+}

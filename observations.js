@@ -84,27 +84,36 @@ export function observationKey(opKeyOrRow, routeKey, legIndex, stopId, departure
     const row = (opKeyOrRow && typeof opKeyOrRow === 'object')
         ? opKeyOrRow
         : { opKey: opKeyOrRow, routeKey, legIndex, stopId, departureMin };
-    return [
+    const parts = [
         textField(row.opKey),
         textField(row.routeKey),
         wholeNumber(row.legIndex),
         textField(row.stopId),
         wholeNumber(row.departureMin)
-    ].join(OBSERVATION_SEPARATOR);
+    ];
+    const position = wholeNumber(row.stopPosition);
+    if (position !== null && position >= 0) parts.push(position);
+    return parts.join(OBSERVATION_SEPARATOR);
 }
 
 /** The identity a persisted key carries, or null when the key is not an observation key. */
 export function parseObservationKey(key) {
     if (typeof key !== 'string') return null;
     const parts = key.split(OBSERVATION_SEPARATOR);
-    if (parts.length !== 5) return null;
-    const [opKey, routeKey, rawLeg, stopId, rawDeparture] = parts;
+    if (parts.length !== 5 && parts.length !== 6) return null;
+    const [opKey, routeKey, rawLeg, stopId, rawDeparture, rawPosition] = parts;
     if (!opKey || !routeKey || !stopId) return null;
     const legIndex = wholeNumber(rawLeg);
     const departureMin = wholeNumber(rawDeparture);
     if (legIndex === null || legIndex < 0) return null;
     if (departureMin === null || departureMin < 0 || departureMin > MINUTES_PER_DAY) return null;
-    return { opKey, routeKey, legIndex, stopId, departureMin };
+    const identity = { opKey, routeKey, legIndex, stopId, departureMin };
+    if (parts.length === 6) {
+        const stopPosition = wholeNumber(rawPosition);
+        if (stopPosition === null || stopPosition < 0) return null;
+        identity.stopPosition = stopPosition;
+    }
+    return identity;
 }
 
 /**
@@ -129,6 +138,13 @@ export function inspectObservation(row) {
         stopId: textField(row.stopId),
         departureMin: wholeNumber(row.departureMin)
     };
+    if (row.stopPosition !== undefined && row.stopPosition !== null && row.stopPosition !== '') {
+        const rowPosition = wholeNumber(row.stopPosition);
+        if (rowPosition === null || rowPosition < 0) {
+            return refuse('the visit position must be a whole number of 0 or more');
+        }
+        identity.stopPosition = rowPosition;
+    }
     // A departure typed as a clock ("07:15") is accepted too: the time input produces one.
     if (identity.departureMin === null && typeof row.departureMin === 'string' && row.departureMin.includes(':')) {
         const [h, m] = row.departureMin.split(':').map(Number);
@@ -138,7 +154,7 @@ export function inspectObservation(row) {
     const keyed = parseObservationKey(row.key);
     if (keyed) identity = keyed;
     else if (typeof row.key === 'string' && row.key) {
-        return refuse(`"${row.key}" is not an observation key (expected op||route||leg||stop||departure)`);
+        return refuse(`"${row.key}" is not an observation key (expected op||route||leg||stop||departure, with an optional visit position at the end)`);
     }
 
     if (!identity.opKey) return refuse('an observation needs the operator that runs the route');
@@ -170,17 +186,20 @@ export function inspectObservation(row) {
         counts[field] = n;
     }
 
-    return {
-        ok: true,
-        value: {
-            key: observationKey(identity),
-            ...identity,
-            level: level.level,
-            passUp: level.passUp,
-            ...counts,
-            provenance: OBSERVATION_PROVENANCE
-        }
+    const value = {
+        key: observationKey(identity),
+        opKey: identity.opKey,
+        routeKey: identity.routeKey,
+        legIndex: identity.legIndex,
+        stopId: identity.stopId,
+        departureMin: identity.departureMin,
+        level: level.level,
+        passUp: level.passUp,
+        ...counts,
+        provenance: OBSERVATION_PROVENANCE
     };
+    if (identity.stopPosition !== undefined) value.stopPosition = identity.stopPosition;
+    return { ok: true, value };
 }
 
 /** The canonical row, or null when it is not a legal observation. */

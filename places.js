@@ -1,4 +1,4 @@
-import { state, POI_CATEGORIES, getAttractionMass } from './state.js';
+import { state, POI_CATEGORIES, getAttractionMass, normalizeTripPenalty } from './state.js';
 import { t } from './i18n.js';
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier, escapeHtml } from './utils.js';
@@ -14,8 +14,12 @@ function compareStopIds(a, b) {
     return a.localeCompare(b);
 }
 
+function placeRadiusKm() {
+    return normalizeTripPenalty(state.tripPenalty).placeKm;
+}
+
 function computePlaceSignature() {
-    const minKm = state.tripPenalty?.minKm ?? 0.4;
+    const minKm = placeRadiusKm();
     const ids = Object.keys(state.stopDatabase).sort(compareStopIds);
     let hash = '';
     for (const id of ids) {
@@ -27,15 +31,15 @@ function computePlaceSignature() {
         const mass = getAttractionMass(s);
         hash += `${id}:${lat.toFixed(6)}:${lon.toFixed(6)}:${s.dataVersion || 0}:${mass.toFixed(2)}|`;
     }
-    return `minKm=${minKm}|${hash}`;
+    return `placeKm=${minKm}|${hash}`;
 }
 
-export function modelParamsFingerprint() {
+export function modelParamsFingerprint(periodOverride = null) {
     const w = state.weights || {};
     const c = state.modelConstants || { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01 };
     const s = state.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
     const tp = state.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
-    const period = state.period || 'daily';
+    const period = periodOverride || state.period || 'daily';
 
     const weightParts = [];
     for (const cat of POI_CATEGORIES) weightParts.push(w[cat] ?? 0);
@@ -47,8 +51,8 @@ export function modelParamsFingerprint() {
          + `|c=${c.speedKmH},${c.waitTimeMin},${c.gravityScale}`;
 }
 
-export function computeRawODSignature() {
-    return `${computePlaceSignature()}|${modelParamsFingerprint()}`;
+export function computeRawODSignature(periodOverride = null) {
+    return `${computePlaceSignature()}|${modelParamsFingerprint(periodOverride)}`;
 }
 
 function computeCentroid(memberIds) {
@@ -88,7 +92,7 @@ export function computePlaces() {
     }
     eligible.sort((a, b) => compareStopIds(a.id, b.id));
 
-    const minKm = Math.max(0, state.tripPenalty?.minKm ?? 0.4);
+    const minKm = placeRadiusKm();
     const maxDiameter = 2 * minKm;
 
     const clusters = [];

@@ -200,3 +200,32 @@ export function segmentKey(a, b) {
     if (!x || !y || x === y) return '';
     return x < y ? `${x}||${y}` : `${y}||${x}`;
 }
+
+// WCAG contrast helpers for route colours. Pills and route lists pick dark or
+// light text from the fill brightness so every route number stays readable.
+export function hexToRgb(value) {
+    let s = String(value || '').trim().replace(/^#/, '');
+    if (s.length === 3 && /^[0-9a-fA-F]{3}$/.test(s)) s = s.split('').map((c) => c + c).join('');
+    if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;
+    return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+}
+
+function relativeLuminance(rgb) {
+    const channel = (v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2]);
+}
+
+export function colorContrastRatio(a, b) {
+    const ra = hexToRgb(a), rb = hexToRgb(b);
+    if (!ra || !rb) return 1;
+    const la = relativeLuminance(ra), lb = relativeLuminance(rb);
+    const hi = Math.max(la, lb), lo = Math.min(la, lb);
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+export function readableTextColor(fill) {
+    return colorContrastRatio(fill, '#ffffff') >= colorContrastRatio(fill, '#111111') ? '#ffffff' : '#111111';
+}

@@ -1,4 +1,4 @@
-import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence } from './state.js';
+import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence, normalizeTripPenalty } from './state.js';
 import { t } from './i18n.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload, backendName } from './firebase.js';
@@ -14,6 +14,8 @@ import { normalizeObservations } from './observations.js';
 import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { computeEffectiveGrids } from './baseline.js';
 import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
+import { clearPendingSchemes } from './pendingSchemes.js';
+import { primePersistedAllocationCache } from './allocation.js';
 
 function generateId() {
     return 'ws_' + Math.random().toString(36).substr(2, 9) + Date.now().toString(36);
@@ -27,7 +29,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         operators: {
             "Default Operator": {
                 visible: true,
-                routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } }
+                routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: currentUserEmail || "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } }
             }
         },
         stopDatabase: {},
@@ -44,7 +46,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         globalColorMode: 'flow',
         showCatchment: false,
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
-        tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+        tripPenalty: { minKm: 0.4, fullKm: 1.0, placeKm: 0.4 },
         modelConstants: defaultModelConstants(),
         // v15: a blank workspace pins the shipped decay form; the peak stays anchored to whatever
         // trip length is entered later (null = follow the measurement, else the 15-minute default).
@@ -224,11 +226,12 @@ window.importWorkspace = function(e) {
     const reader = new FileReader();
     reader.onload = async (event) => {
         try {
-            const parsed = migrateWorkspacePayload(JSON.parse(event.target.result));
+            const rawParsed = JSON.parse(event.target.result);
+            const incomingSchema = Number(rawParsed?.schemaVersion) || 1;
+            const parsed = migrateWorkspacePayload(rawParsed);
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm(t('ui.alert.importConfirm'))) return;
 
-            const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
                 console.warn(`Import: file schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
             }
@@ -266,8 +269,9 @@ window.importWorkspace = function(e) {
             state.curveRules = normalizeCurveRules(parsed.curveRules);
             state.trackLines = normalizeTrackLines(parsed.trackLines);
             state.schemes = normalizeSchemeLibrary(parsed.schemes);
+            clearPendingSchemes(state.activeWorkspaceId);
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
-            state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+            state.tripPenalty = normalizeTripPenalty(parsed.tripPenalty);
             state.modelConstants = parsed.modelConstants || defaultModelConstants();
             // v15: a workspace that carries its own decay wins over the session setting; an older
             // file has no opinion and leaves whatever is active in place.
@@ -300,6 +304,7 @@ window.importWorkspace = function(e) {
             
             state.segmentCacheVersion = (state.segmentCacheVersion || 0) + 1;
             state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+            primePersistedAllocationCache(parsed.allocationCache || null);
             state.placeCache = { result: null, sig: null };
             state.rawODCache = { result: null, sig: null };
             state.matrixView = 'allocated';
@@ -310,6 +315,7 @@ window.importWorkspace = function(e) {
             state._insertAfterIndex = null;
             state._expandedSegments = new Set();
             state.isHydrated = true;
+            state.isWorkspaceApplied = true;
             state._cloudStopCount = Object.keys(state.stopDatabase).length;
 
             state.placeNameOverrides = (parsed.placeNameOverrides && typeof parsed.placeNameOverrides === 'object') ? parsed.placeNameOverrides : {};
@@ -365,7 +371,12 @@ window.importWorkspace = function(e) {
 
             try { await computeEffectiveGrids(); } catch (err) { console.warn("Post-import computeEffectiveGrids failed:", err); }
 
-            saveState(true);
+            // Wait for the migrated payload to reach storage before reporting success. A
+            // fire-and-forget save could still be pending when the user closes the page.
+            if (incomingSchema < SCHEMA_VERSION) {
+                console.log(`Import: migrated workspace schema v${incomingSchema} -> v${SCHEMA_VERSION}. Saving...`);
+            }
+            await saveState(true, { immediate: true });
             window.updateUI();
             updateAllLayerVisibilities();
             syncSlidersToDOM();

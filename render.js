@@ -1,5 +1,5 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
-import { computeRouteOD, computeRouteGeometry, getNetworkSummary, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches } from './allocation.js';
+import { computeRouteOD, computeRouteODAsync, computeRouteGeometry, getNetworkSummary, getNetworkSummaryAsync, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches, hasFreshDailyAllocationCache } from './allocation.js';
 import { routeCapacityReport, clearRouteCapacityCache } from './routeCapacity.js';
 import { clearDemandWiringCache } from './demandwiring.js';
 import { clearDemandZoneCache } from './demandzones.js';
@@ -73,12 +73,22 @@ export function ensureAllocationFresh(options = {}) {
             renderPendingAllocation();
             // Let the pending state and the corner flag paint before the blocking solve starts.
             await new Promise((resolve) => setTimeout(resolve, 0));
+            // The async solve uses the same passes as the sync one, but lets the browser paint and
+            // handle input between them instead of locking the tab for the whole chain.
             if (state.activeOperatorName && state.activeRouteName) {
-                computeRouteOD(state.activeOperatorName, state.activeRouteName);
+                await computeRouteODAsync(state.activeOperatorName, state.activeRouteName);
             } else {
-                getNetworkSummary();
+                await getNetworkSummaryAsync();
             }
             paintFresh();
+            // v43: keep the workspace's compact daily allocation cache current after a real
+            // solve. A restored cache never reaches this branch, so opening a saved workspace
+            // does not write back a cache it already has.
+            try {
+                if (hasFreshDailyAllocationCache() && typeof window.saveState === 'function') {
+                    window.saveState();
+                }
+            } catch (e) { console.warn('Allocation cache save failed:', e); }
             return true;
         } finally {
             setBusyLabel('allocation', null);

@@ -39,19 +39,22 @@ the switch state between neighbouring lines, reorders and removes rows in the dr
 <div id="routeSettingsModal" class="modal-overlay">
     <div class="modal-content">
         <h3>Route Settings</h3>
-        <div><label>Number of route</label><input type="text" id="rs_name"></div>
-        <div><label>Name of route (optional)</label><input type="text" id="rs_label"></div>
-        <div><label>Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small"></div></div>
-        <div id="rs_line_row">
-            <label>Custom lines (track geometry)</label>
-            <div id="rs_line_sequence"></div>
-            <button type="button" id="rs_add_line" class="cancel-btn">+ Add line</button>
-            <div id="rs_line_hint" class="hint small"></div>
-            <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
+        <div id="routeSettingsBody" class="route-settings-body">
+            <div><label>Number of route</label><input type="text" id="rs_name"></div>
+            <div><label>Name of route (optional)</label><input type="text" id="rs_label"></div>
+            <div><label>Mode</label><select id="rs_mode"></select><div id="rs_mode_hint" class="hint small"></div></div>
+            <div id="rs_line_row">
+                <label>Custom lines (track geometry)</label>
+                <div id="rs_line_sequence"></div>
+                <button type="button" id="rs_add_line" class="cancel-btn">+ Add line</button>
+                <div id="rs_line_hint" class="hint small"></div>
+                <div id="rs_line_stops" style="margin-top: 6px; font-size: 12px;"></div>
+            </div>
+            <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
+            <div><label>Route type</label><select id="rs_scope"><option value="municipal">Municipal</option><option value="intermunicipal">Intermunicipal</option></select></div>
+            <div><label>Operator</label><select id="rs_operator"></select></div>
+            <div><label>Color</label><input type="color" id="rs_color"></div>
         </div>
-        <div><label>Category</label><select id="rs_category"><option value="current">Current</option><option value="proposed">Proposed</option></select></div>
-        <div><label>Operator</label><select id="rs_operator"></select></div>
-        <div><label>Color</label><input type="color" id="rs_color"></div>
         <div class="modal-actions">
             <button class="cancel-btn" id="closeRouteSettingsBtn">Cancel</button>
             <button class="confirm-btn" id="applyRouteSettingsBtn">Apply</button>
@@ -222,6 +225,19 @@ const openSettings = () => {
 function run() {
     window.__harnessBoot && (window.__harnessBoot.stage = 'fixtures ready');
 
+    record('Route Settings offers Municipal and Intermunicipal route types and defaults old routes to Municipal', () => {
+        makeFixture();
+        openSettings();
+        const scope = q('#rs_scope');
+        assert(scope, 'Route Settings must offer the route type select');
+        assert(JSON.stringify([...scope.options].map(o => o.value)) === '["municipal","intermunicipal"]', 'the route type options must be municipal and intermunicipal');
+        assert(scope.value === 'municipal', `a route without a stored type must open as municipal, got "${scope.value}"`);
+        state.operators.Op.routes.T1.scope = 'intermunicipal';
+        window.openRouteSettings('Op', 'T1');
+        assert(scope.value === 'intermunicipal', `a stored intermunicipal type must open selected, got "${scope.value}"`);
+        return 'select offers municipal and intermunicipal; old route opens municipal; stored intermunicipal opens selected';
+    });
+
     record('a legacy single-line route opens as a one-line sequence and offers only lines of the route mode', () => {
         makeFixture();
         openSettings();
@@ -275,6 +291,10 @@ function run() {
         // Node choices of the first line include the end node with its connection label.
         const exitOptions = [...selectsOf(rowsNow[0]).exit.options].map(o => o.textContent);
         assert(exitOptions.some(t => /Point 2 — end/.test(t)), `the end node must be named, got ${JSON.stringify(exitOptions)}`);
+        // Line A's end node has no stored connection of its own, but Line B's first node connects
+        // to it: the point selector must still mark it as connected to Line B.
+        assert(exitOptions.some(t => /Point 2 — end — connects to Line B/.test(t)),
+            `a host point connected from another line must name that line, got ${JSON.stringify(exitOptions)}`);
         const enterOptions = [...selectsOf(rowsNow[1]).enter.options].map(o => o.textContent);
         assert(enterOptions.some(t => /connects to Line A/.test(t)), `the connected node must name Line A, got ${JSON.stringify(enterOptions)}`);
         // Pick the exit of line 1 only: still a missing switch point.

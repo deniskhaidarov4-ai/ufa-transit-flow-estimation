@@ -17,6 +17,7 @@
 //   Σ_i Σ_j T_ij = population × rate
 
 import { getDistance } from './geo.js';
+import { runPlanSync } from './asyncPlan.js';
 
 export const DEMAND_MODEL_VERSION = 1;
 
@@ -369,7 +370,7 @@ export function buildOriginTours(origin, zones, options = {}, precomputed = null
  * `options.weightsFor(zone, index)` may return precomputed destination weights from
  * buildOriginWeights() to avoid the full destination loop; null computes them normally.
  */
-export function streamOriginTours(zones, options, onOrigin) {
+export function* streamOriginToursPlan(zones, options, onOrigin, { sliceMs = 0 } = {}) {
     const list = zones || [];
     const skipOrigin = typeof options?.skipOrigin === 'function' ? options.skipOrigin : null;
     const weightsFor = typeof options?.weightsFor === 'function' ? options.weightsFor : null;
@@ -380,6 +381,8 @@ export function streamOriginTours(zones, options, onOrigin) {
         totalExcludedTours: 0,
         excludedOrigins: 0
     };
+    const sliceNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    let sliceStart = sliceMs > 0 ? sliceNow() : 0;
 
     for (let i = 0; i < list.length; i++) {
         const skipped = skipOrigin ? skipOrigin(list[i], i) : null;
@@ -389,11 +392,19 @@ export function streamOriginTours(zones, options, onOrigin) {
         results.totalExcludedTours += r.excludedTours;
         if (r.excludedTours > 0) results.excludedOrigins++;
         if (typeof onOrigin === 'function') onOrigin(r, i);
+        if (sliceMs > 0 && sliceNow() - sliceStart > sliceMs) {
+            yield;
+            sliceStart = sliceNow();
+        }
     }
 
     results.oneWayTrips = results.totalAllocatedTours * 2;
     results.excludedOneWayTrips = results.totalExcludedTours * 2;
     return results;
+}
+
+export function streamOriginTours(zones, options, onOrigin) {
+    return runPlanSync(streamOriginToursPlan(zones, options, onOrigin));
 }
 
 /**

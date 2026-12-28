@@ -1,16 +1,16 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
-import { normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeNumberConflict, freeRouteKey } from './routeIdentity.js';
 import { openGeometryEditor, closeGeometryEditor, hasUnsavedTrackDraft } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
-import { recalculateModel, solveBeta0 } from './math.js';
+import { recalculateModel, solveBeta0Async } from './math.js';
 import { initTabs, refreshRolesTab, refreshHistoryTab } from './tabs.js';
 import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
-import { getNetworkSummary, getProposedMaximalDemand, allocationIsFresh } from './allocation.js';
+import { getNetworkSummary, getProposedMaximalDemand, allocationIsFresh, setTransferRoutingEnabled } from './allocation.js';
 import { loadPopulationGrid } from './grid.js';
 import { loadBaselineGrid, computeEffectiveGrids } from './baseline.js';
 import { initAuth, saveState, flushSave, loadWorkspaceList, writeWorkspaceRoles, writeGlobalRoles, fetchUserRoster, fetchDictionaryOverrides } from './firebase.js';
@@ -50,7 +50,11 @@ window.loadWorkspaceList = loadWorkspaceList;
 // A planner can tick or untick a relief stop and reload immediately. The save is encoded
 // before the coalescing timer fires, so flush that ready write when the page is leaving.
 window.flushSaveState = flushSave;
-const flushBeforeLeaving = () => { try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); } };
+const flushBeforeLeaving = () => {
+    // Journal a just-edited scheme library synchronously so a quick reload cannot lose it.
+    try { window.__flushSchemesJournal?.(); } catch (e) { console.warn('[save] scheme journal failed', e); }
+    try { flushSave(); } catch (e) { console.warn('[save] flush failed', e); }
+};
 // Item 8: a reload or tab close must not throw away an unsaved track draft.
 // The save flush still runs first on every leave.
 const guardBeforeUnload = (event) => {
@@ -252,60 +256,6 @@ document.getElementById('reviewEditBtn')?.addEventListener('click', () => {
     window.startSegmentDraw(key);
 });
 
-// ── Overlap Modal ──
-window.openOverlapModal = function() {
-    if (!state.activeRouteName || !state.activeOperatorName) return alert(t('ui.alert.selectRoute'));
-    const select = document.getElementById('overlapTargetSelect');
-    select.innerHTML = '';
-    let count = 0;
-    for (let op in state.operators) {
-        for (let rte in state.operators[op].routes) {
-            if (op === state.activeOperatorName && rte === state.activeRouteName) continue;
-            const opt = document.createElement('option');
-            opt.value = `${op}||${rte}`; opt.innerText = `${op} — ${rte}`;
-            select.appendChild(opt); count++;
-        }
-    }
-    if (count === 0) select.innerHTML = `<option value="">${t('ui.overlapNoRoutes')}</option>`;
-    const resultsEl = document.getElementById('overlapResults');
-    if (resultsEl) { resultsEl.style.display = 'none'; resultsEl.innerHTML = ''; }
-    document.getElementById('overlapModal').classList.add('show');
-};
-
-window.runOverlapAnalysis = function() {
-    const target = document.getElementById('overlapTargetSelect').value;
-    const resultsEl = document.getElementById('overlapResults');
-    if (!target) { resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlapNoTarget'); return; }
-    const [targetOp, targetRte] = target.split('||');
-    const activeRefs = state.operators[state.activeOperatorName]?.routes[state.activeRouteName]?.stopRefs || [];
-    const targetRefs = state.operators[targetOp]?.routes[targetRte]?.stopRefs || [];
-    const activeStops = activeRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    const targetStops = targetRefs.map(r => state.stopDatabase[r.id]).filter(s => s && !s.isWaypoint && !isNaN(s.lat) && !isNaN(s.lon));
-    if (activeStops.length === 0 || targetStops.length === 0) {
-        resultsEl.style.display = 'block'; resultsEl.innerHTML = t('ui.overlap.noValidStops'); return;
-    }
-    const dist = (lat1, lon1, lat2, lon2) => {
-        const R = 6371; const dLat = (lat2 - lat1) * Math.PI / 180; const dLon = (lon2 - lon1) * Math.PI / 180;
-        const a = Math.sin(dLat/2) * Math.sin(dLat/2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon/2) * Math.sin(dLon/2);
-        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    };
-    const overlaps = [];
-    for (const s1 of activeStops) {
-        for (const s2 of targetStops) {
-            const d = dist(s1.lat, s1.lon, s2.lat, s2.lon);
-            if (d <= 0.4) { overlaps.push({ active: s1.name, target: s2.name, dist: d }); break; }
-        }
-    }
-    const pct = ((overlaps.length / activeStops.length) * 100).toFixed(1);
-    let html = `<div style="font-weight: bold; margin-bottom: 8px; color: ${overlaps.length > 0 ? '#fd7e14' : '#198754'};">${t('ui.overlap.summary', { overlaps: overlaps.length, total: activeStops.length, pct, route: targetRte })}</div>`;
-    if (overlaps.length > 0) {
-        html += '<div style="max-height: 220px; overflow-y: auto;">';
-        overlaps.forEach(o => { html += `<div style="padding: 4px 0; border-bottom: 1px solid #f1f3f5;">• <b>${o.active}</b> ↔ <b>${o.target}</b> <span style="color: #6c757d;">(${(o.dist * 1000).toFixed(0)} ${t('ui.metreShort')})</span></div>`; });
-        html += '</div>';
-    }
-    resultsEl.style.display = 'block'; resultsEl.innerHTML = html;
-};
-
 // ── Global Calibration Modal ──
 let calibOpenB0 = null;
 let calibPreviewActive = false;
@@ -327,9 +277,9 @@ function closeGlobalCalibrationModal() {
 
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', closeGlobalCalibrationModal);
 
-document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
+document.getElementById('calibPreviewBtn')?.addEventListener('click', async () => {
     if (state.isViewingShared) return;
-    const result = solveBeta0();
+    const result = await solveBeta0Async();
     if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
@@ -338,9 +288,9 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
     updateCalibSummary(result);
 });
 
-document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () => {
+document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', async () => {
     if (state.isViewingShared) return;
-    const result = solveBeta0();
+    const result = await solveBeta0Async();
     if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
@@ -427,11 +377,6 @@ document.getElementById('openGeometryEditorBtn')?.addEventListener('click', () =
 document.getElementById('cancelNewRouteBtn')?.addEventListener('click', window.cancelNewRoute);
 document.getElementById('confirmNewRouteBtn')?.addEventListener('click', window.confirmNewRoute);
 document.getElementById('newOperatorBtn')?.addEventListener('click', window.createNewOperator);
-document.getElementById('openOverlapBtn')?.addEventListener('click', window.openOverlapModal);
-document.getElementById('closeOverlapModalBtn')?.addEventListener('click', () => {
-    document.getElementById('overlapModal').classList.remove('show');
-});
-document.getElementById('runOverlapAnalysisBtn')?.addEventListener('click', window.runOverlapAnalysis);
 document.getElementById('openMatrixBtn')?.addEventListener('click', openMatrixModal);
 document.getElementById('closeMatrixModalBtn')?.addEventListener('click', () => {
     document.getElementById('matrixModal').classList.remove('show');
@@ -465,20 +410,13 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const newName = normalizeRouteNumber(document.getElementById('rs_name').value);
     const newLabel = normalizeRouteName(document.getElementById('rs_label')?.value || '');
     const newCategory = document.getElementById('rs_category').value;
+    const newScope = normalizeRouteScope(document.getElementById('rs_scope')?.value);
     const newOperator = document.getElementById('rs_operator').value;
         const newColor = document.getElementById('rs_color').value;
     // Strip # prefix so route.color is stored without it (Task 4).
     const cleanColor = newColor.replace(/^#/, '');
     if (!newName) { alert(t('ui.alert.routeNumberEmpty')); return; }
     if (!state.operators[newOperator]) { alert(t('ui.alert.targetOperatorGone')); return; }
-    const nameChanged = newName !== rte;
-    const opChanged = newOperator !== op;
-    if (nameChanged || opChanged) {
-        if (state.operators[newOperator]?.routes[newName]) {
-            alert(t('ui.alert.routeNumberExists'));
-            return;
-        }
-    }
     const route = state.operators[op].routes[rte];
     const previousMode = normalizeMode(route.mode);
     const requestedMode = normalizeMode(document.getElementById('rs_mode')?.value);
@@ -486,12 +424,26 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         alert(t('ui.alert.routeModeLocked'));
         return;
     }
+    const storedNumber = normalizeRouteNumber(route.number, rte);
+    const nameChanged = newName !== storedNumber;
+    const opChanged = newOperator !== op;
+    const targetRoutes = state.operators[newOperator].routes;
+    if (nameChanged || opChanged || requestedMode !== previousMode) {
+        if (routeNumberConflict(targetRoutes, newName, requestedMode, opChanged ? null : rte)) {
+            alert(t('ui.alert.routeNumberExists'));
+            return;
+        }
+    }
+    // A number change keeps the number as the key. When another route already holds that key
+    // (the other mode with the same number), the key gets a mode suffix instead.
+    const keepKey = !opChanged && !nameChanged;
+    const newKey = keepKey ? rte : freeRouteKey(targetRoutes, newName, requestedMode, opChanged ? null : rte);
     // Travel inputs before the edit: a label-only Apply must not invalidate travel caches.
     const travelBefore = [previousMode, JSON.stringify(route.lines || null), JSON.stringify(route.stopPositions || null)].join('|');
     route.mode = requestedMode;
     route.number = newName;
     route.name = newLabel;
-    route.category = newCategory; route.color = cleanColor;
+    route.category = newCategory; route.scope = newScope; route.color = cleanColor;
     // v37: the route runs along an ordered sequence of lines. Each stop stores its line and
     // chainage. A stop farther than 40 m from every selected line stays off-line and is reported.
     applyRouteSettingsLineDraft(op, rte, route, requestedMode, previousMode);
@@ -499,26 +451,26 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     invalidate(KINDS.LABEL, 'route');
     if (travelBefore !== travelAfter) invalidate(KINDS.ROUTE_TRAVEL, 'route-settings');
 
-    const oldKey = `${op}||${rte}`;
-    const newKey = `${newOperator}||${newName}`;
-    if (oldKey !== newKey && state.routeLayerGroups[oldKey]) {
-        const oldGroup = state.routeLayerGroups[oldKey];
+    const oldLayerKey = `${op}||${rte}`;
+    const newLayerKey = `${newOperator}||${newKey}`;
+    if (oldLayerKey !== newLayerKey && state.routeLayerGroups[oldLayerKey]) {
+        const oldGroup = state.routeLayerGroups[oldLayerKey];
         if (map.hasLayer(oldGroup)) map.removeLayer(oldGroup);
         try { oldGroup.clearLayers(); } catch (_) {}
-        delete state.routeLayerGroups[oldKey];
+        delete state.routeLayerGroups[oldLayerKey];
     }
 
     if (opChanged) {
         delete state.operators[op].routes[rte];
-        state.operators[newOperator].routes[newName] = route;
+        targetRoutes[newKey] = route;
         if (state.activeOperatorName === op && state.activeRouteName === rte) {
-            state.activeOperatorName = newOperator; state.activeRouteName = newName;
+            state.activeOperatorName = newOperator; state.activeRouteName = newKey;
             // _activeRouteMine stays as-is: a rename by this user keeps the route 'mine'.
         }
-    } else if (nameChanged) {
-        state.operators[op].routes[newName] = route;
+    } else if (newKey !== rte) {
+        state.operators[op].routes[newKey] = route;
         delete state.operators[op].routes[rte];
-        if (state.activeOperatorName === op && state.activeRouteName === rte) state.activeRouteName = newName;
+        if (state.activeOperatorName === op && state.activeRouteName === rte) state.activeRouteName = newKey;
     }
 
     saveState(); window.updateUI();
@@ -559,11 +511,23 @@ document.getElementById('allocation_sensitivity')?.addEventListener('change', (e
     saveState(); drawAllRoutes(); recalculateModel();
 });
 
+document.getElementById('transferRoutingToggle')?.addEventListener('change', (e) => {
+    setTransferRoutingEnabled(e.target.checked === true);
+    drawAllRoutes(); recalculateModel();
+});
+
 document.getElementById('tp_minKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v < 0) { e.target.value = state.tripPenalty.minKm; return; }
     if (v >= state.tripPenalty.fullKm) { e.target.value = state.tripPenalty.minKm; return; }
     state.tripPenalty.minKm = v;
+    drawAllRoutes(); recalculateModel(); saveState();
+});
+document.getElementById('tp_placeKm')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    const previous = Number(state.tripPenalty?.placeKm ?? state.tripPenalty?.minKm ?? 0.4);
+    if (isNaN(v) || v < 0) { e.target.value = previous; return; }
+    state.tripPenalty.placeKm = v;
     drawAllRoutes(); recalculateModel(); saveState();
 });
 document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {

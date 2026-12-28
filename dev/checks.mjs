@@ -14,15 +14,16 @@ import { state, SCHEMA_VERSION } from '../state.js';
 import { migrateWorkspacePayload, normalizeDutyRules } from '../workspaceMigrations.js';
 import { buildWorkspacePayload } from '../workspacePayload.js';
 import assert from 'node:assert/strict';
-import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm } from '../demandwiring.js';
+import { buildDemandPlaceOD, setDeterrence, getDeterrence, setObservedTripKm, walkAccessKmInForce, setMaxAccessWalkKm, getDemandWiringSignature, setDemandModelEnabled, isDemandModelEnabled } from '../demandwiring.js';
 import { buildOriginTours, streamOriginTours, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE, SUPPORTED_DETERRENCE_FORMS } from '../demandmodel.js';
 import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from '../calibration.js';
 import { tourFlows, partnerZoneFlows, partnerCellColour } from '../desireLines.js';
 import { buildPlacePartition } from '../placesLayer.js';
-import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh } from '../allocation.js';
-import { computeRawODSignature } from '../places.js';
+import { periodWindows, activePeriodId, allocationSignature, allocationIsFresh, computeAllAllocations, primePersistedAllocationCache, getPersistedDailyAllocationCache } from '../allocation.js';
+import { computeRawODSignature, computePlaces } from '../places.js';
 import { INVALIDATION_MAP, KINDS, invalidate } from '../invalidation.js';
 import { perDepartureLoads, departureWeights, windowCapacity } from '../capacityLoads.js';
+import { buildRouteCapacity } from '../routeCapacity.js';
 import { vehicleCapacities, levelBands, levelLabels, assessLoad } from '../demandLevels.js';
 import { DEFAULT_PERIODS } from '../periods.js';
 import { periodSignature } from '../demandPeriods.js';
@@ -862,10 +863,10 @@ check('demand wiring — skipping no-access origins keeps bit-identical output a
 });
 
 check('demand wiring — origin tour cache stays bit-identical and follows reachable place IDs', () => {
-    // zO reaches pA only; zD reaches pA and pB. With pB just outside zO's radius, zO's trips to
-    // zD are eligible, because zD has a place outside zO's reachable set. Moving pB next to zD
-    // brings it inside zO's radius too, so zD's places become a subset of zO's and the trip is no
-    // longer eligible. That eligibility change must invalidate the cached origin result.
+    // zO reaches pA only; zD reaches pA and pB. zO's trips to zD are eligible through the distinct
+    // pA→pB pair. Moving pB next to zD brings it inside zO's radius too, so both zones reach
+    // {pA, pB}; cross-place pairs pA→pB and pB→pA remain valid and must stay eligible. That
+    // access-ID change must invalidate the cached origin result.
     const d = { form: 'peaked', peakMin: 15, decay: 0.05 };
     const zones = {
         ready: true, signature: 'dw-tours-a', zones: [
@@ -892,21 +893,468 @@ check('demand wiring — origin tour cache stays bit-identical and follows reach
     assert.notEqual(JSON.stringify(withinRes.matrix), JSON.stringify(base.matrix), 'a moved place must change the matrix');
     freshEqual(withinRes, within);
 
-    // Reachable place ID set changes: zO gains pB, so zD is all same-place and excluded.
+    // Reachable place ID set changes: zO gains pB, so both zones reach {pA, pB}. The cross-place
+    // pairs pA→pB and pB→pA are still distinct and must be accepted, not discarded as all-same.
     const pBNear = place('pB', 54.708, 55.90, 0, 100);
     const moved = [within[0], pBNear];
     const movedRes = buildDemandPlaceOD({ ...args, places: moved });
-    assert.equal(movedRes.summary.totalAllocatedTours, 0, 'no eligible destination remains when zD places are all in zO reach');
-    assert.ok(movedRes.summary.totalExcludedTours > 0, 'the former trips become walk/other, not dropped');
-    assert.ok(movedRes.zoneAttractionTours.every(v => v === 0), 'eligible zone attraction must clear with the origin tour cache');
+    assert.ok(movedRes.summary.totalAllocatedTours > 0,
+        'shared multi-place access still has distinct cross-place pairs and must keep tours');
+    assert.ok((movedRes.matrix.pA?.pB || 0) > 0, 'zO→zD must use the cross-place pA→pB pair');
+    assert.ok(movedRes.zoneAttractionTours.some(v => v > 0), 'eligible zone attraction must follow the refreshed origin tours');
     freshEqual(movedRes, moved);
+
+    // Same-singleton access has no distinct pair at all: both zones reach pA only and must exclude.
+    const far = [within[0], place('pB', 54.76, 55.90, 0, 100)];
+    const farRes = buildDemandPlaceOD({ ...args, places: far });
+    assert.equal(farRes.summary.totalAllocatedTours, 0, 'no distinct origin/destination place pair means no tour');
+    assert.ok(farRes.summary.totalExcludedTours > 0, 'the excluded tour is walk/other, not dropped');
 
     // A custom eligible callback bypasses the cache, so it cannot be served a stale origin result.
     const customRes = buildDemandPlaceOD({ ...args, places: [within[0], pB], eligible: () => false });
     assert.equal(customRes.summary.totalAllocatedTours, 0, 'custom eligible must bypass cached origin tours');
     freshEqual(customRes, [within[0], pB], { eligible: () => false });
-    return 'same reachable IDs reuse exact tours; access-ID change, zone attraction and custom eligible all refresh';
+    return 'same reachable IDs reuse exact tours; shared multi-place access stays eligible; singleton access excludes; custom eligible bypasses cache';
 });
+
+check('the observed trip length anchors the demand matrix by default', () => {
+    const priorObserved = state.modelConstants?.observedTripKm ?? null;
+    const priorDet = getDeterrence();
+    try {
+        setObservedTripKm(null);
+        setDeterrence({ form: 'peaked' });
+        const zones = {
+            ready: true, signature: 'dw-anchor-observed', zones: [
+                zone('z0', 54.70, 55.90, 1000, 0),
+                zone('z1', 54.72, 55.90, 0, 100),
+                zone('z2', 54.78, 55.90, 0, 100)
+            ]
+        };
+        const places = [
+            place('p0', 54.70, 55.90, 1000, 0),
+            place('p1', 54.72, 55.90, 0, 100),
+            place('p2', 54.78, 55.90, 0, 200)
+        ];
+        const args = { places, zones, rate: 2.0, maxAccessWalkKm: 20 };
+        const assumed = buildDemandPlaceOD(args);
+        assert.ok(assumed.ready && assumed.summary.totalAllocatedTours > 0, 'fixture must allocate tours');
+        setObservedTripKm(5.4);
+        assert.equal(getDeterrence().source, 'observed', '5.4 km must resolve to an observed peak');
+        const anchored = buildDemandPlaceOD(args);
+        assert.notEqual(JSON.stringify(anchored.matrix), JSON.stringify(assumed.matrix),
+            'the observed anchor must change the demand matrix the default path builds');
+        const explicit = buildDemandPlaceOD({ ...args, deterrence: getDeterrence() });
+        assert.equal(JSON.stringify(anchored.matrix), JSON.stringify(explicit.matrix),
+            'the default build must match an explicit build with the resolved anchor');
+        return 'observed peak 19.5 min moves the matrix; default matches explicit resolved deterrence';
+    } finally {
+        setObservedTripKm(priorObserved);
+        if (priorDet.form === 'peaked') {
+            setDeterrence({
+                form: 'peaked',
+                peakMin: priorDet.source === 'explicit' ? priorDet.peakMin : undefined,
+                decay: priorDet.decay
+            });
+        } else {
+            setDeterrence({ form: 'power' });
+        }
+    }
+});
+
+check('the demand wiring signature carries the trip-length ramp settings', () => withAllocationState(() => {
+    prepareAllocationState();
+    const wasEnabled = isDemandModelEnabled();
+    const places = [place('pA', 54.70, 55.90, 1000, 0), place('pB', 54.75, 55.90, 0, 100)];
+    try {
+        setDemandModelEnabled(true);
+        state.modelConstants = { ...state.modelConstants, walkAccessKm: 0.6 };
+        state.tripPenalty = { minKm: 0.4, fullKm: 1.0 };
+        const base = getDemandWiringSignature(places);
+        state.tripPenalty = { minKm: 0.4, fullKm: 1.5 };
+        const movedFull = getDemandWiringSignature(places);
+        assert.notEqual(movedFull, base, 'fullKm must change the signature even when walkAccessKm is explicit');
+        state.tripPenalty = { minKm: 0.3, fullKm: 1.0 };
+        const movedMin = getDemandWiringSignature(places);
+        assert.notEqual(movedMin, base, 'minKm must change the signature for the short-trip ramp');
+        return 'fullKm and minKm both invalidate the cached demand wiring';
+    } finally {
+        setDemandModelEnabled(wasEnabled);
+    }
+}));
+
+check('departure weights give the lead gap only when no earlier departure exists', () => {
+    const window = { startMin: 420, lengthMin: 120 };
+    const withEarlier = departureWeights([360, 420, 480, 539], window);
+    const withoutEarlier = departureWeights([420, 480, 539], window);
+    assert.equal(withEarlier.entries.length, 3, 'three departures are inside the window');
+    assert.equal(withEarlier.entries[0].weight, 0, 'the first in-window bus has no lead gap when an earlier bus exists');
+    assert.ok(withoutEarlier.entries[0].weight > 0, 'a route with no earlier departure still borrows the following gap');
+    assert.ok(Math.abs(withoutEarlier.entries[0].weight - 1 / 3) < 1e-12,
+        `first departure weight should be 1/3, got ${withoutEarlier.entries[0].weight}`);
+    for (const w of [withEarlier, withoutEarlier]) {
+        const total = w.entries.reduce((sum, e) => sum + e.weight, 0) + w.tailWeight;
+        assert.ok(Math.abs(total - 1) < 1e-12, `weights plus tail must tile once, got ${total}`);
+    }
+    return 'earlier bus at 06:00 gives the 07:00 bus weight 0; no earlier bus keeps the 1/3 lead gap';
+});
+
+const riderStop = (id, lat, lon) => ({
+    id, lat, lon, name: id, population: 100, exclusivePopulation: 100,
+    pois_attraction_office: 10, dataVersion: 0, isWaypoint: false
+});
+const riderTimetable = (departures, span = [420, 540], vehicleId = 'v1') => ({
+    mode: 'timetable', span, vehicleId, departures, departureStarts: [], departureEnds: [],
+    headwayMin: 15, headwayBands: [], peakBands: [], fleetSize: null
+});
+const riderHeadway = (vehicleId, headwayMin = 60, span = [0, 600]) => ({
+    mode: 'headway', headwayMin, span, vehicleId,
+    headwayBands: [], peakBands: [], fleetSize: null
+});
+const riderRoute = (number, stopIds, service, endIndices = [stopIds.length - 1]) => ({
+    number, name: number, color: '0d6efd', mode: 'bus', category: 'current',
+    stopRefs: stopIds.map((id, i) => ({ id, isEndStop: endIndices.includes(i) })),
+    service: { base: service, byDayType: {} }
+});
+function withAllocationState(fn) {
+    const keys = [
+        'stopDatabase', 'segmentTimes', 'operators', 'vehicleLibrary', 'period', 'periods',
+        'activeDayTypeId', 'placeCache', 'rawODCache', 'allocatedCache', 'placeNameOverrides',
+        'dutyRules', 'dutyRulesByMode', 'tripPenalty', 'modelConstants', 'transferRouting',
+        'trackLines', 'curveRules', 'demandRate', 'sliders', 'segmentCache', 'segmentOverrides',
+        'segmentCacheVersion', 'gridsVersion'
+    ];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        return fn();
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+    }
+}
+function prepareAllocationState() {
+    state.segmentTimes = {};
+    state.trackLines = [];
+    state.curveRules = [];
+    state.period = 'daily';
+    state.periods = null;
+    state.activeDayTypeId = 'default';
+    state.placeNameOverrides = {};
+    state.dutyRules = null;
+    state.dutyRulesByMode = null;
+    state.tripPenalty = { minKm: 0.4, fullKm: 1.0 };
+    state.modelConstants = { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+    state.transferRouting = { enabled: false };
+    state.placeCache = null;
+    state.rawODCache = null;
+    state.allocatedCache = null;
+}
+
+check('a route with no departures in the period is dropped from that period', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = { a: riderStop('a', 54.700, 55.900), b: riderStop('b', 54.720, 55.900) };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 20, capacity: 40 }];
+    state.operators = {
+        Op: { visible: true, routes: {
+            R1: riderRoute('1', ['a', 'b'], riderTimetable([420, 480, 539]), [1])
+        } }
+    };
+    const places = computePlaces();
+    const from = places.find(p => p.memberStopIds.includes('a'))?.id;
+    const to = places.find(p => p.memberStopIds.includes('b'))?.id;
+    assert.ok(from && to && from !== to, 'fixture must yield two places');
+    const matrix = { [from]: { [to]: 100 } };
+    const day = computeAllAllocations(matrix, { constraints: false, skipDwell: true, ignorePeriod: true });
+    assert.ok(day.summary.totalServed > 99, `the morning timetable must serve in the day, got ${day.summary.totalServed}`);
+
+    const evening = computeAllAllocations(matrix, {
+        constraints: false, skipDwell: true, ignorePeriod: true,
+        waitWindow: { startMin: 960, lengthMin: 180 }
+    });
+    assert.equal(evening.summary.totalServed, 0, 'a morning-only route serves nobody in an evening period');
+    assert.ok(Math.abs(evening.summary.unservedNoService - 100) < 1e-9,
+        `all 100 trips must be unservedNoService, got ${evening.summary.unservedNoService}`);
+    assert.equal(evening.perRoute['Op||R1'].totalBoardingsFloat, 0, 'the dropped route must carry no boardings');
+    assert.equal(evening.wait.penalties['Op||R1'].state, 'no-departures');
+    assert.equal(evening.wait.penalties['Op||R1'].minutes, Infinity);
+    return 'day 100 served; evening 0 served, 100 unservedNoService, route state no-departures';
+}));
+
+check('multi-leg routes use capacity on every leg in the route ceiling', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        aO: riderStop('aO', 54.700, 55.900), bO: riderStop('bO', 54.7005, 55.900),
+        aD: riderStop('aD', 54.750, 55.900), bD: riderStop('bD', 54.7505, 55.900)
+    };
+    state.vehicleLibrary = [
+        { id: 'small', name: 'Small', mode: 'bus', seated: 5, capacity: 5 },
+        { id: 'big', name: 'Big', mode: 'bus', seated: 20, capacity: 20 }
+    ];
+    state.operators = {
+        Op: { visible: true, routes: {
+            A: riderRoute('A', ['aO', 'aD', 'aO'], riderHeadway('small'), [1, 2]),
+            B: riderRoute('B', ['bO', 'bD', 'bO'], riderHeadway('big'), [1, 2])
+        } }
+    };
+    const places = computePlaces();
+    const origin = places.find(p => p.memberStopIds.includes('aO'))?.id;
+    const destination = places.find(p => p.memberStopIds.includes('aD'))?.id;
+    assert.ok(origin && destination && origin !== destination, 'fixture must yield origin and destination places');
+    assert.equal(places.find(p => p.memberStopIds.includes('bO'))?.id, origin, 'bO must share the origin place');
+    assert.equal(places.find(p => p.memberStopIds.includes('bD'))?.id, destination, 'bD must share the destination place');
+    const matrix = { [origin]: { [destination]: 300 }, [destination]: { [origin]: 300 } };
+    const result = computeAllAllocations(matrix, { skipDwell: true, ignorePeriod: true });
+    const B = result.perRoute['Op||B'];
+    assert.ok(B && B.runs === 10, `fixture must give B ten runs, got ${B && B.runs}`);
+    // Each run carries 20 places on each of its two legs: the true ceiling is 400, not 200.
+    assert.ok(B.totalBoardingsFloat > 350 && B.totalBoardingsFloat <= B.runs * 20 * 2 + 1e-6,
+        `B must use both legs' capacity and stay within 400, got ${B.totalBoardingsFloat}`);
+    assert.ok(result.constraints.reassigned > 1e-6,
+        `A's refusals must be reassigned onto B's second-leg room, got ${result.constraints.reassigned}`);
+    assert.ok(Math.abs(result.summary.totalServed + result.summary.rejected - 600) < 1e-6,
+        'served + rejected must equal demand');
+    return `B carries ${B.totalBoardingsFloat.toFixed(1)} of 400 two-leg places; reassigned ${result.constraints.reassigned.toFixed(1)}`;
+}));
+
+check('a loop leg keeps repeated stop visits in capacity rows', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 20, capacity: 20 }];
+    state.operators = {
+        Op: { visible: true, routes: {
+            L: riderRoute('L', ['A', 'B', 'C', 'A'], riderHeadway('v1'), [3])
+        } }
+    };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pB = placeOf('B');
+    const pC = placeOf('C');
+    assert.ok(pA && pB && pC && pA !== pB && pB !== pC && pA !== pC, 'fixture must yield three places');
+    const matrix = { [pA]: { [pB]: 100 }, [pC]: { [pA]: 100 } };
+    const result = computeAllAllocations(matrix, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.deepEqual(od.legs[0].stopIds, ['A', 'B', 'C'], 'the deduped stop list stays available for matrices');
+    assert.deepEqual(od.legs[0].stopSequence, ['A', 'B', 'C', 'A'], 'the leg must preserve the closing visit');
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const departure = report.loads.departures[0];
+    const rows = departure.legs[0].stops;
+    assert.deepEqual(rows.map(row => row.stopId), ['A', 'B', 'C', 'A'], 'capacity rows must keep both visits of A');
+    assert.ok(rows[0].boarded > 0, 'A boardings belong to the first visit');
+    assert.ok(rows[3].alighted > 0, 'A alightings belong to the closing visit');
+    assert.equal(rows[3].boarded, 0, 'the closing visit boards nobody');
+    assert.equal(rows[0].alighted, 0, 'the opening visit alights nobody');
+    assert.ok(Math.abs(report.loads.totals.boardings - 200) < 1e-6,
+        `boardings must stay 200, got ${report.loads.totals.boardings}`);
+    assert.ok(Math.abs(report.loads.totals.alightings - 200) < 1e-6,
+        `alightings must stay 200, got ${report.loads.totals.alightings}`);
+    return 'loop rows A,B,C,A: board at opening A, alight at closing A, totals conserved';
+}));
+
+check('a loop leg with a repeated stop keeps A→C on the direct segment', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 500, capacity: 500 }];
+    state.operators = {
+        Op: { visible: true, routes: {
+            L: riderRoute('L', ['A', 'B', 'A', 'C'], riderHeadway('v1'), [3])
+        } }
+    };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pC = placeOf('C');
+    assert.ok(pA && pC && pA !== pC, 'fixture must yield distinct A and C places');
+    const result = computeAllAllocations({ [pA]: { [pC]: 100 } }, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.deepEqual(od.legs[0].stopSequence, ['A', 'B', 'A', 'C'], 'the leg must keep both A visits');
+    assert.ok(Math.abs(od.segmentLoads[0]) < 1e-6, `A→B must carry no A→C rider, got ${od.segmentLoads[0]}`);
+    assert.ok(Math.abs(od.segmentLoads[1]) < 1e-6, `B→A must carry no A→C rider, got ${od.segmentLoads[1]}`);
+    assert.ok(Math.abs(od.segmentLoads[2] - 100) < 1e-6, `A→C must carry all 100 riders, got ${od.segmentLoads[2]}`);
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const rows = report.loads.departures[0].legs[0].stops;
+    assert.deepEqual(rows.map(row => row.stopId), ['A', 'B', 'A', 'C'], 'capacity must show both A visits');
+    assert.equal(rows[0].boarded, 0, 'the first A must board nobody for C');
+    assert.ok(rows[2].boarded > 0, 'the second A must board the A→C riders');
+    assert.ok(rows[2].onboard > 0 && rows[1].onboard === 0, 'no rider may cross the loop before the second A');
+    assert.ok(rows[3].alighted > 0, 'C must alight the A→C riders');
+    assert.ok(Math.abs(report.loads.totals.boardings - 100) < 1e-6,
+        `boardings must stay 100, got ${report.loads.totals.boardings}`);
+    assert.ok(Math.abs(report.loads.totals.alightings - 100) < 1e-6,
+        `alightings must stay 100, got ${report.loads.totals.alightings}`);
+    return 'A-B-A-C: A→C boards at the second A, loads only the direct A→C segment';
+}));
+
+check('loop pruning rejects an unavailable first visit in favour of a usable direct visit', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        A: riderStop('A', 54.700, 55.900),
+        B: riderStop('B', 54.710, 55.900),
+        C: riderStop('C', 54.720, 55.900)
+    };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 500, capacity: 500 }];
+    const minutes = Array.from({ length: 19 }, (_, i) => i * 30);
+    const service = {
+        ...riderTimetable(minutes, [0, 600]),
+        departureStarts: minutes.map(() => 'B'), departureEnds: []
+    };
+    const route = riderRoute('L', ['A', 'B', 'A', 'C'], service, [3]);
+    route.startBoundaries = ['B'];
+    state.operators = { Op: { visible: true, routes: { L: route } } };
+    const places = computePlaces();
+    const placeOf = id => places.find(p => p.memberStopIds.includes(id))?.id;
+    const pA = placeOf('A');
+    const pC = placeOf('C');
+    const result = computeAllAllocations({ [pA]: { [pC]: 100 } }, { constraints: false, skipDwell: true, ignorePeriod: true });
+    const od = result.perRoute['Op||L'];
+    assert.ok(Math.abs(od.segmentLoads[0]) < 1e-6, `A→B must stay empty, got ${od.segmentLoads[0]}`);
+    assert.ok(Math.abs(od.segmentLoads[1]) < 1e-6, `B→A must stay empty, got ${od.segmentLoads[1]}`);
+    assert.ok(Math.abs(od.segmentLoads[2] - 100) < 1e-6,
+        `the usable second A must carry all 100 A→C riders, got ${od.segmentLoads[2]}`);
+    assert.ok(Math.abs(result.summary.totalServed - 100) < 1e-6,
+        `A→C must stay served, got ${result.summary.totalServed}`);
+    const report = buildRouteCapacity('Op', 'L', od, { loadsOnly: true });
+    assert.ok(report.available, `route capacity must build: ${report.reason || 'unavailable'}`);
+    const rows = report.loads.departures[0].legs[0].stops;
+    const directA = rows.find(row => row.stopPosition === 2);
+    assert.ok(directA && directA.boarded > 0, 'the run starting at B boards A→C at the second A');
+    assert.ok(Math.abs(report.loads.totals.boardings - 100) < 1e-6,
+        `boardings must stay 100, got ${report.loads.totals.boardings}`);
+    return 'first A visit has wait ∞; second A visit wins and carries A→C directly';
+}));
+
+check('non-converged pending riders stay unresolved, not rejected', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        aO: riderStop('aO', 54.700, 55.900), bO: riderStop('bO', 54.7005, 55.900),
+        aD: riderStop('aD', 54.750, 55.900), bD: riderStop('bD', 54.7505, 55.900)
+    };
+    state.vehicleLibrary = [
+        { id: 'small', name: 'Small', mode: 'bus', seated: 5, capacity: 5 },
+        { id: 'big', name: 'Big', mode: 'bus', seated: 20, capacity: 20 }
+    ];
+    state.operators = {
+        Op: { visible: true, routes: {
+            A: riderRoute('A', ['aO', 'aD'], riderHeadway('small'), [1]),
+            B: riderRoute('B', ['bO', 'bD'], riderHeadway('big'), [1])
+        } }
+    };
+    const places = computePlaces();
+    const origin = places.find(p => p.memberStopIds.includes('aO'))?.id;
+    const destination = places.find(p => p.memberStopIds.includes('aD'))?.id;
+    assert.ok(origin && destination && origin !== destination, 'fixture must yield two places');
+    const matrix = { [origin]: { [destination]: 300 } };
+    const capped = computeAllAllocations(matrix, { skipDwell: true, ignorePeriod: true, reassignmentMaxIterations: 1 });
+    assert.equal(capped.constraints.converged, false, 'one pass must not claim convergence while riders remain');
+    assert.equal(capped.summary.reassignmentConverged, false);
+    assert.ok(capped.constraints.reassigned > 1e-6,
+        `the first pass must actually move riders, got ${capped.constraints.reassigned}`);
+    assert.equal(capped.constraints.rejected, 0, 'pending riders are not rejected before a stalled round proves it');
+    assert.equal(capped.summary.rejected, 0, 'summary rejected must stay 0 on a capped run');
+    assert.ok(capped.constraints.unresolved > 1e-6,
+        `riders left after the cap must be unresolved, got ${capped.constraints.unresolved}`);
+    assert.ok(Math.abs(capped.summary.unresolved - capped.constraints.unresolved) < 1e-6,
+        'the summary exposes unresolved riders');
+    assert.ok(Math.abs((capped.summary.unresolvedByPair[`${origin}||${destination}`] || 0) - capped.constraints.unresolved) < 1e-6,
+        'unresolved riders stay attached to their place pair');
+    assert.ok(Math.abs(capped.summary.totalServed + capped.summary.rejected + capped.summary.unresolved - 300) < 1e-6,
+        'served + rejected + unresolved must equal demand');
+
+    const settled = computeAllAllocations(matrix, { skipDwell: true, ignorePeriod: true });
+    assert.equal(settled.constraints.converged, true, 'the default run must settle');
+    assert.ok(settled.constraints.rejected > 0, 'a stalled round rejects what is left');
+    assert.ok(Math.abs(settled.constraints.rejected - capped.constraints.unresolved) < 1e-6,
+        `a settled run rejects the same riders the capped run left unresolved: ${settled.constraints.rejected} vs ${capped.constraints.unresolved}`);
+    assert.equal(settled.constraints.unresolved, 0, 'a settled run has nothing unresolved');
+    return `capped: rejected 0, unresolved ${capped.constraints.unresolved.toFixed(1)}, reassigned ${capped.constraints.reassigned.toFixed(1)}; settled rejected ${settled.constraints.rejected.toFixed(1)}`;
+}));
+
+check('daily allocation cache round-trips exactly, restores after reload counters, and rejects a changed model', () => withAllocationState(() => {
+    prepareAllocationState();
+    state.stopDatabase = {
+        aO: riderStop('aO', 54.700, 55.900), aD: riderStop('aD', 54.750, 55.900),
+        bO: riderStop('bO', 54.7005, 55.900), bD: riderStop('bD', 54.7505, 55.900)
+    };
+    state.vehicleLibrary = [
+        { id: 'small', name: 'Small', mode: 'bus', seated: 5, capacity: 5 },
+        { id: 'big', name: 'Big', mode: 'bus', seated: 20, capacity: 20 }
+    ];
+    state.operators = {
+        Op: { visible: true, routes: {
+            A: riderRoute('A', ['aO', 'aD'], riderHeadway('small'), [1]),
+            B: riderRoute('B', ['bO', 'bD'], riderHeadway('big'), [1])
+        } }
+    };
+    state.segmentCache = {};
+    state.segmentOverrides = {};
+    const places = computePlaces();
+    const origin = places.find(p => p.memberStopIds.includes('aO'))?.id;
+    const destination = places.find(p => p.memberStopIds.includes('aD'))?.id;
+    const result = computeAllAllocations({ [origin]: { [destination]: 300 } }, { skipDwell: true, ignorePeriod: true });
+    assert.equal(result.constraints.converged, true, 'fixture must exercise capacity reassignment');
+    const oldCache = state.allocatedCache;
+    const oldSegVersion = state.segmentCacheVersion;
+    const oldGridVersion = state.gridsVersion;
+    try {
+        state.allocatedCache = { sig: allocationSignature(), source: result.source, perRoute: result.perRoute, summary: result.summary };
+        const block = JSON.parse(JSON.stringify(getPersistedDailyAllocationCache()));
+        assert.ok(block, 'a fresh daily solve must pack a cache block');
+        assert.equal(block.v, 1, 'cache block carries its format version');
+        assert.ok(/^d1:/.test(block.key) && block.key.length < 80, 'key is a short stable digest, not the full model signature');
+        // Simulate opening the workspace again: counters move, in-memory cache is empty.
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        state.segmentCacheVersion = oldSegVersion + 1;
+        state.gridsVersion = (oldGridVersion || 0) + 1;
+        primePersistedAllocationCache(block);
+        assert.equal(allocationIsFresh(), true, 'saved cache must match after reload counters move');
+        for (const key of Object.keys(result.perRoute)) {
+            const a = result.perRoute[key], b = state.allocatedCache.perRoute[key];
+            for (const field of ['bestAlloc', 'bestRaw', 'allocFloat', 'rawFloat', 'placeOfStop', 'stopLeg',
+                'orderedIds', 'segmentLoads', 'totalBoardings', 'totalBoardingsFloat', 'legs', 'category',
+                'capacityWindow', 'departureMinutes', 'runs', 'stopBoardings', 'stopAlightings', 'visitCells',
+                'visitBoardings', 'visitAlightings']) {
+                assert.deepEqual(b[field], a[field], `${key}.${field} changed after cache round-trip`);
+            }
+            assert.deepEqual([...b.servedPlacePairs].sort(), [...a.servedPlacePairs].sort(), `${key}.servedPlacePairs`);
+            assert.deepEqual(b.segments.map(s => s.path || s), a.segments.map(s => s.path || s), `${key}.segments geometry`);
+        }
+        assert.deepEqual(state.allocatedCache.summary, result.summary, 'summary must round-trip exactly');
+        assert.equal(buildWorkspacePayload().allocationCache?.v, 1, 'payload carries the fresh cache block');
+        assert.equal(buildWorkspacePayload().allocationCache.key, block.key, 'payload key is stable');
+        // A real model input change must invalidate the restored cache.
+        state.operators.Op.routes.A.service.base.headwayMin = 30;
+        invalidate(KINDS.ROUTE_SERVICE, 'cache-test');
+        assert.equal(allocationIsFresh(), false, 'changed service must reject the restored cache');
+        assert.equal('allocationCache' in buildWorkspacePayload(), false, 'stale cache must not be persisted');
+        // Wrong key and malformed blocks are discarded, never restored.
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        primePersistedAllocationCache({ ...block, key: block.key + '-stale' });
+        assert.equal(allocationIsFresh(), false, 'wrong input key must be discarded');
+        primePersistedAllocationCache({ ...block, v: 99 });
+        assert.equal(allocationIsFresh(), false, 'unknown cache version must be discarded');
+        // A block written by the first format (nested flow maps) is rejected, not half-read.
+        const oldShape = JSON.parse(JSON.stringify(block));
+        oldShape.routes[Object.keys(oldShape.routes)[0]].af = { fake: { pair: 1 } };
+        primePersistedAllocationCache(oldShape);
+        state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+        assert.equal(allocationIsFresh(), false, 'old nested cache shape must be rejected');
+    } finally {
+        primePersistedAllocationCache(null);
+        state.allocatedCache = oldCache;
+        state.segmentCacheVersion = oldSegVersion;
+        state.gridsVersion = oldGridVersion;
+    }
+    return 'pack/unpack exact; restored after reload counters; key change rejected; stale cache omitted from payload';
+}));
 
 const failed = results.filter(r => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

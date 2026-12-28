@@ -17,10 +17,13 @@
 import { getDistance } from './geo.js';
 import { tripLengthMultiplier } from './utils.js';
 import { computeDemandZones } from './demandzones.js';
-import { buildOriginTours, buildOriginWeights, streamOriginTours, resolveTripRate, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
+import { buildOriginTours, buildOriginWeights, streamOriginToursPlan, resolveTripRate, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
+import { runPlanSync, runPlanAsync } from './asyncPlan.js';
 import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
 import { anchorPeakMinutes } from './calibration.js';
 import { state } from './state.js';
+import { computePlaces } from './places.js';
+import { networkPlaceTravelTime } from './networkImpedance.js';
 
 export const DEMAND_WIRING_VERSION = 1;
 
@@ -263,6 +266,7 @@ export function walkAccessKmInForce() {
     return _maxAccessWalkKm;
 }
 let _cache = { sig: null, result: null };
+let _asyncBuild = null;
 // Exact excluded totals for origins with no place access, keyed by the zones result object and
 // the zone-tour options. They depend only on zones and constants, not on places, so a stop
 // geometry rebuild can reuse them while skipping those origins' destination loops.
@@ -357,7 +361,10 @@ function wireSignature(places, zones) {
     const constants = state?.modelConstants || {};
     const speed = Number(constants.speedKmH) > 0 ? Number(constants.speedKmH) : 18;
     const wait = Math.max(0, Number(constants.waitTimeMin) || 0);
-    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    const minKm = state?.tripPenalty?.minKm ?? 0.4;
+    const fullKm = state?.tripPenalty?.fullKm ?? 1.0;
+    const network = networkPlaceTravelTime(places);
+    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|ramp=${minKm}:${fullKm}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}|net=${network.signature}`;
 }
 
 /**
@@ -403,7 +410,7 @@ function addFlow(matrix, fromId, toId, tours) {
  * `zones` is the result object from computeDemandZones() (or a synthetic
  * equivalent with { ready, zones, signature }).
  */
-export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = _deterrence } = {}) {
+function* buildDemandPlaceODPlan({ places, zones, rate = getDemandRate(), maxAccessWalkKm = walkAccessKmInForce(), elasticity = decayExponent(), eligible, deterrence = anchoredDeterrence(_deterrence) } = {}) {
     if (!zones?.ready || !Array.isArray(zones.zones)) {
         return { ready: false, reason: zones?.reason || 'Demand zones are not ready.' };
     }
@@ -417,7 +424,6 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
     for (let i = 0; i < list.length; i++) indexById.set(list[i].id, i);
 
     const access = new Array(list.length);
-    const accessIdSets = new Array(list.length);
     const mapping = new Array(list.length).fill(null);
     let originsNoAccess = 0;
     let destinationsNoAccess = 0;
@@ -431,7 +437,6 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         const zone = list[i];
         const candidates = normalizeAccess(accessCandidates(zone, placeList, maxAccessWalkKm));
         access[i] = candidates;
-        accessIdSets[i] = new Set(candidates.map(c => c.placeId));
         mapping[i] = candidates[0]?.placeId || null;
         accessIdSignature += (candidates.length ? JSON.stringify(candidates.map(c => String(c.placeId)).sort()) : '') + ';';
         if (candidates.length === 0) {
@@ -451,9 +456,27 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
 
     const resolvedRate = resolveTripRate(rate);
     if (list.length && resolvedRate == null) throw new Error('A positive one-way trip rate is required.');
-    const noAccessOptions = { rate, elasticity, deterrence, eligible: () => false };
+    const network = networkPlaceTravelTime(placeList);
+    const speedKmH = Number(state?.modelConstants?.speedKmH) > 0 ? Number(state.modelConstants.speedKmH) : 18;
+    const waitTimeMin = Number.isFinite(Number(state?.modelConstants?.waitTimeMin))
+        ? Math.max(0, Number(state.modelConstants.waitTimeMin)) : 1.5;
+    const zonePlaceId = new WeakMap();
+    for (let i = 0; i < list.length; i++) zonePlaceId.set(list[i], access[i]?.[0]?.placeId || null);
+    const impedance = (origin, destination) => {
+        const from = zonePlaceId.get(origin);
+        const to = zonePlaceId.get(destination);
+        const routed = from && to ? network.matrix?.[from]?.[to] : null;
+        if (Number.isFinite(routed) && routed > 0) return routed;
+        const a = origin?.centroid;
+        const b = destination?.centroid;
+        if (!a || !b) return null;
+        const km = getDistance(a.lat, a.lon, b.lat, b.lon);
+        return Number.isFinite(km) ? (km / speedKmH) * 60 + waitTimeMin : null;
+    };
+    const demandOptions = { rate, elasticity, deterrence, speedKmH, waitTimeMin, impedance };
+    const noAccessOptions = { ...demandOptions, eligible: () => false };
     const optionsKey = typeof zones?.signature === 'string' && zones.signature.length > 0
-        ? `${zones.signature}|n=${list.length}|${resolvedRate}|${JSON.stringify(resolveDeterrence(deterrence, elasticity))}`
+        ? `${zones.signature}|n=${list.length}|${resolvedRate}|${JSON.stringify(resolveDeterrence(deterrence, elasticity))}|walk=${maxAccessWalkKm}|net=${network.signature}`
         : null;
     // Origin tours depend only on zones/options and each zone's reachable place ID set. A place
     // edit that keeps the same IDs (different distances) can reuse them; a custom `eligible`
@@ -505,10 +528,10 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         const origins = access[oi];
         const destinations = access[di];
         if (!origins.length || !destinations.length) return false;
-        // At least one origin/destination access-point pair must be distinct.
-        // This is checked on zones, before allocation; individual same-place
-        // pairs are removed later rather than renormalising the whole zone away.
-        if (!destinations.some(d => !accessIdSets[oi].has(d.placeId))) return false;
+        // At least one origin/destination access-point pair must be distinct. This is checked on
+        // zones, before allocation; individual same-place pairs are removed later rather than
+        // renormalising the whole zone away.
+        if (!origins.some(o => destinations.some(d => o.placeId !== d.placeId))) return false;
         return typeof eligible === 'function' ? !!eligible(origin, destination) : true;
     };
 
@@ -658,41 +681,44 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         }
         originWeights = weightEntry.byOrigin;
     }
-    const summary = streamOriginTours(list, {
-        rate,
-        elasticity,
-        deterrence,
+    const skipOrigin = (origin, i) => {
+        if (originToursCache && originToursCache[i] !== undefined) return originToursCache[i];
+        if (access[i].length) return null;
+        const population = Number(origin?.population);
+        const productionTours = Number.isFinite(population) && population > 0 ? population * (resolvedRate / 2) : 0;
+        let excludedTours;
+        if (noAccessExcluded && !Number.isNaN(noAccessExcluded[i])) {
+            excludedTours = noAccessExcluded[i];
+        } else {
+            excludedTours = buildOriginTours(origin, list, noAccessOptions).excludedTours;
+            if (noAccessExcluded) noAccessExcluded[i] = excludedTours;
+        }
+        return {
+            zoneId: origin?.id ?? `zone_${i}`,
+            productionTours,
+            allocatedTours: 0,
+            excludedTours,
+            destinations: [],
+            allDestinations: []
+        };
+    };
+    const weightsFor = originWeights ? (origin, i) => {
+        let cached = originWeights[i];
+        if (!cached) {
+            cached = buildOriginWeights(origin, list, demandOptions);
+            originWeights[i] = cached;
+        }
+        return cached;
+    } : null;
+    const streamOptions = {
+        ...demandOptions,
         eligible: eligibleFn,
-        skipOrigin: (origin, i) => {
-            if (originToursCache && originToursCache[i] !== undefined) return originToursCache[i];
-            if (access[i].length) return null;
-            const population = Number(origin?.population);
-            const productionTours = Number.isFinite(population) && population > 0 ? population * (resolvedRate / 2) : 0;
-            let excludedTours;
-            if (noAccessExcluded && !Number.isNaN(noAccessExcluded[i])) {
-                excludedTours = noAccessExcluded[i];
-            } else {
-                excludedTours = buildOriginTours(origin, list, noAccessOptions).excludedTours;
-                if (noAccessExcluded) noAccessExcluded[i] = excludedTours;
-            }
-            return {
-                zoneId: origin?.id ?? `zone_${i}`,
-                productionTours,
-                allocatedTours: 0,
-                excludedTours,
-                destinations: [],
-                allDestinations: []
-            };
-        },
-        weightsFor: originWeights ? (origin, i) => {
-            let cached = originWeights[i];
-            if (!cached) {
-                cached = buildOriginWeights(origin, list, { rate, elasticity, deterrence });
-                originWeights[i] = cached;
-            }
-            return cached;
-        } : undefined
-    }, onOrigin);
+        skipOrigin,
+        weightsFor: weightsFor || undefined
+    };
+    // One stream for both sync and async callers. The async runner turns the 12 ms slices into
+    // browser yields; the sync runner resumes at once and walks the same code path.
+    const summary = yield* streamOriginToursPlan(list, streamOptions, onOrigin, { sliceMs: 12 });
     if (originTourEntry && pendingOriginTours) {
         originTourEntry.byOrigin = pendingOriginTours;
         if (!reuseAttraction) {
@@ -742,6 +768,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         zoneAttractionTours: Array.from(eligibleAttractionToursByZone),
         zoneAttractionToursAll: Array.from(attractionToursByZone),
         zoneProductionTours: list.map(z => (Number(z.population) || 0) * rate / 2),
+        network: { ready: network.ready, signature: network.signature },
         signature: wireSignature(placeList, zones),
         stats: {
             zoneCount: list.length,
@@ -760,6 +787,25 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
             matrixSum
         }
     };
+}
+
+export function buildDemandPlaceOD(options = {}) {
+    return runPlanSync(buildDemandPlaceODPlan(options));
+}
+
+// Async builder for read-only panels that need a specific rate without changing the workspace rate.
+export async function buildDemandPlaceODAsync(options = {}) {
+    return runPlanAsync(buildDemandPlaceODPlan(options));
+}
+
+// The cached demand result only when it matches the current state; returns null instead of
+// starting a blocking build. Rendering code uses this to schedule an async refresh.
+export function peekDemandPlaceOD({ places, zones = null } = {}) {
+    if (!_enabled || !_cache.result) return null;
+    const placeList = places || computePlaces();
+    const zoneResult = zones || computeDemandZones();
+    if (!zoneResult || !zoneResult.ready) return null;
+    return _cache.sig === wireSignature(placeList, zoneResult) ? _cache.result : null;
 }
 
 /**
@@ -789,6 +835,58 @@ export function getDemandPlaceOD({ places, force = false } = {}) {
     return result;
 }
 
+// Async builder for UI paths: builds the same cached result in short slices so the browser tab can
+// repaint and handle input while a cold demand matrix is built.
+export async function ensureDemandPlaceODAsync({ places, force = false } = {}) {
+    if (!_enabled) return { ready: false, reason: 'Demand model is disabled.', enabled: false };
+    const zones = computeDemandZones();
+    if (!zones.ready) {
+        return { ready: false, reason: zones.reason || 'Demand zones are not ready.', enabled: true };
+    }
+    const explicitPlaces = Array.isArray(places) ? places : null;
+    const placeList = explicitPlaces || computePlaces();
+    const sig = wireSignature(placeList, zones);
+    if (!force && _cache.result && _cache.sig === sig) return _cache.result;
+    // One builder at a time: the origin-tour and weight caches are shared across builds, so a
+    // second concurrent build must wait for the first instead of interleaving with it.
+    if (_asyncBuild) return _asyncBuild;
+    const promise = (async () => {
+        let lastResult = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const placesNow = explicitPlaces || computePlaces();
+            const zonesNow = computeDemandZones();
+            if (!zonesNow.ready) {
+                return { ready: false, reason: zonesNow.reason || 'Demand zones are not ready.', enabled: true };
+            }
+            const buildSig = wireSignature(placesNow, zonesNow);
+            const result = await runPlanAsync(buildDemandPlaceODPlan({
+                places: placesNow,
+                zones: zonesNow,
+                rate: getDemandRate(),
+                maxAccessWalkKm: walkAccessKmInForce()
+            }));
+            lastResult = result;
+            if (!result.ready) return result;
+            result.signature = buildSig;
+            // A model edit can land between slices. Store only a result that still describes the
+            // state it was built for; otherwise rebuild and return the current answer.
+            const afterPlaces = explicitPlaces || computePlaces();
+            const afterZones = computeDemandZones();
+            if (afterZones.ready && wireSignature(afterPlaces, afterZones) === buildSig) {
+                _cache = { sig: buildSig, result };
+                return result;
+            }
+        }
+        return lastResult || { ready: false, reason: 'Demand model changed while building.' };
+    })();
+    _asyncBuild = promise;
+    try {
+        return await promise;
+    } finally {
+        if (_asyncBuild === promise) _asyncBuild = null;
+    }
+}
+
 /** Short signature for allocation cache invalidation. */
 export function getDemandWiringSignature(places) {
     if (!_enabled) return 'off';
@@ -804,6 +902,7 @@ if (typeof window !== 'undefined') {
     window.getMaxAccessWalkKm = getMaxAccessWalkKm;
     window.getDemandWiringSettings = getDemandWiringSettings;
     window.getDemandPlaceOD = getDemandPlaceOD;
+    window.ensureDemandPlaceODAsync = ensureDemandPlaceODAsync;
     window.clearDemandWiringCache = clearDemandWiringCache;
     window.setDeterrence = setDeterrence;
     window.getDeterrence = getDeterrence;

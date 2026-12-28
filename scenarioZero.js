@@ -10,9 +10,10 @@
 
 import { state } from './state.js';
 import { t } from './i18n.js';
-import { computeAllAllocations } from './allocation.js';
+import { computeAllAllocations, computeAllAllocationsAsync } from './allocation.js';
 import { computePlaces } from './places.js';
-import { getDemandPlaceOD, getDemandRate, isDemandModelEnabled, setDemandRate } from './demandwiring.js';
+import { computeDemandZones } from './demandzones.js';
+import { getDemandPlaceOD, buildDemandPlaceODAsync, getDemandRate, isDemandModelEnabled, setDemandRate } from './demandwiring.js';
 import { escapeHtml } from './utils.js';
 
 const DEFAULT_RATES = { low: 1.5, central: 2.0, high: 2.5 };
@@ -43,6 +44,23 @@ function restoreRate(previous) {
     state.demandRate = previous.persisted;
 }
 
+function bandRow(item, rate, demand, alloc) {
+    const s = alloc.summary || {};
+    return {
+        key: item.key,
+        label: item.label,
+        rate,
+        produced: Number(demand.stats?.controlOneWayTrips) || null,
+        demand: Number(s.totalRawAll) || 0,
+        carried: Number(s.totalServed) || 0,
+        rejected: Number(s.rejected) || 0,
+        reassigned: Number(s.reassigned) || 0,
+        unattributed: Number(s.unattributed) || 0,
+        iterations: Number(s.reassignmentIterations) || 0,
+        converged: s.reassignmentConverged !== false
+    };
+}
+
 /**
  * Re-solve the active plan at three rates. Synchronous by design: the allocation chain has no
  * cancellation, and pretending this is cancellable would leave the rate changed under a cancelled
@@ -61,25 +79,33 @@ export function measureScenarioZeroBand(rates = null) {
             const demand = getDemandPlaceOD({ places: computePlaces(), force: true });
             if (!demand || !demand.ready) throw new Error(demand?.reason || t('ui.zero.notReady'));
             const alloc = computeAllAllocations(demand.matrix);
-            const s = alloc.summary || {};
-            rows.push({
-                key: item.key,
-                label: item.label,
-                rate,
-                produced: Number(demand.stats?.controlOneWayTrips) || null,
-                demand: Number(s.totalRawAll) || 0,
-                carried: Number(s.totalServed) || 0,
-                rejected: Number(s.rejected) || 0,
-                reassigned: Number(s.reassigned) || 0,
-                unattributed: Number(s.unattributed) || 0,
-                iterations: Number(s.reassignmentIterations) || 0,
-                converged: s.reassignmentConverged !== false
-            });
+            rows.push(bandRow(item, rate, demand, alloc));
         }
     } finally {
         restoreRate(previous);
     }
     return { rows, previousRate: previous.effective };
+}
+
+// Async band for the UI: builds each rate without changing the workspace rate, so the browser can
+// repaint and handle input between slices and no other callback sees a temporary rate.
+export async function measureScenarioZeroBandAsync(rates = null) {
+    if (!isDemandModelEnabled()) throw new Error(t('ui.zero.disabled'));
+    const band = rates || Object.fromEntries(CASES.map(c => [c.key, rateFor(c.key)]));
+    const previousRate = getDemandRate();
+    const rows = [];
+    for (const item of CASES) {
+        const rate = Number(band[item.key]);
+        if (!Number.isFinite(rate) || rate <= 0) throw new Error(t('ui.zero.badRate', { label: t('ui.zero.' + item.key) }));
+        const places = computePlaces();
+        const zones = computeDemandZones();
+        if (!zones.ready) throw new Error(zones.reason || t('ui.zero.notReady'));
+        const demand = await buildDemandPlaceODAsync({ places, zones, rate });
+        if (!demand || !demand.ready) throw new Error(demand?.reason || t('ui.zero.notReady'));
+        const alloc = await computeAllAllocationsAsync(demand.matrix);
+        rows.push(bandRow(item, rate, demand, alloc));
+    }
+    return { rows, previousRate };
 }
 
 let _lastZeroResult = null;
@@ -122,11 +148,11 @@ export function openScenarioZero() {
     const body = $('scenarioZeroBody');
     modal.classList.add('show');
     if (body) body.innerHTML = `<div class="scenario-zero-loading">${t('ui.zeroLoading')}</div>`;
-    // Paint the loading line before the synchronous solve takes the main thread. A bare rAF
-    // callback runs before the next paint, so on a large network the modal would look frozen.
-    requestAnimationFrame(() => setTimeout(() => {
+    // Paint the loading line before the yielding solves start. A bare rAF callback runs before the
+    // next paint, so on a large network the modal would look frozen.
+    requestAnimationFrame(() => setTimeout(async () => {
         try {
-            renderRows(measureScenarioZeroBand());
+            renderRows(await measureScenarioZeroBandAsync());
         } catch (e) {
             const message = e && e.message ? e.message : String(e);
             if (body) body.innerHTML = `<div class="scenario-zero-loading scenario-zero-warn">${escapeHtml(t('ui.zeroMeasureFailed'))} ${escapeHtml(message)}</div>`;
@@ -161,3 +187,4 @@ else init();
 
 window.openScenarioZero = openScenarioZero;
 window.measureScenarioZeroBand = measureScenarioZeroBand;
+window.measureScenarioZeroBandAsync = measureScenarioZeroBandAsync;

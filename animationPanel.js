@@ -576,7 +576,7 @@ const PANEL_CSS = `
 .ufa-anim-route-opt[hidden]{display:none;}
 .ufa-anim-route-opt input{margin:0;flex:0 0 auto;}
 .ufa-anim-route-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.ufa-anim-route-meta{flex:0 0 auto;font-size:10px;color:#8b95a5;}
+.ufa-anim-route-meta.mode-badge{flex:0 0 auto;display:inline-block;margin-left:0;padding:1px 6px;border-radius:10px;font-size:10px;line-height:1.5;font-weight:700;color:#cfd6e2;background:#2b3546;}
 /* The sidebar's bus controls, adopted into this card by 2.4.7. They get their own line under the
    playback row so the time field, +5, the Vehicles toggle and the summary keep their own space. */
 .ufa-anim-panel .sim-clock{display:flex;align-items:center;flex-wrap:nowrap;gap:4px;flex:1 1 100%;margin-top:0;padding-top:0;border-top:0;min-width:0;}
@@ -1071,8 +1071,10 @@ export function mountAnimationPanel(host, options = {}) {
             input.value = entry.key;
             const name = tag(doc, 'span', 'ufa-anim-route-name');
             name.textContent = entry.label;
-            const meta = tag(doc, 'span', 'ufa-anim-route-meta');
+            const meta = tag(doc, 'span', 'ufa-anim-route-meta mode-badge');
+            meta.dataset.modeKey = normalizeMode(entry.mode || entry.route?.mode);
             meta.textContent = entry.modeLabel || '';
+            if (meta.textContent) meta.title = t('sidebar.routeModeTitle', { mode: meta.textContent });
             row.appendChild(input);
             row.appendChild(name);
             if (meta.textContent) row.appendChild(meta);

@@ -58,13 +58,17 @@ export function departureWeights(departures, window = {}) {
     }
     const end = start + length;
     const inside = [];
-    let previousBefore = null;
+    let hasEarlier = false;
     for (const minute of list) {
         const shifted = minute < start ? minute + MINUTES_PER_DAY : minute;
-        if (shifted >= start && shifted < end) inside.push(shifted);
-        // The latest service before the window: the previous departure of this window's first bus.
-        const earlier = minute >= start ? minute - MINUTES_PER_DAY : minute;
-        if (previousBefore == null || earlier > previousBefore) previousBefore = earlier;
+        if (shifted >= start && shifted < end) {
+            inside.push(shifted);
+        } else if (minute < start && shifted >= end) {
+            // A real earlier departure on this clock day, not the overnight copy of a departure
+            // that a wrapping window already contains. Future departures shifted back a day are
+            // not earlier service for this window.
+            hasEarlier = true;
+        }
     }
 
     // A bus that departs exactly when the window opens has no gap before it, so the interval
@@ -75,9 +79,9 @@ export function departureWeights(departures, window = {}) {
     // unchanged and still tile exactly once; the first bus now carries the riders who were
     // already waiting when it left. Only applied when no earlier departure exists and there is at
     // least a second departure to borrow the gap from.
-    let previous = previousBefore == null ? start : Math.max(start, previousBefore);
+    let previous = start;
     let leadGap = 0;
-    if (inside.length > 1 && previous <= start && inside[0] <= start + 1e-9) {
+    if (inside.length > 1 && !hasEarlier && inside[0] <= start + 1e-9) {
         leadGap = inside[1] - inside[0];
         previous = start - leadGap;
     }
@@ -91,27 +95,56 @@ export function departureWeights(departures, window = {}) {
     return { entries, tailWeight, span: { startMin: start, lengthMin: length, endMin: end } };
 }
 
-// A leg's stops in travel order, with a repeated stop's flow counted ONCE. A route may revisit a
-// stop inside one leg; the solver's flow map is keyed per stop, so charging it again on the second
-// visit would invent boarders. The first visit takes the whole figure and the later one takes none,
-// which keeps every total intact.
+// A leg's stops in travel order. `leg.visitKeys` names one key per visit (the solver passes its
+// stop-position index when it has visit-level flows), so A-B-A-C keeps the boardings at the second
+// A separate from the first. Direct callers that pass only stop-id maps keep the old behaviour:
+// a repeated stop's boardings on the first visit and alightings on the last.
 function legRows(leg) {
     const stops = Array.isArray(leg && leg.stops) ? leg.stops : [];
     const board = (leg && leg.board) || {};
     const alight = (leg && leg.alight) || {};
-    const seen = new Set();
-    const rows = [];
-    for (const stopId of stops) {
-        if (!stopId) continue;
-        if (seen.has(stopId)) { rows.push({ stopId, board: 0, alight: 0, repeat: true }); continue; }
-        seen.add(stopId);
-        rows.push({
-            stopId,
-            board: Math.max(0, Number(board[stopId]) || 0),
-            alight: Math.max(0, Number(alight[stopId]) || 0),
-            repeat: false
+    const visitKeys = Array.isArray(leg && leg.visitKeys) && leg.visitKeys.length === stops.length
+        ? leg.visitKeys
+        : null;
+    if (visitKeys) {
+        const seen = new Set();
+        const rows = [];
+        stops.forEach((stopId, i) => {
+            if (!stopId) return;
+            const key = visitKeys[i] != null ? String(visitKeys[i]) : stopId;
+            rows.push({
+                key,
+                stopId,
+                stopPosition: i,
+                board: Math.max(0, Number(board[key]) || 0),
+                alight: Math.max(0, Number(alight[key]) || 0),
+                repeat: seen.has(stopId)
+            });
+            seen.add(stopId);
         });
+        return rows;
     }
+    const first = new Map();
+    const last = new Map();
+    stops.forEach((stopId, i) => {
+        if (!stopId) return;
+        if (!first.has(stopId)) first.set(stopId, i);
+        last.set(stopId, i);
+    });
+    const rows = [];
+    stops.forEach((stopId, i) => {
+        if (!stopId) return;
+        const isFirst = first.get(stopId) === i;
+        const isLast = last.get(stopId) === i;
+        rows.push({
+            key: stopId,
+            stopId,
+            stopPosition: i,
+            board: isFirst ? Math.max(0, Number(board[stopId]) || 0) : 0,
+            alight: isLast ? Math.max(0, Number(alight[stopId]) || 0) : 0,
+            repeat: !isFirst
+        });
+    });
     return rows;
 }
 
@@ -213,7 +246,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
         return leg.rows.map((row, stopPosition) => {
             const shares = [];
             let total = 0;
-            const from = legCells ? legCells[row.stopId] : null;
+            const from = legCells ? legCells[row.key] : null;
             if (from) {
                 for (const dest in from) {
                     const amount = Math.max(0, Number(from[dest]) || 0);
@@ -228,7 +261,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     for (let k = stopPosition + 1; k < leg.rows.length; k++) {
                         const amount = Math.max(0, Number(leg.rows[k].alight) || 0);
                         if (amount <= 0) continue;
-                        const dest = leg.rows[k].stopId;
+                        const dest = leg.rows[k].key;
                         const existing = shares.find(item => item[0] === dest);
                         if (existing) existing[1] += amount;
                         else shares.push([dest, amount]);
@@ -257,7 +290,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const row = leg.rows[stopPosition];
                 const count = row.board * tailWeight;
                 if (count > 0) spillByStop.push({
-                    legIndex: leg.legIndex, stopId: row.stopId, count,
+                    legIndex: leg.legIndex, stopId: row.stopId, stopPosition, count,
                     sinceMinute: tailSince(legPosition, stopPosition, serviceRows[legPosition][stopPosition])
                 });
             }
@@ -277,6 +310,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     spillByStop.push({
                         legIndex: legsInOrder[legPosition].legIndex,
                         stopId: row.stopId,
+                        stopPosition,
                         count,
                         sinceMinute: tailSince(legPosition, stopPosition, info)
                     });
@@ -340,7 +374,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     : entry.weight;
                 // The riders who planned to get off here: the ones actually carried, when the solver's
                 // cells are available; otherwise the stop's own demand, clipped to the head count.
-                const destinedHere = carried.get(row.stopId) || 0;
+                const destinedHere = carried.get(row.key) || 0;
                 // A leg ends at an end stop and the solver builds no pair across it, so nobody rides
                 // past the last stop: the bus is empty there by construction, and saying so also
                 // catches anyone the cells failed to place. A run that ends mid-route is the same
@@ -351,7 +385,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const alight = lastStopOfLeg || lastStopOfRun
                     ? onboard
                     : Math.min(onboard, legCells ? destinedHere : row.alight * weight);
-                if (legCells) carried.delete(row.stopId);
+                if (legCells) carried.delete(row.key);
                 const arriving = onboard - alight;
                 const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
                 const stopMinute = Number.isFinite(offset) ? entry.minute + offset : null;
@@ -429,7 +463,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const strandedHere = refused - placedRefused;
                 if (strandedHere > 1e-9) {
                     stranded += strandedHere;
-                    strandedByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, count: strandedHere, sinceMinute: stopMinute });
+                    strandedByStop.push({ legIndex: leg.legIndex, stopId: row.stopId, stopPosition, count: strandedHere, sinceMinute: stopMinute });
                 }
                 if (queuedTotal > 0) reboarded += got * (queuedTotal / wants);
                 waitingGrid[legPosition][stopPosition] = null;
@@ -449,6 +483,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
 
                 stopsOut.push({
                     stopId: row.stopId,
+                    stopPosition: stopPosition,
                     // When the bus is at this stop: the departure minute plus the run's own running
                     // time to here. Null when the route has no timed path (never a guess).
                     minute: stopMinute,
@@ -505,7 +540,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             const row = leg && leg.rows[stopPosition];
             if (row) {
                 unmetByStop.push({
-                    legIndex: leg.legIndex, stopId: row.stopId, count,
+                    legIndex: leg.legIndex, stopId: row.stopId, stopPosition, count,
                     sinceMinute: waitingSinceGrid[legPosition][stopPosition] ?? null
                 });
             }

@@ -1,8 +1,9 @@
 import { state } from './state.js';
 import { initLayerGroups, drawAllRoutes } from './map.js';
 import { modeLabel, normalizeMode } from './transitModes.js';
+import { syncRouteSelectModePill } from './routeModePill.js';
 import { routeTitle } from './routeIdentity.js';
-import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
+import { recalculateModel, solveBeta0Async } from './math.js';
 import { t, applyI18n } from './i18n.js';
 import { setBusyLabel } from './busy.js';
 
@@ -70,6 +71,7 @@ export function updateUI(options = {}) {
             } 
             select.appendChild(group); 
         }
+        syncRouteSelectModePill(select, document.getElementById('routeSelectMode'));
     }
     
     const tree = document.getElementById('visibilityTree');
@@ -202,6 +204,7 @@ function repaintSidebarLabels() {
                 if (route) opt.innerText = `${routeTitle(route, rte)} · ${modeTextOf(route.mode)}`;
             });
         });
+        syncRouteSelectModePill(select, document.getElementById('routeSelectMode'));
     }
 }
 window.repaintSidebarLabels = repaintSidebarLabels;
@@ -220,7 +223,9 @@ export function syncSlidersToDOM() {
 
     if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
     if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
+    if (document.getElementById('tp_placeKm')) document.getElementById('tp_placeKm').value = state.tripPenalty.placeKm ?? state.tripPenalty.minKm ?? 0.4;
     if (document.getElementById('allocation_sensitivity')) document.getElementById('allocation_sensitivity').value = state.allocationSensitivity;
+    if (document.getElementById('transferRoutingToggle')) document.getElementById('transferRoutingToggle').checked = state.transferRouting?.enabled === true;
 
     if (document.getElementById('model_speed')) document.getElementById('model_speed').value = state.modelConstants.speedKmH;
     if (document.getElementById('model_wait')) document.getElementById('model_wait').value = state.modelConstants.waitTimeMin;
@@ -275,7 +280,7 @@ export function populateGlobalCalibration() {
             row.className = 'calib-row';
             const nameEl = document.createElement('div');
             nameEl.className = 'calib-row-name';
-            nameEl.innerText = rte;
+            nameEl.innerText = routeTitle(route, rte);
             const inputEl = document.createElement('input');
             inputEl.type = 'number'; inputEl.className = 'calib-row-input';
             inputEl.placeholder = 'Annual ridership';
@@ -312,10 +317,20 @@ function updateCalibRowMeta(op, rte, metaEl) {
     if (derivedEl) derivedEl.innerText = annual > 0 ? `≈ ${Math.round(daily).toLocaleString()} / weekday` : '—';
 }
 
-export function updateCalibSummary(solvedOverride) {
+let _calibSummarySeq = 0;
+
+export async function updateCalibSummary(solvedOverride) {
     const summaryEl = document.getElementById('calibSummary');
     if (!summaryEl) return;
-    const result = solvedOverride !== undefined ? solvedOverride : solveBeta0();
+    const seq = ++_calibSummarySeq;
+    let result = solvedOverride;
+    if (result === undefined) {
+        try { result = await solveBeta0Async(); } catch (e) {
+            console.warn('Calibration summary failed:', e);
+            result = null;
+        }
+        if (seq !== _calibSummarySeq) return;
+    }
     if (result === null || (result && result.solved === null)) {
         summaryEl.style.display = 'none';
         return;

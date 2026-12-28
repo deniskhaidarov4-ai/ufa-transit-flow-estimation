@@ -199,13 +199,10 @@ function segmentLoadSummary(od, loads, vehicle) {
             // segment is credited only where its start stop actually appears in that run's rows.
             // Looking each row up by id (rather than walking a cursor forward) keeps a skipped stop
             // from stopping every later segment of that leg.
-            const byId = new Map();
             for (const row of leg.stops || []) {
-                if (row && row.stopId && !byId.has(row.stopId)) byId.set(row.stopId, row);
-            }
-            for (const i of indices) {
-                const row = byId.get(segments[i].startId);
-                if (!row) continue;
+                const position = Number.isInteger(row && row.stopPosition) ? row.stopPosition : null;
+                const i = position == null ? null : indices[position];
+                if (i == null) continue;
                 riders[i] += Number(row.onboard) || 0;
                 counted[i] += 1;
             }
@@ -339,14 +336,30 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
             fix: 'Check its service span (or the cycle a fleet-derived service needs) in 🕐 Route service.'
         };
     }
-    const legs = od.legs.map(leg => ({
-        legIndex: leg.index,
-        stops: leg.stopIds,
-        board: (od.stopBoardings && od.stopBoardings[leg.index]) || {},
-        alight: (od.stopAlightings && od.stopAlightings[leg.index]) || {}
-    }));
+    const legStopOrder = leg => (Array.isArray(leg.stopSequence) && leg.stopSequence.length
+        ? leg.stopSequence
+        : (leg.stopIds || []));
+    const useVisit = Boolean(od.visitCells && typeof od.visitCells === 'object');
+    const legs = od.legs.map(leg => {
+        const stops = legStopOrder(leg);
+        if (useVisit) {
+            return {
+                legIndex: leg.index,
+                stops,
+                visitKeys: stops.map((_, i) => String(i)),
+                board: (od.visitBoardings && od.visitBoardings[leg.index]) || {},
+                alight: (od.visitAlightings && od.visitAlightings[leg.index]) || {}
+            };
+        }
+        return {
+            legIndex: leg.index,
+            stops,
+            board: (od.stopBoardings && od.stopBoardings[leg.index]) || {},
+            alight: (od.stopAlightings && od.stopAlightings[leg.index]) || {}
+        };
+    });
 
-    const legShape = od.legs.map(leg => `${leg.index}|${(leg.stopIds || []).join(',')}`).join(';');
+    const legShape = od.legs.map(leg => `${leg.index}|${legStopOrder(leg).join(',')}`).join(';');
     const shapeKey = `${legShape}#${window.startMin}:${window.lengthMin}#${inWindow.join(',')}`;
     let shape = staticCache && statics.shapes ? statics.shapes.get(shapeKey) : null;
     if (!shape) {
@@ -373,7 +386,16 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
             stopIndices: stopIndicesFor(legs, clockTrack.stops),
             spanStarts: spansUsed ? spanStarts : null,
             spanEnds: spansUsed ? spanEnds : null,
-            legOrders: od.legs.map(leg => new Map((leg.stopIds || []).map((id, i) => [id, i])))
+            legOrders: od.legs.map(leg => {
+                const ids = legStopOrder(leg);
+                const first = new Map();
+                const last = new Map();
+                ids.forEach((id, i) => {
+                    if (!first.has(id)) first.set(id, i);
+                    last.set(id, i);
+                });
+                return { first, last };
+            })
         };
         if (staticCache) {
             if (!statics.shapes) statics.shapes = new Map();
@@ -387,14 +409,14 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     // bus a leg early (owner spotted the consequence: "why does the segment list below show flow for
     // the segments you show as 0?"). Cells change no boarding total — they only say who is who.
     const floatCells = od.allocFloat || {};
-    const cellMatrix = od.legs.map((leg, position) => {
+    const legacyCells = od.legs.map((leg, position) => {
         const order = shape.legOrders[position];
         const out = {};
         for (const [so, row] of Object.entries(floatCells)) {
-            const i = order.get(so);
+            const i = order.first.get(so);
             if (i == null) continue;
             for (const [sd, flow] of Object.entries(row || {})) {
-                const j = order.get(sd);
+                const j = order.last.get(sd);
                 if (j == null || j <= i) continue;
                 out[so] = out[so] || {};
                 out[so][sd] = (out[so][sd] || 0) + (Number(flow) || 0);
@@ -402,11 +424,30 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         }
         return out;
     });
-    // The same cells keyed by the solver's leg INDEX, for a reader that starts from a leg (the
-    // trip-ladder chart). This is a pass-through of the solver's allocated pairs, not a second
-    // matrix: the values are the very cells perDepartureLoads() was handed.
+    // Capacity reads the solver's visit-position cells when it has them, so A-B-A-C keeps the direct
+    // second-A boarding apart from the first. Only an old/hand-built od falls back to stop-id cells.
+    const cellMatrix = useVisit
+        ? od.legs.map(leg => {
+            const source = (od.visitCells && od.visitCells[leg.index]) || {};
+            const out = {};
+            for (const soPos in source) {
+                const i = Number(soPos);
+                for (const sdPos in source[soPos] || {}) {
+                    const j = Number(sdPos);
+                    const flow = Number(source[soPos][sdPos]) || 0;
+                    if (!(flow > 0) || !(j > i)) continue;
+                    const soKey = String(i);
+                    if (!out[soKey]) out[soKey] = {};
+                    out[soKey][String(j)] = (out[soKey][String(j)] || 0) + flow;
+                }
+            }
+            return out;
+        })
+        : legacyCells;
+    // The trip-ladder chart keys its arcs by stop ID and a deduped stop list, so it keeps the
+    // stop-keyed cells even when capacity uses visit positions.
     const cellByLeg = {};
-    od.legs.forEach((leg, position) => { cellByLeg[leg.index] = cellMatrix[position] || {}; });
+    od.legs.forEach((leg, position) => { cellByLeg[leg.index] = legacyCells[position] || {}; });
     const loads = perDepartureLoads({
         legs,
         departures: inWindow,

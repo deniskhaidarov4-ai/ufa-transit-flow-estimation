@@ -199,7 +199,13 @@ export { POI_CATEGORIES };
 //      `uid` so a scheme selection follows the route after a rename or move. The optional
 //      `schemes` block holds the master edits and saved selection items. Old routes get a uid
 //      from their operator and route key; no model number moves.
-export const SCHEMA_VERSION = 41;
+// v42 = ROUTE SCOPE (owner, 2026-12-26). Every route carries `scope`: `municipal` or
+//      `intermunicipal`. Old routes become `municipal`; no route geometry, service or model
+//      number moves.
+// v43 = DAILY ALLOCATION CACHE (derived data). An optional `allocationCache` block stores
+//      the compact whole-day allocation result under its model input key. Absent means no
+//      cached result; the model inputs, routes, stops and all model numbers stay unchanged.
+export const SCHEMA_VERSION = 43;
 
 /** The persisted deterrence shape a brand-new workspace starts with (no peak typed yet). */
 export function defaultDeterrence() {
@@ -213,6 +219,21 @@ export function defaultDeterrence() {
 // the parity is pinned by a harness check rather than left to be noticed.
 export function defaultModelConstants() {
     return { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+}
+
+// Trip penalty: the short-trip ramp (minKm/fullKm) and the separate place-clustering radius
+// (placeKm). A workspace saved before placeKm existed keeps its old clustering radius: it copied
+// its minKm. Every load path uses this so an imported old file cannot silently tie the place
+// radius back to a later minKm edit.
+export function normalizeTripPenalty(raw) {
+    const next = { ...(raw && typeof raw === 'object' ? raw : {}) };
+    const minKm = Number(next.minKm);
+    next.minKm = Number.isFinite(minKm) && minKm >= 0 ? minKm : 0.4;
+    const fullKm = Number(next.fullKm);
+    next.fullKm = Number.isFinite(fullKm) && fullKm > 0 ? fullKm : 1.0;
+    const placeKm = Number(next.placeKm);
+    next.placeKm = Number.isFinite(placeKm) && placeKm >= 0 ? placeKm : next.minKm;
+    return next;
 }
 
 // v6: how many non-residential people one unit of building of a given category
@@ -284,7 +305,7 @@ export const state = {
     stopDatabase: {}, 
     nextStopId: 1,
     operators: {
-        "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+        "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } }
     },
     activeRouteName: null,
     activeOperatorName: null,
@@ -332,10 +353,13 @@ export const state = {
     pendingFetches: 0,
     isFirebaseReady: false,
     isHydrated: false,
+    // True once the stored workspace data has been applied to state. `isHydrated` also
+    // waits for the derived grids, so saves use this flag to stay open while grids compute.
+    isWorkspaceApplied: false,
     _cloudStopCount: 0,
     _chunkCount: 0,  // stored chunk count of the loaded workspace (0 = single document)
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
-    tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+    tripPenalty: { minKm: 0.4, fullKm: 1.0, placeKm: 0.4 },
     modelConstants: defaultModelConstants(),
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     // v6: eight divisors, one per POI category (was a single global 200 before v6).
@@ -424,6 +448,9 @@ export const state = {
     placeCache: { result: null, sig: null },
     rawODCache: { result: null, sig: null },
     allocationSensitivity: 5,
+    // Session-only transfer-routing switch (no schema change). Disabled by default so a direct
+    // solve keeps its numbers. The calibration panel checkbox and setTransferRoutingEnabled() write it.
+    transferRouting: { enabled: false },
     // v25: the trip rate in trips per resident per day. NULL means "never chosen here" and the
     // demand wiring keeps its own default (2.0); a number is a deliberate model input and travels
     // with the workspace and with a scenario. Read it through getDemandRate(), never directly.

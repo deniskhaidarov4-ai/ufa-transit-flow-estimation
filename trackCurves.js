@@ -642,9 +642,9 @@ export function lineTrackPolylines(line, geometry, spacingM = DOUBLE_TRACK_SPACI
 }
 
 // One end loop of a double track line: { depthM, flareM, offsetM }. depthM is how far the loop
-// reaches past the line end along the line direction. flareM widens the loop at the middle of
-// its depth; any radius is allowed. offsetM moves the turning point sideways from the track axis
-// (positive is to the right of the outward direction). Bad fields use defaults.
+// handle reaches past the line end along the line direction. flareM widens the loop at the middle
+// of the line from the line end to the handle; any radius is allowed. offsetM moves the handle
+// sideways from the track axis (positive is to the right of the outward direction). Bad fields use defaults.
 export function cleanEndLoopConfig(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const depth = Number(value.depthM);
@@ -722,9 +722,10 @@ function endFrame(polyline, end) {
     return { proj, endpoint, outward, v };
 }
 
-// Curve of one end loop in lat/lon. The loop starts at the right-hand track end, leaves along
-// the outward direction, turns round and returns to the left-hand track end. It is widest at
-// the middle of its depth (where the flare is applied), then rounds back to the turning point.
+// Curve of one end loop in lat/lon. The loop starts at the right-hand track end, turns round
+// and returns to the left-hand track end. Its centre line runs straight from the line end to
+// the loop handle, so the flare grows across that line instead of across the original line.
+// The loop is widest at the middle of the handle line, then rounds back to the handle.
 // Its shape matches the offset track ends so there is no step at the joint.
 function endLoopPolyline(polyline, end, spacingM, cfg) {
     const frame = endFrame(polyline, end);
@@ -735,30 +736,34 @@ function endLoopPolyline(polyline, end, spacingM, cfg) {
     const flare = Math.max(Number(cfg.flareM) || 0, 0);
     const offset = Number.isFinite(Number(cfg.offsetM)) ? Number(cfg.offsetM) : 0;
     const halfWidth = half + flare;
-    const mid = depth / 2;
+    const chord = add(mul(outward, depth), mul(v, offset));
+    const span = len(chord);
+    const axis = span > EPS ? { x: chord.x / span, y: chord.y / span } : outward;
+    const side = { x: axis.y, y: -axis.x };
+    const mid = span / 2;
     const smooth = (t) => { const c = clamp(t, 0, 1); return c * c * (3 - 2 * c); };
-    const at = (s, lateral) => add(endpoint, add(mul(outward, s), mul(v, lateral)));
-    // The loop grows to its widest point at half depth, then turns round in an elliptical nose.
-    // The centre line shifts smoothly by offsetM so the loop leaves the track ends along the line.
+    // Cross-sections leave the track ends along the original lateral axis and turn
+    // smoothly to a right angle to the handle line by the widest point.
     const profileAt = (s) => {
-        let widthM;
         if (s <= mid) {
-            widthM = 2 * (half + flare * smooth(s / mid));
-        } else {
-            const u = (s - mid) / (depth - mid);
-            widthM = 2 * halfWidth * Math.sqrt(Math.max(0, 1 - u * u));
+            const c = smooth(s / mid);
+            return {
+                halfW: half + flare * c,
+                lateral: unit({ x: v.x * (1 - c) + side.x * c, y: v.y * (1 - c) + side.y * c })
+            };
         }
-        const centre = offset * smooth(s / depth);
-        return { right: centre + widthM / 2, left: centre - widthM / 2 };
+        const u = (s - mid) / (span - mid);
+        return { halfW: halfWidth * Math.sqrt(Math.max(0, 1 - u * u)), lateral: side };
     };
-    const steps = Math.max(24, Math.ceil(depth / 0.75));
+    const steps = Math.max(24, Math.ceil(span / 0.75));
     const right = [];
     const left = [];
     for (let i = 0; i <= steps; i++) {
-        const s = depth * (i / steps);
-        const profile = profileAt(s);
-        right.push(at(s, profile.right));
-        left.push(at(s, profile.left));
+        const s = span * (i / steps);
+        const { halfW, lateral } = profileAt(s);
+        const centre = add(endpoint, mul(axis, s));
+        right.push(add(centre, mul(lateral, halfW)));
+        left.push(add(centre, mul(lateral, -halfW)));
     }
     const out = right.slice();
     for (let i = steps - 1; i >= 0; i--) out.push(left[i]);

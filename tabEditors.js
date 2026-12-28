@@ -33,6 +33,7 @@ function routeShapeSignature(route) {
     if (!route) return '';
     return JSON.stringify({
         service: route.service || null,
+        dayTypeId: state.activeDayTypeId || '',
         startBoundaries: route.startBoundaries || [],
         endBoundaries: route.endBoundaries || [],
         stops: (route.stopRefs || []).map(ref => ref ? `${ref.id}|${ref.isEndStop ? 1 : 0}` : '')

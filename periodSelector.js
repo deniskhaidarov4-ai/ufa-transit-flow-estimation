@@ -14,7 +14,7 @@
 //     was measured, so it always read ~1 ms against a cold period solve of seconds. Only one number
 //     is honest here, so only that one is printed.
 import { state } from './state.js';
-import { setPeriod, activePeriodId, periodWindows, getNetworkSummary, allocationIsFresh, cachedNetworkSummary } from './allocation.js';
+import { setPeriod, activePeriodId, periodWindows, getNetworkSummaryAsync, allocationIsFresh, cachedNetworkSummary } from './allocation.js';
 import { forceRecalculation } from './render.js';
 import { t } from './i18n.js';
 import { DEFAULT_PERIODS } from './periods.js';
@@ -140,9 +140,9 @@ export async function choosePeriod(id) {
             if (typeof window !== 'undefined' && typeof window.waitForVoronoiIdle === 'function') {
                 await window.waitForVoronoiIdle();
             }
-            // Let the corner flag paint before the blocking period solve starts.
+            // Let the corner flag paint before the period solve starts.
             await new Promise((resolve) => setTimeout(resolve, 0));
-            summary = getNetworkSummary();
+            summary = await getNetworkSummaryAsync();
         } catch (e) {
             console.error('Period solve failed:', e);
         }

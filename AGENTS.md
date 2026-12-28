@@ -57,7 +57,7 @@ has run untagged builds since `d6ae36d`, so tagging is an owner decision that ha
   `dev/linkcheck.mjs` with the CDN stub and the VM modules flag; plain `node dev/linkcheck.mjs` cannot
   load the CDN imports or run its parse pass).
 - `node --import ./dev/register.mjs dev/checks.mjs` **21/21** model invariants.
-- `node --import ./dev/register.mjs dev/checks/modes.mjs` **10/10** route modes and schema v31–v33.
+- `node --import ./dev/register.mjs dev/checks/modes.mjs` **11/11** route modes, route mode pill and schema v31–v33.
 - `node --import ./dev/register.mjs dev/checks/track.mjs` **42/42** track editor.
 - `node --import ./dev/register.mjs dev/checks/schemes.mjs` **95/95** scheme library, v41, offset shares,
   auto-place, anchor build/remove/add/place and missing-stop placement, connected capsule body

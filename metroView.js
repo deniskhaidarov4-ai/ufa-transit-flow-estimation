@@ -4,7 +4,7 @@
 // route colors from the workspace, white stop circles, #212529 text, light
 // borders and hover/click info. No external library.
 
-import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle } from './schemeStyles.js';
+import { lineStyleFor, lineLayers, routeStyleFor, sanitizeLineStyleOptions, usesOutlineMarkerStyle, readableTextColor } from './schemeStyles.js';
 import { capsuleSpacingFactor, roundedRectUnionPath } from './schemeGeometry.js';
 import { capsuleConnectedCells, capsuleMarkerGrid } from './routeOrder.js';
 
@@ -1090,16 +1090,6 @@ export function renderMetro(container, geojson, options = {}) {
             color: colorOf(info.color || it.color),
           };
         });
-      const pillH = Math.max(11, Math.round(fs * 0.95));
-      const pillFs = Math.max(8, Math.round(fs * 0.72));
-      const pillGap = 3;
-      const nameGap = 5;
-      const pillWidth = (routeName) => Math.max(pillH + 2, 7 + String(routeName || '').length * 5.5);
-      const pillWidths = endRoutes.map((e) => pillWidth(e.name));
-      const pillTotal = pillWidths.reduce((a, b) => a + b, 0) + pillGap * Math.max(0, endRoutes.length - 1);
-      const hasPills = endRoutes.length > 0;
-      const textW = Math.max(10, 0.62 * fs * String(labelText || '').length);
-      const blockW = hasPills ? pillTotal + nameGap + textW : textW;
       let padX = 9, padY = 9;
       if (markerExtent) {
         const c = Math.abs(Math.cos(markerExtent.rot));
@@ -1115,75 +1105,27 @@ export function renderMetro(container, geojson, options = {}) {
       let lx = coord.x + padX;
       let ly = coord.y + 4;
       let anchor = 'start';
-      let blockLeft = hasPills ? lx : null;
       if (labelAngle != null) {
         // Label rotation around the marker: 0° right, 90° below, 180° left,
         // 270° above. Text rotation stays independent below.
-        const w = Math.max(10, blockW);
+        const w = Math.max(10, 0.62 * fs * String(labelText || '').length);
         const h = fs * 1.3;
         const ur = labelAngle * Math.PI / 180;
         const ux = Math.cos(ur), uy = Math.sin(ur);
         const dist = Math.max(padX, padY) + Math.max((w * Math.abs(ux)) / 2, (h * Math.abs(uy)) / 2);
         const cx = coord.x + ux * dist;
         const cy = coord.y + uy * dist;
-        blockLeft = hasPills ? cx - blockW / 2 : null;
-        lx = hasPills ? blockLeft + pillTotal + nameGap + textW / 2 : cx;
+        lx = cx;
         ly = cy + fs * 0.35;
         anchor = 'middle';
       } else if (side === 'left') {
         lx = coord.x - padX; anchor = 'end';
-        blockLeft = hasPills ? lx - textW - nameGap - pillTotal : null;
       } else if (side === 'above') {
         lx = coord.x; ly = coord.y - padY; anchor = 'middle';
-        if (hasPills) {
-          blockLeft = lx - blockW / 2;
-          lx = blockLeft + pillTotal + nameGap + textW / 2;
-        }
       } else if (side === 'below') {
         lx = coord.x; ly = coord.y + padY + fs; anchor = 'middle';
-        if (hasPills) {
-          blockLeft = lx - blockW / 2;
-          lx = blockLeft + pillTotal + nameGap + textW / 2;
-        }
-      } else if (hasPills) {
-        blockLeft = lx;
-        lx += pillTotal + nameGap;
       }
       const rot = rm.rotation != null ? Number(rm.rotation) : Number(labelRotation);
-      if (hasPills && !rm.hiddenLabel) {
-        const pillGroup = document.createElementNS(SVG_NS, 'g');
-        pillGroup.setAttribute('class', 'route-pills metro-route-pills');
-        pillGroup.setAttribute('data-stop-id', id);
-        pillGroup.setAttribute('data-node-key', id);
-        const pillTop = ly - pillH + pillFs * 0.28;
-        let px = blockLeft;
-        endRoutes.forEach((e, i) => {
-          const w = pillWidths[i];
-          const rect = document.createElementNS(SVG_NS, 'rect');
-          rect.setAttribute('class', 'route-pill');
-          rect.setAttribute('x', px.toFixed(2));
-          rect.setAttribute('y', pillTop.toFixed(2));
-          rect.setAttribute('width', w.toFixed(2));
-          rect.setAttribute('height', String(pillH));
-          rect.setAttribute('rx', (pillH / 2).toFixed(2));
-          rect.setAttribute('fill', e.color);
-          rect.setAttribute('data-route-id', e.rid);
-          pillGroup.appendChild(rect);
-          const pillText = document.createElementNS(SVG_NS, 'text');
-          pillText.setAttribute('class', 'route-pill-text');
-          pillText.setAttribute('x', (px + w / 2).toFixed(2));
-          pillText.setAttribute('y', (pillTop + pillH * 0.74).toFixed(2));
-          pillText.setAttribute('text-anchor', 'middle');
-          pillText.setAttribute('font-size', String(pillFs));
-          pillText.setAttribute('fill', '#ffffff');
-          pillText.setAttribute('font-weight', '700');
-          pillText.setAttribute('style', 'font-family:' + fontFamily + ';');
-          pillText.textContent = e.name;
-          pillGroup.appendChild(pillText);
-          px += w + pillGap;
-        });
-        labelLayer.appendChild(pillGroup);
-      }
       const textX = lx + labelDxGlobal;
       const textY = ly + labelDyGlobal;
       const lxStr = textX.toFixed(2);
@@ -1202,6 +1144,50 @@ export function renderMetro(container, geojson, options = {}) {
       // hide label if marked
       if (rm.hiddenLabel) text.setAttribute('visibility', 'hidden');
       labelLayer.appendChild(text);
+
+      // End-stop route pills are a separate element near the marker. They do
+      // not depend on the label side, nudge, rotation or hidden state.
+      if (endRoutes.length) {
+        const pillH = Math.max(11, Math.round(fs * 0.95));
+        const pillFs = Math.max(8, Math.round(fs * 0.72));
+        const pillGap = 3;
+        const pillWidth = (routeName) => Math.max(pillH + 2, 7 + String(routeName || '').length * 5.5);
+        const pillWidths = endRoutes.map((e) => pillWidth(e.name));
+        const pillTotal = pillWidths.reduce((a, b) => a + b, 0) + pillGap * Math.max(0, endRoutes.length - 1);
+        const pillTop = coord.y + padY + 2;
+        let px = coord.x - pillTotal / 2;
+        const pillGroup = document.createElementNS(SVG_NS, 'g');
+        pillGroup.setAttribute('class', 'route-pills metro-route-pills');
+        pillGroup.setAttribute('data-stop-id', id);
+        pillGroup.setAttribute('data-node-key', id);
+        pillGroup.setAttribute('pointer-events', 'none');
+        endRoutes.forEach((e, i) => {
+          const w = pillWidths[i];
+          const rect = document.createElementNS(SVG_NS, 'rect');
+          rect.setAttribute('class', 'route-pill');
+          rect.setAttribute('x', px.toFixed(2));
+          rect.setAttribute('y', pillTop.toFixed(2));
+          rect.setAttribute('width', w.toFixed(2));
+          rect.setAttribute('height', String(pillH));
+          rect.setAttribute('rx', (pillH / 2).toFixed(2));
+          rect.setAttribute('fill', e.color);
+          rect.setAttribute('data-route-id', e.rid);
+          pillGroup.appendChild(rect);
+          const pillText = document.createElementNS(SVG_NS, 'text');
+          pillText.setAttribute('class', 'route-pill-text');
+          pillText.setAttribute('x', (px + w / 2).toFixed(2));
+          pillText.setAttribute('y', (pillTop + pillH * 0.74).toFixed(2));
+          pillText.setAttribute('text-anchor', 'middle');
+          pillText.setAttribute('font-size', String(pillFs));
+          pillText.setAttribute('fill', readableTextColor(e.color));
+          pillText.setAttribute('font-weight', '700');
+          pillText.setAttribute('style', 'font-family:' + fontFamily + ';');
+          pillText.textContent = e.name;
+          pillGroup.appendChild(pillText);
+          px += w + pillGap;
+        });
+        labelLayer.appendChild(pillGroup);
+      }
     }
   }
 

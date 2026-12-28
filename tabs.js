@@ -45,8 +45,9 @@ import { state } from './state.js';
 import { t, translateUi } from './i18n.js';
 import { partnerZoneFlows } from './desireLines.js';
 import { canEditRole } from './globalRoles.js';
-import { escapeHtml } from './utils.js';
+import { escapeHtml, skeletonHtml } from './utils.js';
 import { routeTitle } from './routeIdentity.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 import { routeCapacityReport } from './routeCapacity.js';
 import { resolveService } from './operatingModel.js';
 import { normalizeMode } from './transitModes.js';
@@ -57,6 +58,7 @@ import { assessLoad } from './demandLevels.js';
 import { buildRouteProfile } from './routeProfile.js';
 import { DEFAULT_PERIODS } from './periods.js';
 import { setBusyLabel } from './busy.js';
+import { yieldToMainThread, runPlanSync, runPlanAsync } from './asyncPlan.js';
 import { coverage } from './observations.js';
 import { operatingCost } from './operatingCost.js';
 import { validateObservations } from './loadValidation.js';
@@ -66,6 +68,7 @@ import { simulationMinute } from './simulationClock.js';
 import { syncActiveEditors, mountedEditor } from './tabEditors.js';
 import { dutyReport } from './duties.js';
 import { decodeWorkspaceData } from './workspaceCodec.js';
+import { mountRedundancyTab, refreshRedundancyTab } from './redundancyTab.js';
 
 export const TABS = ['map', 'routes', 'stops', 'vehicles', 'places', 'schemes', 'stats', 'calibration', 'demandDistribution', 'dictionary', 'roles', 'history'];
 
@@ -77,7 +80,7 @@ export const SUBVIEWS = {
     vehicles: ['models', 'fleet'],
     places: ['clusters', 'coverage'],
     schemes: ['build', 'editor'],
-    stats: ['pivot', 'report', 'demand', 'charts'],
+    stats: ['pivot', 'report', 'demand', 'charts', 'redundancy'],
     calibration: ['model', 'ridership', 'loads'],
     demandDistribution: ['timing', 'days']
 };
@@ -351,10 +354,17 @@ async function buildAnswerData() {
     const routeObjects = new Map();
     let routeCount = 0;
     let stopCount = 0;
+    let sliceStart = performance.now();
+    const pauseIfNeeded = async () => {
+        if (performance.now() - sliceStart < 12) return;
+        await yieldToMainThread();
+        sliceStart = performance.now();
+    };
 
     for (const opKey in state.operators || {}) {
         const routesOfOperator = state.operators[opKey]?.routes || {};
         for (const routeKey in routesOfOperator) {
+            await pauseIfNeeded();
             routeCount++;
             const route = routesOfOperator[routeKey];
             let od = null;
@@ -412,6 +422,7 @@ async function buildAnswerData() {
                 busHours: available && report.fleet ? report.fleet.busHours : null,
                 capacityPerRun: available ? report.capacityPerRun : null
             });
+            await pauseIfNeeded();
 
             if (!available) continue;
 
@@ -419,6 +430,7 @@ async function buildAnswerData() {
             for (const leg of od.legs || []) legLabels.set(leg.index, directionLabel(leg));
 
             for (const departure of report.loads.departures || []) {
+                await pauseIfNeeded();
                 const shown = displayDeparture(departure, vehicle);
                 for (const leg of shown.legs || []) {
                     const direction = legLabels.get(leg.legIndex) || `Leg ${Number(leg.legIndex) + 1}`;
@@ -555,7 +567,7 @@ function passageHour(minute) {
  * needs the planned runs (dutyReport) because a meal, a rest stop or a service-end split moves the
  * clock after buildTrack() has produced it. See plannedStopEvents() below.
  */
-export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
+function* stopPassagesPlan(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
     const byStop = new Map();
     const routeRows = [];
     const entryFor = (id) => {
@@ -624,6 +636,7 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
 
             for (const ref of refs) entryFor(ref.id)[timed ? 'timed' : 'untimed'].add(key);
             routeRows.push({ key, opKey, routeKey, timed, departures, reason });
+            yield;
         }
     }
 
@@ -664,6 +677,10 @@ export function stopPassages(operators = state.operators || {}, dayTypeId = stat
         });
     }
     return { byStop: out, routes: routeRows };
+}
+
+export function stopPassages(operators = state.operators || {}, dayTypeId = state.activeDayTypeId) {
+    return runPlanSync(stopPassagesPlan(operators, dayTypeId));
 }
 
 // The row-level passage for one stop: the map's answer, or WHY there is none. Kept beside
@@ -710,7 +727,7 @@ export async function buildStopRows(records = []) {
     let passageMap = new Map();
     let passageError = '';
     try {
-        passageMap = stopPassages().byStop;
+        passageMap = (await runPlanAsync(stopPassagesPlan())).byStop;
     } catch (e) {
         passageError = e && e.message ? e.message : String(e);
     }
@@ -1500,6 +1517,7 @@ function renderObservedVsPredicted(data) {
             select.dataset.sig = sig;
             if (current && choices.some((c) => c.key === current)) select.value = current;
         }
+        bindRouteSelectModePill(select, document.getElementById('obsRouteMode'));
     }
     const button = document.getElementById('obsOpenEditorBtn');
     if (button && !_obsEditorBound) {
@@ -1856,7 +1874,7 @@ export function vehicleFleetHtml(fleet, filter = VEHICLE_FILTER) {
     }
     const filtersHtml = `<div class='fleet-filters' style='display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:0 0 8px;'>
         <label class='hint small'>Operator<select data-vehicle-filter='op' aria-label='Filter the fleet by operator' style='display:block;margin-top:2px;max-width:16rem;'>${opOptions.join('')}</select></label>
-        <label class='hint small'>Route<select data-vehicle-filter='route' aria-label='Filter the fleet by route' style='display:block;margin-top:2px;max-width:20rem;'>${routeOptions.join('')}</select></label>
+        <label class='hint small'>Route<span class='route-select-line' style='margin-top:2px;max-width:20rem;'><select data-vehicle-filter='route' aria-label='Filter the fleet by route'>${routeOptions.join('')}</select><span id='fleetRouteFilterMode' class='route-select-mode' hidden></span></span></label>
         <span class='hint small'>${ordered.length} of ${rows.length} bus${rows.length === 1 ? '' : 'es'} shown</span>
     </div>`;
     if (!ordered.length) {
@@ -1924,6 +1942,7 @@ function renderVehicleTable(data) {
         return;
     }
     host.innerHTML = vehicleFleetHtml(fleet);
+    bindRouteSelectModePill(host.querySelector("[data-vehicle-filter='route']"), host.querySelector('#fleetRouteFilterMode'));
     // One order, one repaint: the click sets the same state the render reads, so no second ordering
     // exists anywhere and aria-sort moves with the arrow.
     host.querySelectorAll('.sort-btn[data-sort]').forEach((btn) => {
@@ -2647,7 +2666,7 @@ export async function buildPlaceRows() {
     let wiring = null;
     if (mods.wiring.isDemandModelEnabled()) {
         try {
-            wiring = mods.wiring.getDemandPlaceOD({ places });
+            wiring = await mods.wiring.ensureDemandPlaceODAsync({ places });
         } catch (e) {
             notes.trade = `The demand model could not produce a place matrix: ${e && e.message ? e.message : e}`;
         }
@@ -2795,7 +2814,7 @@ export function placeTableHtml(data) {
         const stopsTitle = `${fmtInt(stopCount)} stop${stopCount === 1 ? '' : 's'} in this place:`
             + ` ${row.stopNames.length ? row.stopNames.join(' · ') : 'none named'}.`
             + ' Membership comes from places.js computePlaces(): a stop joins the place whose spread stays'
-            + ' inside twice the trip-penalty minimum (state.tripPenalty.minKm). A geometry rule typed into'
+            + ' inside twice the place radius (state.tripPenalty.placeKm). A geometry rule typed into'
             + ' the workspace, not a measurement.';
         const tradeTitle = (row.toursOut === null || row.toursIn === null)
             ? row.toursNote
@@ -2863,7 +2882,7 @@ export function placeTableHtml(data) {
     }).join('');
 
     const note = `<b>Places</b> are the model's own clusters, not city districts: places.js groups stops`
-        + ` whose pairwise spread stays inside twice the trip-penalty minimum (state.tripPenalty.minKm, a`
+        + ` whose pairwise spread stays inside twice the place radius (state.tripPenalty.placeKm, a`
         + ` value typed in the workspace), which is why a place can group several stops or one.`
         + ` <b>Stops</b> is how many stops it groups, and <b>Routes</b> how many routes call at any of them`
         + ` (read from each route's own stop list). <b>Tours out</b> and <b>Tours in</b> are the demand`
@@ -2886,7 +2905,7 @@ export function placeTableHtml(data) {
         name: "The place as the model clusters it (places.js computePlaces / getPlaceName). The name is a"
             + ' label taken from its highest-population member stop unless a planner renamed it — not a measurement.',
         stops: 'How many stops the clustering puts in this place. Membership is a geometry rule typed into'
-            + ' the workspace (state.tripPenalty.minKm), so it is assumed by construction, not measured.',
+            + ' the workspace (state.tripPenalty.placeKm), so it is assumed by construction, not measured.',
         trade: "The demand model's per-place trade in the selected window, from placeTradeFlows() — the same"
             + ' read-out the Places popup prints. Uncalibrated: calibration is Phase 3/4.',
         routes: "How many routes call at any stop in this place, read from each route's own stop list"
@@ -3471,12 +3490,19 @@ async function loadPeriodRiders(force = false) {
     if (typeof window.getPeriodAllocations !== 'function') {
         return { ready: false, reason: 'The period report is not available on this page.' };
     }
-    const key = dataKey();
+    let allocSig = '';
+    try {
+        const allocation = await import('./allocation.js');
+        if (typeof allocation.allocationSignature === 'function') allocSig = allocation.allocationSignature();
+    } catch (e) { /* the period call below will report a missing solver */ }
+    const key = `${dataKey()}|alloc=${allocSig}`;
     if (!force && _periodRiders.key === key && _periodRiders.value) return _periodRiders.value;
     setBusyLabel('pivot', 'Solving every reporting period');
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
-        const result = window.getPeriodAllocations({ force });
+        const result = typeof window.getPeriodAllocationsAsync === 'function'
+            ? await window.getPeriodAllocationsAsync({ force })
+            : window.getPeriodAllocations({ force });
         if (!result || !result.ready) {
             return { ready: false, reason: (result && result.reason) || 'No period split is available for this workspace.' };
         }
@@ -3508,7 +3534,7 @@ async function loadPeriodRiders(force = false) {
             note: `${(result.periods || []).length} windows solved in ${Math.round(result.periodMs || 0)} ms` +
                 (result.costRatio ? ` (${result.costRatio.toFixed(1)}× the whole-day solve)` : '') +
                 `. Each window is solved and rounded on its own, so the column total can differ from the whole day` +
-                ` (${fmtInt(result.dailyFloat)}) by a head or two.`
+                ` (${fmtInt(result.dailyFloat)}): waiting, route choice and capacity are priced for each window, and rounding adds a head or two.`
         };
         _periodRiders = { key, value };
         return value;
@@ -3526,6 +3552,7 @@ async function buildPivot(force = false) {
     const host = document.getElementById('pivotHost');
     if (!host || !status) return;
     status.textContent = measure.periodSource ? 'Solving every reporting period…' : 'Aggregating the selected window…';
+    host.innerHTML = skeletonHtml({ label: 'Calculating the pivot…', rows: 6 });
 
     let records = [];
     let note = '';
@@ -4180,6 +4207,8 @@ export async function buildReport({ force = false } = {}) {
     const metaEl = document.getElementById('reportMeta');
     if (!host) return;
     setBusyLabel('report', 'Building report');
+    if (metaEl) metaEl.textContent = 'Calculating the report…';
+    host.innerHTML = skeletonHtml({ label: 'Calculating the report…', rows: 8 });
     try {
         await new Promise((resolve) => setTimeout(resolve, 0));
         const data = await collectAnswerData({ force });
@@ -4497,16 +4526,58 @@ function renderActiveData(data, force) {
         }
         else if (view === 'charts') {
             const out = document.getElementById('chartOutput');
+            if (out && out.querySelector('.stats-skeleton')) {
+                out.innerHTML = '';
+                out.style.display = 'none';
+            }
             if (out && /Loads recalculating/.test(out.textContent || '')) {
                 out.innerHTML = '<div class="hint small">Loads changed. Choose a chart to draw it again.</div>';
                 out.style.display = 'block';
             }
             _ensureChartSelectors(data);
         }
+        else if (view === 'redundancy') {
+            refreshRedundancyTab();
+        }
         return;
     }
     if (_activeTab === 'calibration' && view === 'loads') renderObservedVsPredicted(data);
     if (_activeTab === 'vehicles' && view === 'fleet') renderVehicleTable(data);
+}
+
+// Show skeleton rows or a chart block in a Stats host while its figures are built.
+// The caption is also the accessible status text, so a screen reader hears the wait.
+function putSkeleton(id, label, opts = {}) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.innerHTML = skeletonHtml({ label, ...opts });
+    if (opts.chart && el.style.display === 'none') el.style.display = 'block';
+}
+
+function markStatsLoading(view = currentSubview()) {
+    if (typeof document === 'undefined' || _activeTab !== 'stats') return;
+    if (view === 'pivot') {
+        const status = document.getElementById('pivotStatus');
+        if (status) status.textContent = 'Calculating the pivot…';
+        putSkeleton('pivotHost', 'Calculating the pivot…', { rows: 6 });
+    } else if (view === 'report') {
+        const metaEl = document.getElementById('reportMeta');
+        if (metaEl) metaEl.textContent = 'Calculating the report…';
+        putSkeleton('reportHost', 'Calculating the report…', { rows: 8 });
+    } else if (view === 'demand') {
+        const status = document.getElementById('diagStatus');
+        if (status) status.textContent = 'Calculating the demand ladder…';
+        putSkeleton('diagNetwork', 'Calculating the demand ladder…', { rows: 3 });
+        putSkeleton('diagRoutes', '', { rows: 4 });
+    } else if (view === 'charts') {
+        const status = document.getElementById('chartsStatus');
+        if (status) status.textContent = 'Calculating figures…';
+        putSkeleton('chartOutput', 'Calculating figures for the chart…', { chart: true });
+    } else if (view === 'redundancy') {
+        const status = document.getElementById('redundancyStatus');
+        if (status) status.textContent = 'Calculating redundancy…';
+        putSkeleton('redundancyCanvas', 'Calculating redundancy…', { chart: true });
+    }
 }
 
 // An open load view must not keep old numbers on screen while the allocation is stale. Put a
@@ -4515,6 +4586,7 @@ function markLoadViewsPending() {
     if (typeof document === 'undefined') return;
     const view = currentSubview();
     if (!tabNeedsData(_activeTab, view)) return;
+    if (_activeTab === 'stats') { markStatsLoading(view); return; }
     const text = 'Loads recalculating…';
     const put = (id) => {
         const el = document.getElementById(id);
@@ -4524,11 +4596,6 @@ function markLoadViewsPending() {
         put('routeTableHost');
     } else if (_activeTab === 'stops') {
         put(view === 'schedules' ? 'stopScheduleHost' : 'stopTableHost');
-    } else if (_activeTab === 'stats') {
-        if (view === 'pivot') put('pivotHost');
-        else if (view === 'report') put('reportHost');
-        else if (view === 'demand') { put('diagNetwork'); put('diagRoutes'); }
-        else if (view === 'charts') put('chartOutput');
     } else if (_activeTab === 'calibration' && view === 'loads') {
         put('obsValidationHost');
     } else if (_activeTab === 'vehicles' && view === 'fleet') {
@@ -4542,7 +4609,8 @@ function ensureTabData(force = false) {
     if (!tabNeedsData(_activeTab, currentSubview())) return;
     const seq = ++_answerSeq;
     setBusyLabel('tabs', 'Computing figures');
-    if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
+    if (_activeTab === 'stats') markStatsLoading(currentSubview());
+    else if (window.allocationIsFresh && !window.allocationIsFresh()) markLoadViewsPending();
     // Let the corner flag paint before a cold solve or a synchronous all-route build starts.
     const ready = new Promise((resolve) => setTimeout(resolve, 0))
         .then(() => ((typeof window !== 'undefined' && typeof window.ensureAllocationFresh === 'function')
@@ -4630,7 +4698,9 @@ export function renderSubviewRouteBar() {
         if (!names.length) continue;
         options.push(`<optgroup label="${escapeHtml(opKey)}">`);
         for (const routeKey of names) {
-            options.push(`<option value="${escapeHtml(`${opKey}||${routeKey}`)}">${escapeHtml(routeKey)}</option>`);
+            const route = routes[routeKey];
+            const mode = route ? normalizeMode(route.mode) : '';
+            options.push(`<option value="${escapeHtml(`${opKey}||${routeKey}`)}"${mode ? ` data-mode="${escapeHtml(mode)}"` : ''}>${escapeHtml(routeKey)}</option>`);
         }
         options.push('</optgroup>');
     }
@@ -4648,12 +4718,14 @@ export function renderSubviewRouteBar() {
     if (!options.length) {
         select.innerHTML = '<option value="">no routes in this workspace</option>';
         select.disabled = true;
+        bindRouteSelectModePill(select, document.getElementById('routesSubviewRouteMode'));
         if (note) note.textContent = 'Add a route to choose one.';
         return subview;
     }
     select.disabled = false;
     select.innerHTML = options.join('');
     if (wanted) select.value = wanted;
+    bindRouteSelectModePill(select, document.getElementById('routesSubviewRouteMode'));
     if (note) {
         note.textContent = remembered
             ? 'this view remembers its own route, and the map follows it while you are here'
@@ -4985,6 +5057,7 @@ export function initTabs() {
     });
 
     // Charts are built only when a request button is clicked. No auto-build.
+    try { mountRedundancyTab(); } catch (e) { console.warn('Redundancy analysis did not mount:', e); }
 
 
     // Generic CSV export for any table: inject a small button into the corner of every
@@ -5388,6 +5461,7 @@ function _ensureChartSelectors(data) {
         routeSel.dataset.sig = sig;
         if (current && choices.some((c) => c.key === current)) routeSel.value = current;
     }
+    bindRouteSelectModePill(routeSel, document.getElementById('chartRouteMode'));
     const periodSel = document.getElementById('chartPeriodSelect');
     if (periodSel && !periodSel.dataset.ready) {
         periodSel.innerHTML = periodChoices()
@@ -5558,7 +5632,7 @@ export function pairRecoveryColor(recovery, worst, best) {
 let _allocationMod = null;
 async function _reportForWindow(opKey, routeKey, windowId) {
     if (!_allocationMod) _allocationMod = await import('./allocation.js');
-    const od = _allocationMod.computeRouteODInPeriod(opKey, routeKey, windowId);
+    const od = await _allocationMod.computeRouteODInPeriodAsync(opKey, routeKey, windowId);
     if (!od) return null;
     const rc = await import('./routeCapacity.js');
     return rc.routeCapacityReport(opKey, routeKey, od);
@@ -5574,22 +5648,25 @@ const WINDOW_REPORT_CACHE_LIMIT = 4;
 async function _reportsForWindow(data, windowId) {
     const wanted = windowId || 'daily';
     if (wanted === (state.period || 'daily')) return data.capacityReports;
-    const key = `${dataKey()}|alloc=${(state.allocatedCache && state.allocatedCache.sig) || ''}|window=${wanted}`;
+    if (!_allocationMod) _allocationMod = await import('./allocation.js');
+    const key = `${dataKey()}|alloc=${_allocationMod.allocationSignature()}|window=${wanted}`;
     const hit = _windowReportCache.get(key);
     if (hit) return hit;
-    if (!_allocationMod) _allocationMod = await import('./allocation.js');
     const rc = await import('./routeCapacity.js');
     const reports = new Map();
     for (const route of (data.routes || [])) {
         if (!route.available) continue;
         try {
-            const od = _allocationMod.computeRouteODInPeriod(route.opKey, route.routeKey, wanted);
+            const od = await _allocationMod.computeRouteODInPeriodAsync(route.opKey, route.routeKey, wanted);
             const report = od ? rc.buildRouteCapacity(route.opKey, route.routeKey, od, { loadsOnly: true }) : null;
             if (report && report.available) reports.set(`${route.opKey}||${route.routeKey}`, report);
         } catch (e) { /* this route has no figures in this window */ }
     }
-    if (_windowReportCache.size >= WINDOW_REPORT_CACHE_LIMIT) _windowReportCache.clear();
-    _windowReportCache.set(key, reports);
+    const afterKey = `${dataKey()}|alloc=${_allocationMod.allocationSignature()}|window=${wanted}`;
+    if (afterKey === key) {
+        if (_windowReportCache.size >= WINDOW_REPORT_CACHE_LIMIT) _windowReportCache.clear();
+        _windowReportCache.set(key, reports);
+    }
     return reports;
 }
 
@@ -5806,9 +5883,19 @@ function _findStop(stops, text) {
 
 function _showOutput(show) {
     const host = document.getElementById('chartOutput');
-    if (host) host.style.display = show ? 'block' : 'none';
+    if (host) {
+        if (host.querySelector('.stats-skeleton')) host.innerHTML = '';
+        host.style.display = show ? 'block' : 'none';
+    }
     const print = document.getElementById('chartPrintBtn');
     if (print) print.style.display = show ? 'inline-block' : 'none';
+}
+
+function _showChartSkeleton(label = 'Calculating figures for the chart…') {
+    const host = document.getElementById('chartOutput');
+    if (!host) return;
+    host.innerHTML = skeletonHtml({ label, chart: true });
+    host.style.display = 'block';
 }
 
 // Print ONLY the chart that is on screen: the image is exported from the live ECharts
@@ -5865,6 +5952,7 @@ export async function renderCharts(chartId) {
         if (!Number.isInteger(legIndex) || legSel.value === '') { _setStatus('Pick a leg first.'); return; }
         // The chart's period is its OWN solve: a period's OD cells are that period's allocation.
         _setStatus(`Building the ${_periodLabel(period)} figures…`);
+        _showChartSkeleton(`Calculating the ${_periodLabel(period)} figures…`);
         await new Promise((resolve) => setTimeout(resolve, 0));
         const wanted = period ? period.id : 'daily';
         let report = null;
@@ -5985,6 +6073,7 @@ export async function renderCharts(chartId) {
         return;
     }
     _setStatus(`Building the ${_periodLabel(period)} figures…`);
+    _showChartSkeleton(`Calculating the ${_periodLabel(period)} figures…`);
     await new Promise((resolve) => setTimeout(resolve, 0));
     let reports;
     try {

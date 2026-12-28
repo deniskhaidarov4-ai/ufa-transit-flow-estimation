@@ -1,10 +1,10 @@
-import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
+import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale, normalizeTripPenalty } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeCostAssumptions, normalizeActiveRouteBySubview, normalizeDutyRulesByMode } from './workspaceMigrations.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
-import { solveBeta0 } from './math.js';
+import { solveBeta0Async } from './math.js';
 import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
 
 export function migrateStopDatabase(stops) {
@@ -76,32 +76,41 @@ export function migrateStopDatabase(stops) {
 import { migrateWorkspacePayload, normalizeDutyRules, normalizeRoutePricing, routeStopIdsIn } from './workspaceMigrations.js';
 import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normalizeScenarioStatsBase } from './scenarioStore.js';
 import { applyPersistedOperatingModel } from './operatingModel.js';
+import { primePersistedAllocationCache } from './allocation.js';
 export { migrateWorkspacePayload };
 
-export function runBeta0MigrationIfNeeded() {
-    if (state._migratedBeta0_2_3_1) return;
-    let hasRidership = false;
-    for (const op in state.operators) {
-        for (const rte in state.operators[op].routes) {
-            if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
-        }
-        if (hasRidership) break;
-    }
-    if (hasRidership) {
-        try {
-            const result = solveBeta0();
-            if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
-                const clamped = Math.max(0.1, Math.min(10, result.solved));
-                state.sliders.b0 = clamped;
-                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
+let _beta0MigrationRunning = false;
+
+export async function runBeta0MigrationIfNeeded() {
+    if (state._migratedBeta0_2_3_1 || _beta0MigrationRunning) return;
+    _beta0MigrationRunning = true;
+    try {
+        let hasRidership = false;
+        for (const op in state.operators) {
+            for (const rte in state.operators[op].routes) {
+                if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
             }
-        } catch (e) { console.error("β0 migration failed:", e); }
+            if (hasRidership) break;
+        }
+        if (hasRidership) {
+            try {
+                const result = await solveBeta0Async();
+                if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
+                    const clamped = Math.max(0.1, Math.min(10, result.solved));
+                    state.sliders.b0 = clamped;
+                    console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
+                }
+            } catch (e) { console.error("β0 migration failed:", e); }
+        }
+        state._migratedBeta0_2_3_1 = true;
+        setTimeout(() => window.saveState?.(true), 100);
+    } finally {
+        _beta0MigrationRunning = false;
     }
-    state._migratedBeta0_2_3_1 = true;
-    setTimeout(() => window.saveState?.(true), 100);
 }
 
 export function applyHydratedWorkspace(parsed) {
+    const incomingSchema = Number(parsed?.schemaVersion) || 1;
     parsed = migrateWorkspacePayload(parsed);
     if (parsed.operators) {
         for (let op in parsed.operators) {
@@ -159,11 +168,11 @@ export function applyHydratedWorkspace(parsed) {
         if (Object.keys(state.stopDatabase).length > 0) {
             const allStops = Object.keys(state.stopDatabase);
             state.operators = {
-                "Recovered Operator": { visible: true, routes: { "Recovered Route": { uid: newRouteUid(), stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } }
+                "Recovered Operator": { visible: true, routes: { "Recovered Route": { uid: newRouteUid(), stopRefs: allStops.map(id => ({ id, isEndStop: false })), visible: true, creator: state.currentUserEmail || "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } }
             };
             state.activeRouteName = "Recovered Route"; state.activeOperatorName = "Recovered Operator";
         } else {
-            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", color: '0d6efd', annualRidership: 0 } } } };
+            state.operators = { "Default Operator": { visible: true, routes: { "Route 1": { uid: newRouteUid(), stopRefs: [], visible: true, creator: state.currentUserEmail || "", category: "current", scope: "municipal", color: '0d6efd', annualRidership: 0 } } } };
             state.activeRouteName = null; state.activeOperatorName = null;
         }
     } else {
@@ -195,7 +204,7 @@ export function applyHydratedWorkspace(parsed) {
     state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
 
     if (parsed.sliders) state.sliders = parsed.sliders;
-    if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
+    if (parsed.tripPenalty) state.tripPenalty = normalizeTripPenalty(parsed.tripPenalty);
     if (parsed.modelConstants) state.modelConstants = parsed.modelConstants;
     // v15: only a workspace that carries its own decay sets it. An older payload leaves the session
     // setting (URL / remembered preference / default) in place, and the next save pins whatever was
@@ -267,6 +276,9 @@ export function applyHydratedWorkspace(parsed) {
     state._migratedBeta0_2_3_1 = !!parsed._migratedBeta0_2_3_1;
 
     state.allocatedCache = { sig: null, perRoute: {}, summary: null };
+    // v43: hold the workspace's compact daily allocation cache until the first allocation
+    // read can verify its model input key. A stale or malformed block is discarded there.
+    primePersistedAllocationCache(parsed.allocationCache || null);
     state.placeCache = { result: null, sig: null };
     state.rawODCache = { result: null, sig: null };
     state.matrixView = 'allocated';
@@ -282,10 +294,15 @@ export function applyHydratedWorkspace(parsed) {
     if(document.getElementById('gridLayerSelect')) document.getElementById('gridLayerSelect').value = state.activeGridLayer;
 
     state.isHydrated = true;
+    state.isWorkspaceApplied = true;
 
     return {
         hasCorruptedStops: migrationResult.corrupted > 0,
         migratedCount: migrationResult.migrated,
-        migratedPaths
+        migratedPaths,
+        // True when an older payload was migrated. Callers that own storage save it
+        // back, so the next load does not migrate the same old document again.
+        schemaMigrated: incomingSchema < SCHEMA_VERSION,
+        incomingSchema
     };
 }

@@ -41,7 +41,7 @@ import { mountSchemesTab, setSchemesSubview } from '../schemesTab.js';
 import { normalizeSchemeLibrary } from '../schemeLibrary.js';
 import { buildCanonicalStops } from '../metroAdapter.js';
 import { renderMetro } from '../metroView.js';
-import { applyEditsToSvg } from '../schemeEditor.js';
+import { applyEditsToSvg, sheetOverflowElements } from '../schemeEditor.js';
 import { setLanguage } from '../i18n.js';
 
 const rows = document.getElementById('rows');
@@ -117,10 +117,78 @@ function cleanupAnchoredMetroEditor(debug) {
     S.mode = 'geographic'; S.checked = new Set();
     S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
     S.anchorStopId = null; S.transferLinks = []; S.transferMode = false; S.transferFrom = null;
-    S.directionArrows = []; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.directionArrows = []; S.routePills = []; S.routePillMode = false; S.endStopPills = {}; S.endStopLists = []; S.endStopListMode = false; S.dragMissingStopId = null; S.editHistory = { undo: [], redo: [] };
+    S.sheetExtras = {}; S.selectedSheetItem = null; S.schemeCheckIssues = null; S.selectedTransferLink = null; S.selectedStop = null; S.view = null; S.editorView = null;
+    S.geometryEdits = { edges: {}, removedWaypoints: [] }; S.editorGeometryMeta = null;
+    S.segmentMoveMode = false; S.equalizeMode = false; S.equalizeFrom = null;
+    S.selectedSegmentEdges = []; S.selectedSegmentNodes = []; S.segmentSelectionAnchor = null;
+    S.waypointAddMode = false; S.reorderMarkersMode = false; S.directionArrowMode = false; S.angleAlignMode = false; S.routeAngleMode = false; S.routePillMode = false; S.angleRef = null;
     state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
     S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
     debug.render();
+}
+
+function setupChainMetroEditor(debug, opts = {}) {
+    const S = debug.state;
+    const prevRefs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T1.stopRefs));
+    const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+    const prevS3 = state.stopDatabase.s3;
+    state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.74, lon: 55.955, stopType: 'bus' };
+    state.operators.TestOp.routes.T1.stopRefs = [
+        { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+    ];
+    if (opts.twoRoutes) {
+        state.operators.TestOp.routes.T2.stopRefs = [
+            { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+        ];
+    }
+    const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+    const cs1 = canonical.stopToCanonical.s1;
+    const cs2 = canonical.stopToCanonical.s2;
+    const cs3 = canonical.stopToCanonical.s3;
+    const pair = (a, b) => (a < b ? [a, b] : [b, a]);
+    const e13 = pair(cs1, cs3);
+    const e32 = pair(cs3, cs2);
+    const id = opts.id || 'sch_chain';
+    const lib = normalizeSchemeLibrary({
+        version: 1,
+        master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+        items: [{
+            id, name: 'Chain check', mode: 'metro',
+            routeRefs: opts.twoRoutes
+                ? [
+                    { uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' },
+                    { uid: 'rt_test_t2', key: 'TestOp||T2', op: 'TestOp', name: 'Second route' },
+                ]
+                : [{ uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' }],
+            view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+            anchor: {
+                nodes: { [cs1]: [55.95, 54.73], [cs3]: [55.955, 54.74], [cs2]: [55.96, 54.73] },
+                edges: [
+                    { id: 'e_13', from: e13[0], to: e13[1], routes: opts.twoRoutes ? ['rt_test_t1', 'rt_test_t2'] : ['rt_test_t1'] },
+                    { id: 'e_32', from: e32[0], to: e32[1], routes: opts.twoRoutes ? ['rt_test_t1', 'rt_test_t2'] : ['rt_test_t1'] },
+                ],
+            },
+            edits: opts.edits || {},
+        }],
+    });
+    state.schemes = lib;
+    S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master'; S.activeSubview = 'build';
+    debug.mountSchemesTab();
+    debug.openSchemeById(id);
+    debug.render();
+    const buildPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="build"]');
+    const editorPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+    if (buildPanel) buildPanel.classList.remove('is-active');
+    if (editorPanel) editorPanel.classList.add('is-active');
+    setSchemesSubview('editor');
+    const restore = () => {
+        state.operators.TestOp.routes.T1.stopRefs = prevRefs;
+        state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+        if (prevS3 === undefined) delete state.stopDatabase.s3;
+        else state.stopDatabase.s3 = prevS3;
+    };
+    return { item: state.schemes.items[0], cs1, cs2, cs3, restore };
 }
 
 state.operators = {
@@ -178,7 +246,10 @@ async function run() {
     const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
     const panel = doc.getElementById('tabPanel-schemes');
     if (!panel) throw new Error('index.html has no Schemes tab panel');
-    document.getElementById('schemeHost').appendChild(document.importNode(panel, true));
+    const importedPanel = document.importNode(panel, true);
+    importedPanel.classList.add('is-active');
+    importedPanel.setAttribute('aria-hidden', 'false');
+    document.getElementById('schemeHost').appendChild(importedPanel);
     mountSchemesTab();
     await wait(60);
 
@@ -453,16 +524,16 @@ async function run() {
         return 'compact rows; controls only for selected stop; pin renamed to Highlight';
     });
 
-    record('Editor puts selected-stop fields above the tool settings', () => {
+    record('Editor puts Editing tools above selected-stop fields and Changes after them', () => {
         const changes = document.getElementById('schemeChangesPanel');
         const selectionText = document.getElementById('schemeEditSelectionText');
         const fields = document.getElementById('schemeEditMarkerFields');
         const toolRow = document.getElementById('schemeEditorToolRow');
         assert(changes && selectionText && fields && toolRow, 'missing Editor panel element');
         const follows = (a, b) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
-        assert(follows(changes, selectionText), 'selected-stop heading must come after Changes');
+        assert(follows(toolRow, selectionText), 'Editing tool settings must come before the selected-stop heading');
         assert(follows(selectionText, fields), 'selected-stop fields must follow their heading');
-        assert(follows(fields, toolRow), 'selected-stop fields must come before the Editing tool settings');
+        assert(follows(fields, changes), 'Changes must come after the selected-stop fields');
         for (const id of [
             'markerShapeSelect', 'markerRotationSlider', 'routeMarkerSelect', 'routeMarkerShapeSelect',
             'routeMarkerRotationSlider', 'editorLabelSide', 'editorLabelAngle', 'editorLabelRotation',
@@ -470,7 +541,7 @@ async function run() {
         ]) {
             assert(document.querySelectorAll('#' + id).length === 1, `${id} must exist once in the Editor`);
         }
-        return 'selected-stop fields come after Changes and before Editing tool';
+        return 'Editing tools come before selected-stop fields and Changes comes after them';
     });
 
     record('Editor actions sit in a top toolbar and remaining controls are grouped sections', () => {
@@ -493,8 +564,8 @@ async function run() {
         assert(toolbar.querySelectorAll('.scheme-editor-toolbar-group').length === 3, 'toolbar must group actions into three groups');
 
         const sectionIds = [
-            'schemeEditorSectionChanges', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionLineStyles',
-            'schemeEditorSectionSheet', 'schemeEditorSectionTools', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
+            'schemeEditorSectionTools', 'schemeEditorSectionRoutes', 'schemeEditorSectionSelectedStop', 'schemeEditorSectionChanges', 'schemeEditorSectionCheck',
+            'schemeEditorSectionLineStyles', 'schemeEditorSectionSheet', 'schemeEditorSectionSnapping', 'schemeEditorSectionRouteOrder',
         ];
         const actualSections = [...sidebar.querySelectorAll('details.scheme-editor-section')]
             .map((d) => d.id)
@@ -502,7 +573,9 @@ async function run() {
         assert(actualSections.join(',') === sectionIds.join(','), `Editor sections are ${actualSections.join(', ')}`);
         const openState = {
             schemeEditorSectionChanges: true,
+            schemeEditorSectionCheck: true,
             schemeEditorSectionSelectedStop: true,
+            schemeEditorSectionRoutes: true,
             schemeEditorSectionLineStyles: false,
             schemeEditorSectionSheet: false,
             schemeEditorSectionTools: true,
@@ -524,6 +597,8 @@ async function run() {
         inside('schemeEditorSectionChanges', 'schemeChangesList');
         inside('schemeEditorSectionSelectedStop', 'schemeEditSelectionText');
         inside('schemeEditorSectionSelectedStop', 'schemeEditMarkerFields');
+        inside('schemeEditorSectionRoutes', 'schemeEditorRoutesRow');
+        inside('schemeEditorSectionRoutes', 'schemeEditorRouteList');
         inside('schemeEditorSectionLineStyles', 'schemeEditorLineStylesRow');
         inside('schemeEditorSectionSheet', 'editorSheetSizeSel');
         inside('schemeEditorSectionSheet', 'editorSheetOrientationSel');
@@ -566,7 +641,7 @@ async function run() {
         S.manual = {};
         S.editHistory = { undo: [], redo: [] };
         window.__schemesDebug.render();
-        return 'top toolbar wired; 6 grouped sections + closed Help; long note moved';
+        return 'top toolbar wired; 9 sections in the new order + closed Help; long note moved';
     });
 
     record('Editor replaces mode checkboxes with one tool picker', () => {
@@ -578,15 +653,15 @@ async function run() {
         const picker = document.getElementById('schemeToolPicker');
         assert(picker, 'missing #schemeToolPicker');
         const buttons = [...picker.querySelectorAll('[data-scheme-tool]')];
-        assert(buttons.length === 7, `expected 7 tool buttons, got ${buttons.length}`);
+        assert(buttons.length === 11, `expected 11 tool buttons, got ${buttons.length}`);
         const labels = buttons.map((b) => b.getAttribute('data-scheme-tool'));
-        assert(labels.join(',') === 'select,waypoint,segment,reorder,transfer,arrows,angle', `tools are ${labels.join(', ')}`);
+        assert(labels.join(',') === 'select,waypoint,segment,equalize,reorder,transfer,arrows,angle,routeAngle,routePill,endStopList', `tools are ${labels.join(', ')}`);
         assert(buttons[0].getAttribute('aria-pressed') === 'true', 'Select / move must start active');
         assert(buttons[0].classList.contains('is-active'), 'Select / move must have active class');
         for (const btn of buttons.slice(1)) {
             assert(btn.getAttribute('aria-pressed') === 'false', `${btn.dataset.schemeTool} must start inactive`);
         }
-        return '6 checkboxes removed, 7 tool buttons present';
+        return '6 checkboxes removed, 11 tool buttons present';
     });
 
     record('one tool is active at a time and only its options show', () => {
@@ -600,8 +675,10 @@ async function run() {
         const press = (tool) => document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).click();
         const active = () => buttons.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.dataset.schemeTool);
         const flags = () => ({
-            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, reorder: !!S.reorderMarkersMode,
-            transfer: !!S.transferMode, arrows: !!S.directionArrowMode, angle: !!S.angleAlignMode,
+            waypoint: !!S.waypointAddMode, segment: !!S.segmentMoveMode, equalize: !!S.equalizeMode,
+            reorder: !!S.reorderMarkersMode, transfer: !!S.transferMode, arrows: !!S.directionArrowMode,
+            angle: !!S.angleAlignMode, routeAngle: !!S.routeAngleMode, routePill: !!S.routePillMode,
+            endStopList: !!S.endStopListMode,
         });
         const one = (name) => {
             const f = flags();
@@ -614,31 +691,44 @@ async function run() {
         };
 
         assert(active().join(',') === 'select', `initial tool is ${active().join(',')}`);
-        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'tool options must start hidden');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow') && !visible('schemeRoutePillRow') && !visible('schemeEndStopListRow'), 'tool options must start hidden');
         press('transfer');
         one('transfer');
         assert(active().join(',') === 'transfer', 'transfer button must be active');
         assert(visible('schemeTransferRow'), 'transfer options must show');
-        assert(!visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'other tool options must stay hidden');
+        assert(!visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow'), 'other tool options must stay hidden');
         press('select');
         assert(active().join(',') === 'select', 'Select / move must return');
         assert(!flags().transfer && !flags().waypoint, 'Select / move must clear all tool flags');
         assert(!visible('schemeTransferRow'), 'transfer options must hide');
 
         // Metro-only tools: enable by using the metro mode state, then check the exclusive picker.
+        S.mode = 'geographic';
+        document.getElementById('schemeModeSel').dispatchEvent(new Event('change', { bubbles: true }));
+        assert(!document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]').disabled, 'endStopList must be enabled in geographic mode');
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']) {
+            assert(document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must stay disabled in geographic mode`);
+        }
         S.mode = 'metro';
         const octi = document.getElementById('schemeOctilinearMode');
         octi.dispatchEvent(new Event('change', { bubbles: true }));
-        for (const tool of ['waypoint', 'segment', 'reorder', 'arrows', 'angle']) {
+        S.mode = 'metro';
+        document.getElementById('schemeModeSel').value = 'metro';
+        document.getElementById('schemeModeSel').dispatchEvent(new Event('change', { bubbles: true }));
+        for (const tool of ['waypoint', 'segment', 'equalize', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList']) {
             assert(!document.querySelector(`#schemeToolPicker [data-scheme-tool="${tool}"]`).disabled, `${tool} must be enabled in Metro mode`);
         }
         press('waypoint');
         one('waypoint');
         assert(visible('schemeEditorToolHint'), 'waypoint hint must show');
-        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow'), 'waypoint shows no option rows');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow'), 'waypoint shows no option rows');
         press('segment');
         one('segment');
         assert(visible('schemeEditorToolHint'), 'segment hint must show');
+        press('equalize');
+        one('equalize');
+        assert(visible('schemeEditorToolHint'), 'equalize hint must show');
+        assert(!visible('schemeTransferRow') && !visible('schemeDirectionArrowRow') && !visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow'), 'equalize shows no option rows');
         press('reorder');
         one('reorder');
         assert(visible('schemeEditorToolHint'), 'reorder hint must show');
@@ -647,12 +737,21 @@ async function run() {
         assert(visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'arrows show only their option row');
         press('angle');
         one('angle');
-        assert(visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'angle shows only its hint row');
+        assert(visible('schemeAngleAlignRow') && !visible('schemeRouteAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'angle shows only its hint row');
+        press('routeAngle');
+        one('routeAngle');
+        assert(visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'routeAngle shows only its hint row');
+        press('routePill');
+        one('routePill');
+        assert(visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEndStopListRow') && !visible('schemeEditorToolHint'), 'routePill shows only its hint row');
+        press('endStopList');
+        one('endStopList');
+        assert(visible('schemeEndStopListRow') && !visible('schemeRoutePillRow') && !visible('schemeRouteAlignRow') && !visible('schemeAngleAlignRow') && !visible('schemeDirectionArrowRow') && !visible('schemeEditorToolHint'), 'endStopList shows only its hint row');
         press('select');
         assert(active().join(',') === 'select', 'Select / move must return after metro tools');
         assert(!Object.values(flags()).some(Boolean), 'Select / move must clear all metro tool flags');
         assert(visible('schemeEditorToolHint'), 'select hint must show');
-        return '7 exclusive tools; only active tool options show';
+        return '10 exclusive tools; only active tool options show';
     });
 
     record('sheet orientation and capsule marker row controls are wired', () => {
@@ -968,6 +1067,11 @@ async function run() {
         assert(options.includes('rt_test_t2') && options.includes('rt_test_o1'), 'the picker lists routes outside the selection');
         assert(!options.includes('rt_test_t1'), 'the picker hides routes already in the selection');
         const select = document.getElementById('schemeEditorAddRouteSelect');
+        const selectMode = select.selectedOptions[0] && select.selectedOptions[0].getAttribute('data-mode');
+        assert(selectMode === 'tram', 'each picker option carries its route mode');
+        const addModePill = document.getElementById('schemeEditorAddRouteMode');
+        assert(addModePill.querySelector('.mode-badge[data-mode-key="tram"]'), 'the picker shows the selected route mode pill');
+        assert(document.querySelector('#schemeRouteList .scheme-route-row .mode-badge[data-mode-key="tram"]'), 'the route checklist rows show the route mode pill');
         select.value = 'rt_test_t2';
         document.getElementById('schemeEditorAddRouteConfirm').click();
         assert(picker.hidden === true, 'adding a route closes the picker');
@@ -1256,6 +1360,7 @@ async function run() {
             assert(!opts.includes('rt_test_o1'), 'the picker hides routes outside the selection');
             select.value = 'rt_test_t2';
             select.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(document.querySelector('#schemeEditorRemoveRouteMode .mode-badge[data-mode-key="tram"]'), 'the remove picker shows the route mode pill');
             assert(document.getElementById('schemeEditorRemoveRouteWarn').hidden === true, 'a live route needs no missing warning');
             document.getElementById('schemeEditorRemoveRouteConfirm').click();
             assert(picker.hidden === true, 'removing a route closes the picker');
@@ -1326,6 +1431,145 @@ async function run() {
             debug.openSchemeById('master');
             debug.render();
         }
+    });
+
+    record('Editor route checklist selects routes, searches, keeps layout and edits, and blocks viewers', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevStops = JSON.parse(JSON.stringify(state.stopDatabase));
+        const prevT2Refs = JSON.parse(JSON.stringify(state.operators.TestOp.routes.T2.stopRefs));
+        const prev = {
+            mode: S.mode, selMode: S.selMode, activeSubview: S.activeSubview,
+            checked: new Set(S.checked), editedMarkers: JSON.parse(JSON.stringify(S.editedMarkers || {})),
+            geojson: S.metroGeojson, key: S.metroKey, shown: S.metroShownKey, project: S.editorProject,
+            openId: S.openSchemeId, editKey: S.editSchemeKey,
+        };
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            state.stopDatabase.s3 = { id: 's3', name: 'Gamma', lat: 54.735, lon: 55.955, stopType: 'bus' };
+            state.operators.TestOp.routes.T2.stopRefs = [
+                { id: 's1', isEndStop: true }, { id: 's3', isEndStop: false }, { id: 's2', isEndStop: true },
+            ];
+            const canonical = buildCanonicalStops({ stopDatabase: state.stopDatabase, operators: state.operators });
+            const cs1 = canonical.stopToCanonical.s1;
+            const cs2 = canonical.stopToCanonical.s2;
+            const cs3 = canonical.stopToCanonical.s3;
+            const pair = (a, b) => (a < b ? [a, b] : [b, a]);
+            const ab = pair(cs1, cs2);
+            const ac = pair(cs1, cs3);
+            const bc = pair(cs2, cs3);
+            const line = (id, from, to, uid, coords) => ({
+                type: 'Feature',
+                geometry: { type: 'LineString', coordinates: coords },
+                properties: { id, from: from[0], to: from[1], lines: [{ id: uid, label: uid, color: '0d6efd' }] },
+            });
+            const lib = normalizeSchemeLibrary({
+                version: 1,
+                master: { mode: 'metro', settings: { sheetSize: 'A2', fontSize: 13 }, edits: {} },
+                items: [{
+                    id: 'sch_check', name: 'Checklist check', mode: 'metro',
+                    routeRefs: [
+                        { uid: 'rt_test_t1', key: 'TestOp||T1', op: 'TestOp', name: 'Check route' },
+                        { uid: 'rt_test_t2', key: 'TestOp||T2', op: 'TestOp', name: 'Second route' },
+                    ],
+                    view: { selMode: 'routes', focalStopId: null, includeOpposite: false, firstNEnabled: false, firstN: 8, collapse: true, settings: { sheetSize: 'A2', fontSize: 13 } },
+                    anchor: null,
+                    edits: { markers: { [cs1]: { dx: 0.4, dy: 0.4 }, [cs3]: { dx: 0.6, dy: -0.2 } } },
+                }],
+            });
+            state.schemes = lib;
+            S.schemeLibraryRef = null; S.openSchemeId = 'sch_check'; S.editSchemeKey = 'sch_check';
+            S.mode = 'metro'; S.selMode = 'routes'; S.activeSubview = 'editor';
+            S.checked = new Set(['TestOp||T1', 'TestOp||T2']);
+            S.editedMarkers = { [cs1]: { dx: 0.4, dy: 0.4 }, [cs3]: { dx: 0.6, dy: -0.2 } };
+            S.metroGeojson = {
+                type: 'FeatureCollection', properties: {},
+                features: [
+                    { type: 'Feature', geometry: { type: 'Point', coordinates: [55.95, 54.73] }, properties: { id: cs1, station_id: cs1, station_label: 'Alpha', members: ['s1'], routeIds: ['TestOp||T1', 'TestOp||T2'] } },
+                    { type: 'Feature', geometry: { type: 'Point', coordinates: [55.96, 54.74] }, properties: { id: cs2, station_id: cs2, station_label: 'Beta', members: ['s2'], routeIds: ['TestOp||T1', 'TestOp||T2'] } },
+                    { type: 'Feature', geometry: { type: 'Point', coordinates: [55.955, 54.735] }, properties: { id: cs3, station_id: cs3, station_label: 'Gamma', members: ['s3'], routeIds: ['TestOp||T2'] } },
+                    line('seg_ab', ab, null, 'TestOp||T1', [[55.95, 54.73], [55.96, 54.74]]),
+                    line('seg_ac', ac, null, 'TestOp||T2', [[55.95, 54.73], [55.955, 54.735]]),
+                    line('seg_bc', bc, null, 'TestOp||T2', [[55.955, 54.735], [55.96, 54.74]]),
+                ],
+            };
+            S.metroKey = debug.currentMetroKey();
+            S.metroError = null; S.metroPendingKey = null; S.metroBusy = false; S.metroLoading = false;
+            debug.render();
+            const item = state.schemes.items[0];
+            const lineIds = () => {
+                const ids = new Set();
+                for (const f of S.metroGeojson.features) for (const l of (f.properties.lines || [])) ids.add(l.id);
+                return ids;
+            };
+            const check = (key) => document.querySelector(`#schemeEditorRouteList [data-scheme-editor-route="${key}"]`);
+            assert(document.getElementById('schemeEditorRoutesRow').hidden === false, 'the editor shows the route checklist');
+            assert(check('TestOp||T1') && check('TestOp||T1').checked, 'a selected route is checked');
+            assert(check('TestOp||T2') && check('TestOp||T2').checked, 'the second selected route is checked');
+            assert(check('OtherOp||O1') && !check('OtherOp||O1').checked, 'a route outside the selection is listed unchecked');
+            // Uncheck T2: the layout anchor is made from the canvas first, so T1 and edits stay.
+            check('TestOp||T2').checked = false;
+            check('TestOp||T2').dispatchEvent(new Event('change', { bubbles: true }));
+            assert(item.routeRefs.length === 1 && item.routeRefs[0].uid === 'rt_test_t1', 'unchecking removes the route ref');
+            assert(item.anchor && item.anchor.nodes && item.anchor.edges, 'the first change stores a layout anchor from the canvas');
+            assert(item.anchor.edges.every((e) => !e.routes.includes('rt_test_t2')), 'the anchor drops the unchecked route');
+            assert(lineIds().has('TestOp||T1') && !lineIds().has('TestOp||T2'), 'the unchecked route hides, the other stays');
+            assert(!S.metroLoading && !S.metroPendingKey && !S.metroError, 'the layout is not rebuilt from the backend');
+            assert(S.editedMarkers[cs3] && S.editedMarkers[cs3].dx === 0.6, 'stop edits stay after unchecking');
+            assert(document.querySelector('#schemeEditCanvas svg'), 'the editor canvas still draws');
+            // Check T2 again: the route and its stop return at the stored anchor position.
+            check('TestOp||T2').checked = true;
+            check('TestOp||T2').dispatchEvent(new Event('change', { bubbles: true }));
+            assert(item.routeRefs.length === 2 && item.routeRefs.some((r) => r.uid === 'rt_test_t2'), 'checking adds the route ref');
+            assert(lineIds().has('TestOp||T1') && lineIds().has('TestOp||T2'), 'both routes draw again');
+            const backPoint = S.metroGeojson.features.find((f) => f.geometry.type === 'Point' && f.properties.station_id === cs3);
+            assert(backPoint && backPoint.geometry.coordinates[0] === 55.955 && backPoint.geometry.coordinates[1] === 54.735, 'the stop returns at its anchor position');
+            assert(Math.abs(S.editedMarkers[cs3].dx - 0.6) < 1e-9 && Math.abs(S.editedMarkers[cs1].dx - 0.4) < 1e-9, 'stop edits stay after checking');
+            // Search filters the list; Clear and Select all work on the shown routes only.
+            const filter = document.getElementById('schemeEditorRouteFilter');
+            filter.value = 'Second';
+            filter.dispatchEvent(new Event('input', { bubbles: true }));
+            const shownRows = [...document.querySelectorAll('#schemeEditorRouteList [data-scheme-editor-route]')];
+            assert(shownRows.length === 1 && shownRows[0].getAttribute('data-scheme-editor-route') === 'TestOp||T2', 'the route search filters the editor list');
+            document.getElementById('schemeEditorClearRoutes').click();
+            assert(item.routeRefs.length === 1 && item.routeRefs[0].uid === 'rt_test_t1', 'Clear removes only the routes shown by the search');
+            assert(lineIds().has('TestOp||T1') && !lineIds().has('TestOp||T2'), 'Clear hides the matched route only');
+            document.getElementById('schemeEditorSelectAllRoutes').click();
+            assert(item.routeRefs.length === 2 && item.routeRefs.some((r) => r.uid === 'rt_test_t2'), 'Select all adds the routes shown by the search');
+            assert(lineIds().has('TestOp||T1') && lineIds().has('TestOp||T2'), 'Select all draws the matched route again');
+            filter.value = '';
+            filter.dispatchEvent(new Event('input', { bubbles: true }));
+            // Master hides the checklist; a viewer can search but cannot change the selection.
+            debug.openSchemeById('master');
+            debug.render();
+            assert(document.getElementById('schemeEditorRoutesRow').hidden === true, 'master hides the editor route checklist');
+            assert(getComputedStyle(document.getElementById('schemeEditorSectionRoutes')).display === 'none', 'master hides the editor routes section header');
+            debug.openSchemeById('sch_check');
+            debug.render();
+            state.currentUserRole = 'viewer';
+            debug.render();
+            const viewerCheck = check('TestOp||T2');
+            assert(viewerCheck && viewerCheck.disabled === true, 'a viewer cannot tick a route');
+            assert(document.getElementById('schemeEditorSelectAllRoutes').disabled === true, 'a viewer cannot press Select all routes');
+            assert(document.getElementById('schemeEditorClearRoutes').disabled === true, 'a viewer cannot press Clear routes');
+            assert(document.getElementById('schemeEditorRouteFilter').disabled === false, 'a viewer can still search the route list');
+        } finally {
+            state.stopDatabase = prevStops;
+            state.operators.TestOp.routes.T2.stopRefs = prevT2Refs;
+            state.currentUserRole = prevRole;
+            S.mode = prev.mode; S.selMode = prev.selMode; S.activeSubview = prev.activeSubview;
+            S.checked = prev.checked; S.editedMarkers = prev.editedMarkers;
+            S.metroGeojson = prev.geojson; S.metroKey = prev.key; S.metroShownKey = prev.shown; S.editorProject = prev.project;
+            S.openSchemeId = prev.openId; S.editSchemeKey = prev.editKey;
+            S.manual = {}; S.editedMarkers = {}; S.nodeOrders = {}; S.sheetSize = 'A2'; S.fontSize = 13;
+            state.schemes = normalizeSchemeLibrary({ version: 1, master: { mode: 'geographic', settings: {}, edits: {} }, items: [] });
+            S.schemeLibraryRef = null; S.editSchemeKey = null; S.openSchemeId = 'master';
+            debug.openSchemeById('master');
+            debug.render();
+        }
+        return 'checklist lists routes; uncheck/check keeps anchor and edits; search; Clear and Select all on shown routes; master and viewer blocked';
     });
 
     record('Missing stops shelf shows a stop missing from the anchor, accepts a drag, links its neighbours, and hides', () => {
@@ -1485,6 +1729,586 @@ async function run() {
         } finally {
             S.alignEnabled = prevAlign; S.showGuides = prevGuides;
             state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Move segments multi-select drag moves two selected segments together', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevAlign = S.alignEnabled;
+        const prevGuides = S.showGuides;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            S.alignEnabled = false; S.showGuides = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_segments' });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="segment"]');
+            assert(tool && !tool.disabled, 'the Move segments tool is available in Metro mode');
+            tool.click();
+            assert(S.segmentMoveMode === true, 'the Move segments tool turns on');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            assert(svg, 'the editor svg is drawn');
+            const rect = svg.getBoundingClientRect();
+            assert(rect.width > 0 && rect.height > 0, 'the editor canvas has a layout size');
+            const ctm = svg.getScreenCTM();
+            assert(ctm, 'the editor svg has a screen matrix');
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const edgeEl = (baseId) => [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === baseId);
+            const e1 = edgeEl('e_13');
+            const e2 = edgeEl('e_32');
+            assert(e1 && e2, 'both anchor edges are drawn in the editor');
+            assert(ptsOf(e1).length === 2 && ptsOf(e2).length === 2, 'both straight edges start as two points');
+            const midOf = (el) => {
+                const pts = ptsOf(el);
+                const a = pts[0], b = pts[pts.length - 1];
+                return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+            };
+            const grab1 = midOf(e1);
+            const grab2 = midOf(e2);
+            const canvas = document.getElementById('schemeEditCanvas');
+            const fire = (target, type, pid, at, extra = {}) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY, ...extra,
+            }));
+            fire(e1, 'pointerdown', 91, toClient(grab1.x, grab1.y));
+            assert(S.selectedSegmentEdges.length === 1 && S.selectedSegmentEdges[0] === 'e_13', 'the first click selects one edge');
+            assert(e1.classList.contains('edit-segment-selected'), 'the clicked edge gets the selection glow');
+            fire(canvas, 'pointerup', 91, toClient(grab1.x, grab1.y));
+            fire(e2, 'pointerdown', 92, toClient(grab2.x, grab2.y), { ctrlKey: true });
+            assert(S.selectedSegmentEdges.includes('e_13') && S.selectedSegmentEdges.includes('e_32'), 'Ctrl+click adds the second edge to the selection');
+            assert(e1.classList.contains('edit-segment-selected') && e2.classList.contains('edit-segment-selected'), 'both selected edges show the selection glow');
+            const moveX = 16, moveY = 8;
+            fire(e1, 'pointerdown', 93, toClient(grab1.x, grab1.y));
+            assert(S.selectedSegmentEdges.length === 2, 'pressing a selected edge keeps the whole selection');
+            fire(canvas, 'pointermove', 93, toClient(grab1.x + moveX, grab1.y + moveY));
+            fire(canvas, 'pointerup', 93, toClient(grab1.x + moveX, grab1.y + moveY));
+            const ge = S.geometryEdits && S.geometryEdits.edges ? S.geometryEdits.edges : {};
+            assert(ge.e_13 && ge.e_32, 'the drag stores an override for each selected edge');
+            assert(ge.e_13.coords.length === 3 && ge.e_32.coords.length === 3, 'each straight edge gets one bend at the grab point');
+            const sameCoord = (a, b) => Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9;
+            const endpointsKept = (coords, p, q) => {
+                const a = coords[0], b = coords[coords.length - 1];
+                return (sameCoord(a, p) && sameCoord(b, q)) || (sameCoord(a, q) && sameCoord(b, p));
+            };
+            assert(endpointsKept(ge.e_13.coords, [55.95, 54.73], [55.955, 54.74]), 'the first edge keeps its stop endpoints');
+            assert(endpointsKept(ge.e_32.coords, [55.96, 54.73], [55.955, 54.74]), 'the second edge keeps its stop endpoints');
+            const first13 = { x: ge.e_13.coords[1][0], y: ge.e_13.coords[1][1] };
+            const first32 = { x: ge.e_32.coords[1][0], y: ge.e_32.coords[1][1] };
+            const e1Mid = edgeEl('e_13');
+            const e2Mid = edgeEl('e_32');
+            assert(e1Mid && e2Mid && e1Mid.classList.contains('edit-segment-selected') && e2Mid.classList.contains('edit-segment-selected'), 'both moved edges stay selected after the redraw');
+            // Second drag on the same selection: every interior vertex shifts by one shared vector.
+            const grab1b = midOf(e1Mid);
+            const move2X = 8, move2Y = -8;
+            fire(e1Mid, 'pointerdown', 94, toClient(grab1b.x, grab1b.y));
+            assert(S.selectedSegmentEdges.length === 2, 'the whole selection stays active for the second drag');
+            fire(canvas, 'pointermove', 94, toClient(grab1b.x + move2X, grab1b.y + move2Y));
+            fire(canvas, 'pointerup', 94, toClient(grab1b.x + move2X, grab1b.y + move2Y));
+            const ge2 = S.geometryEdits && S.geometryEdits.edges ? S.geometryEdits.edges : {};
+            assert(ge2.e_13 && ge2.e_32 && ge2.e_13.coords.length === 3 && ge2.e_32.coords.length === 3, 'both edges keep one bend after the second drag');
+            const d13 = { x: ge2.e_13.coords[1][0] - first13.x, y: ge2.e_13.coords[1][1] - first13.y };
+            const d32 = { x: ge2.e_32.coords[1][0] - first32.x, y: ge2.e_32.coords[1][1] - first32.y };
+            assert(Math.abs(d13.x) > 1e-7 && Math.abs(d13.y) > 1e-7, 'the selected segments actually moved in the second drag');
+            assert(Math.abs(d13.x - d32.x) < 1e-9 && Math.abs(d13.y - d32.y) < 1e-9,
+                'both selected segments move by the same vector ' + JSON.stringify({ d13, d32 }));
+            const gapBefore = { x: first13.x - first32.x, y: first13.y - first32.y };
+            const gapAfter = { x: ge2.e_13.coords[1][0] - ge2.e_32.coords[1][0], y: ge2.e_13.coords[1][1] - ge2.e_32.coords[1][1] };
+            assert(Math.abs(gapBefore.x - gapAfter.x) < 1e-9 && Math.abs(gapBefore.y - gapAfter.y) < 1e-9, 'the relative offset between the selected segments stays unchanged');
+            const item = state.schemes.items[0];
+            assert(item.edits.geometryEdits && item.edits.geometryEdits.edges.e_13 && item.edits.geometryEdits.edges.e_32, 'the moved segments are saved on the selection');
+            return 'click and Ctrl+click select two segments; drags move both by the same vector and keep the relative layout; endpoints stay; saved';
+        } finally {
+            S.alignEnabled = prevAlign; S.showGuides = prevGuides;
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Move segments Ctrl+click toggles one item and Shift+click adds the sequential range', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_segment_range' });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="segment"]');
+            assert(tool && !tool.disabled, 'the Move segments tool is available');
+            tool.click();
+            const canvas = document.getElementById('schemeEditCanvas');
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const m1 = markerFor(setup.cs1), m2 = markerFor(setup.cs2), m3 = markerFor(setup.cs3);
+            assert(m1 && m2 && m3, 'all three chain stops are drawn');
+            const center = (el) => {
+                const r = el.getBoundingClientRect();
+                return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+            };
+            const fire = (target, type, pid, at, extra = {}) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY, ...extra,
+            }));
+            const c1 = center(m1), c3 = center(m3), c2 = center(m2);
+            fire(m1, 'pointerdown', 101, c1);
+            fire(canvas, 'pointerup', 101, c1);
+            assert(S.selectedSegmentNodes.join(',') === setup.cs1 && S.selectedSegmentEdges.length === 0, 'a plain click selects one node');
+            fire(m3, 'pointerdown', 102, c3, { ctrlKey: true });
+            assert(S.selectedSegmentNodes.includes(setup.cs1) && S.selectedSegmentNodes.includes(setup.cs3), 'Ctrl+click adds one node only');
+            assert(S.selectedSegmentEdges.length === 0, 'Ctrl+click on a node does not select a segment');
+            fire(m3, 'pointerdown', 103, c3, { ctrlKey: true });
+            assert(!S.selectedSegmentNodes.includes(setup.cs3) && S.selectedSegmentNodes.includes(setup.cs1), 'Ctrl+click again removes that node');
+            fire(m1, 'pointerdown', 104, c1);
+            fire(canvas, 'pointerup', 104, c1);
+            fire(m2, 'pointerdown', 105, c2, { shiftKey: true });
+            const nodesAfterShift = new Set(S.selectedSegmentNodes);
+            assert(nodesAfterShift.has(setup.cs1) && nodesAfterShift.has(setup.cs3) && nodesAfterShift.has(setup.cs2), 'Shift+click adds every sequential node between the last click and the clicked node');
+            assert(S.selectedSegmentEdges.length === 0, 'a node range does not select segments');
+            // Edge range: click one segment, Shift+click another; the shared stop comes with them.
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const edgeEl = (baseId) => [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === baseId);
+            const e1 = edgeEl('e_13'), e2 = edgeEl('e_32');
+            assert(e1 && e2, 'both chain segments are drawn');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            const ctm = svg.getScreenCTM();
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const midOf = (el) => {
+                const pts = ptsOf(el);
+                return { x: (pts[0][0] + pts[pts.length - 1][0]) / 2, y: (pts[0][1] + pts[pts.length - 1][1]) / 2 };
+            };
+            const g1 = midOf(e1), g2 = midOf(e2);
+            fire(e1, 'pointerdown', 106, toClient(g1.x, g1.y));
+            fire(canvas, 'pointerup', 106, toClient(g1.x, g1.y));
+            assert(S.selectedSegmentEdges.join(',') === 'e_13' && S.selectedSegmentNodes.length === 0, 'a plain click on a segment selects only that segment');
+            fire(e2, 'pointerdown', 107, toClient(g2.x, g2.y), { shiftKey: true });
+            assert(S.selectedSegmentEdges.includes('e_13') && S.selectedSegmentEdges.includes('e_32'), 'Shift+click adds the clicked segment to the range');
+            assert(S.selectedSegmentNodes.includes(setup.cs3), 'Shift+click also adds the intermediate stop between the two segments');
+            assert(!S.selectedSegmentNodes.includes(setup.cs1) && !S.selectedSegmentNodes.includes(setup.cs2), 'the stop outside the range is not selected');
+            fire(m1, 'pointerdown', 108, c1, { ctrlKey: true });
+            assert(S.selectedSegmentNodes.includes(setup.cs1), 'Ctrl+click adds a single node beside a segment range');
+            assert(S.selectedSegmentEdges.includes('e_13') && S.selectedSegmentEdges.includes('e_32'), 'Ctrl+click keeps the existing segment selection');
+            return 'Ctrl+click toggles one item; Shift+click adds all sequential nodes between clicks; edge range brings the shared node';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Route alignment snaps a multi-line segment to 45° steps from a single route line', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevAlign = S.alignEnabled;
+        const prevGuides = S.showGuides;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            S.alignEnabled = false; S.showGuides = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_route_align', twoRoutes: true });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="routeAngle"]');
+            assert(tool && !tool.disabled, 'the Route alignment tool is available in Metro mode');
+            tool.click();
+            assert(S.routeAngleMode === true, 'the Route alignment tool turns on');
+            assert(document.getElementById('schemeRouteAlignRow').style.display !== 'none', 'the Route alignment note row shows');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            const ctm = svg.getScreenCTM();
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const edgeLines = (baseId) => [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .filter((el) => (el.getAttribute('data-base-edge-id') || '') === baseId);
+            const routeLine = (baseId, rid) => edgeLines(baseId).find((el) => (el.getAttribute('data-route-id') || '') === rid);
+            const midOf = (el) => {
+                const pts = ptsOf(el);
+                const a = pts[0], b = pts[pts.length - 1];
+                return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+            };
+            const fire = (target, type, pid, at, extra = {}) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY, ...extra,
+            }));
+            const e13T1 = routeLine('e_13', 'TestOp||T1');
+            const e13T2 = routeLine('e_13', 'TestOp||T2');
+            const e32T1 = routeLine('e_32', 'TestOp||T1');
+            assert(e13T1 && e13T2 && e32T1, 'both routes draw their own line on the shared edges');
+            const refMid = midOf(e32T1);
+            fire(e32T1, 'pointerdown', 201, toClient(refMid.x, refMid.y));
+            assert(S.angleRef && S.angleRef.routeId === 'TestOp||T1', 'clicking one route line sets the example angle');
+            const refAngle = Number(S.angleRef.angle);
+            assert(Number.isFinite(refAngle), 'the example line angle is stored');
+            const project = S.editorProject;
+            const meta = S.editorGeometryMeta.edgeMeta.e_13;
+            assert(meta && meta.coords && meta.coords.length === 2, 'the shared edge has two stop endpoints');
+            const A = project(meta.coords[0][0], meta.coords[0][1]);
+            const B = project(meta.coords[1][0], meta.coords[1][1]);
+            const baseMid = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+            const laneGap = (elA, elB) => {
+                const pa = ptsOf(elA), pb = ptsOf(elB);
+                const n = Math.min(pa.length, pb.length);
+                let sum = 0;
+                for (let i = 0; i < n; i++) sum += Math.hypot(pa[i][0] - pb[i][0], pa[i][1] - pb[i][1]);
+                return n ? sum / n : 0;
+            };
+            const gapBefore = laneGap(e13T1, e13T2);
+            assert(gapBefore > 0.1, 'the two route lines start in separate parallel lanes');
+            const targetAngle = refAngle + Math.PI / 4;
+            const target = { x: A.x + Math.cos(targetAngle) * 90, y: A.y + Math.sin(targetAngle) * 90 };
+            const grab = toClient(baseMid.x, baseMid.y);
+            const move = toClient(baseMid.x + (target.x - baseMid.x), baseMid.y + (target.y - baseMid.y));
+            fire(e13T1, 'pointerdown', 202, grab);
+            fire(canvas, 'pointermove', 202, move);
+            fire(canvas, 'pointerup', 202, move);
+            const moved = S.geometryEdits.edges && S.geometryEdits.edges.e_13;
+            assert(moved && moved.coords && moved.coords.length === 3, 'the drag adds one bend to the multi-line edge');
+            assert(!(S.geometryEdits.edges && S.geometryEdits.edges.e_32), 'the example edge does not move');
+            const pA = project(moved.coords[0][0], moved.coords[0][1]);
+            const pBend = project(moved.coords[1][0], moved.coords[1][1]);
+            const pB = project(moved.coords[2][0], moved.coords[2][1]);
+            const angleOf = (a, b) => {
+                const d = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+                return ((d % 180) + 180) % 180;
+            };
+            const refDeg = ((refAngle * 180 / Math.PI) % 180 + 180) % 180;
+            const stepOff = (deg) => {
+                const r = Math.abs(deg - refDeg) % 45;
+                return Math.min(r, 45 - r);
+            };
+            const offStart = stepOff(angleOf(pA, pBend));
+            const offEnd = stepOff(angleOf(pB, pBend));
+            assert(Math.min(offStart, offEnd) < 0.01,
+                'the moved segment line sits on a 45° step from the example route line' + JSON.stringify({ offStart, offEnd }));
+            const e13T1After = routeLine('e_13', 'TestOp||T1');
+            const e13T2After = routeLine('e_13', 'TestOp||T2');
+            assert(e13T1After && e13T2After, 'both route lines remain drawn on the moved segment');
+            const gapAfter = laneGap(e13T1After, e13T2After);
+            assert(Math.abs(gapAfter - gapBefore) < 0.05,
+                'the two route lines keep their relative lane spacing' + JSON.stringify({ gapBefore, gapAfter }));
+            // Click another line without dragging: the example line changes.
+            const changeMid = midOf(e13T2After);
+            fire(e13T2After, 'pointerdown', 203, toClient(changeMid.x, changeMid.y));
+            fire(canvas, 'pointerup', 203, toClient(changeMid.x, changeMid.y));
+            assert(S.angleRef && S.angleRef.routeId === 'TestOp||T2', 'a plain click on another line changes the example line');
+            return 'click sets one route angle; drag snaps the multi-line segment to a 45° step; both lanes keep spacing; click changes the example';
+        } finally {
+            S.alignEnabled = prevAlign; S.showGuides = prevGuides;
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Mid-route number pill tool adds a route pill on the clicked line, parallel to it, and Changes reverts it', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_route_pill', twoRoutes: true });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]');
+            assert(tool && !tool.disabled, 'the Mid-route number pill tool is available in Metro mode');
+            tool.click();
+            assert(S.routePillMode === true, 'the Mid-route number pill tool turns on');
+            assert(document.getElementById('schemeRoutePillRow').style.display !== 'none', 'the Mid-route number pill note row shows');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const svg = document.querySelector('#schemeEditCanvas svg');
+            const ctm = svg.getScreenCTM();
+            const toClient = (x, y) => ({ clientX: ctm.a * x + ctm.c * y + ctm.e, clientY: ctm.b * x + ctm.d * y + ctm.f });
+            const ptsOf = (el) => (el.getAttribute('points') || '').trim().split(/\s+/)
+                .map((pair) => pair.split(',').map(Number)).filter((n) => n.length === 2 && n.every(Number.isFinite));
+            const line = [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === 'e_13' && (el.getAttribute('data-route-id') || '') === 'TestOp||T1');
+            assert(line, 'route T1 has its own line on edge e_13');
+            const pts = ptsOf(line);
+            const a = pts[0], b = pts[pts.length - 1];
+            const mid = { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 };
+            line.dispatchEvent(new PointerEvent('pointerdown', {
+                bubbles: true, cancelable: true, button: 0, pointerId: 301,
+                ...toClient(mid.x, mid.y),
+            }));
+            assert(S.routePills.length === 1, 'a click on one route line adds one pill');
+            const pill = S.routePills[0];
+            assert(pill.routeId === 'TestOp||T1', 'the pill stores the clicked route');
+            assert(pill.edgeId && pill.baseEdgeId === 'e_13', 'the pill is anchored to the clicked line');
+            const drawn = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            assert(drawn, 'the pill is drawn on the editor canvas');
+            assert(drawn.getAttribute('data-route-id') === 'TestOp||T1', 'the drawn pill names its route');
+            const text = drawn.querySelector('.scheme-route-pill-text');
+            assert(text && text.textContent === 'T1', 'pill text is the route number');
+            assert(text.getAttribute('fill') === '#0d6efd', 'pill text uses the route colour');
+            assert((text.getAttribute('font-family') || '').length > 0, 'pill text uses the scheme font');
+            const shape = drawn.querySelector('.scheme-route-pill-shape');
+            assert(shape && shape.getAttribute('fill') === '#ffffff', 'pill fill defaults to white');
+            assert(shape.getAttribute('stroke') === '#000000', 'pill outline defaults to black');
+            assert(Number(shape.getAttribute('stroke-width')) <= 1.5, 'pill outline is thin');
+            assert(drawn.getAttribute('data-shape') === 'rectangle', 'a tram route draws a plain rectangle pill');
+            const rot = /rotate\(([-\d.]+)\)/.exec(drawn.getAttribute('transform') || '');
+            const lineDeg = Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI;
+            let expectedDeg = ((lineDeg % 180) + 180) % 180;
+            if (expectedDeg > 90) expectedDeg -= 180;
+            assert(rot && Math.abs(Number(rot[1]) - expectedDeg) < 0.5,
+                'pill text runs parallel to the line, never upside down' + JSON.stringify({ rot: rot && rot[1], expectedDeg }));
+            assert(!(drawn.getAttribute('transform') || '').includes('rotate(' + (expectedDeg + 90) + ')'), 'pill is not orthogonal to the line');
+            assert(Math.abs(pill.t - 0.5) < 0.08, 'the pill is placed at the point of the click');
+            const pillEdgeId = pill.edgeId;
+            // Drag the pill along the same segment; it moves with the pointer.
+            const fire = (target, type, pid, at) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: at.clientX, clientY: at.clientY,
+            }));
+            const liveLine = [...document.querySelectorAll('#schemeEditCanvas polyline.metro-edge')]
+                .find((el) => (el.getAttribute('data-base-edge-id') || '') === 'e_13' && (el.getAttribute('data-route-id') || '') === 'TestOp||T1');
+            assert(liveLine, 'the route line is redrawn after the pill is added');
+            const livePts = ptsOf(liveLine);
+            const la = livePts[0], lb = livePts[livePts.length - 1];
+            const liveMid = { x: (la[0] + lb[0]) / 2, y: (la[1] + lb[1]) / 2 };
+            const liveCtm = document.querySelector('#schemeEditCanvas svg').getScreenCTM();
+            const toLive = (x, y) => ({ clientX: liveCtm.a * x + liveCtm.c * y + liveCtm.e, clientY: liveCtm.b * x + liveCtm.d * y + liveCtm.f });
+            const pillEl = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            fire(pillEl, 'pointerdown', 302, toLive(liveMid.x, liveMid.y));
+            const near = { x: la[0] + (lb[0] - la[0]) * 0.2, y: la[1] + (lb[1] - la[1]) * 0.2 };
+            fire(canvas, 'pointermove', 302, toLive(near.x, near.y));
+            assert(Math.abs(S.routePills[0].t - 0.2) < 0.05, 'dragging the pill moves it along the segment (t=' + S.routePills[0].t + ', pts=' + JSON.stringify(livePts) + ', target=' + JSON.stringify(near) + ')');
+            assert(S.routePills[0].edgeId === pillEdgeId, 'the pill stays on the same segment');
+            const beyond = { x: la[0] + (lb[0] - la[0]) * 2.5, y: la[1] + (lb[1] - la[1]) * 2.5 };
+            fire(canvas, 'pointermove', 302, toLive(beyond.x, beyond.y));
+            assert(Math.abs(S.routePills[0].t - 1) < 1e-6, 'dragging past the segment end clamps the pill to the end');
+            const movedEl = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            const tr = /translate\(([-\d.]+) ([-\d.]+)\)/.exec(movedEl.getAttribute('transform') || '');
+            assert(tr && Math.abs(Number(tr[1]) - lb[0]) < 0.6 && Math.abs(Number(tr[2]) - lb[1]) < 0.6,
+                'the pill stops at the segment end and cannot leave the segment');
+            fire(canvas, 'pointerup', 302, toLive(beyond.x, beyond.y));
+            assert(Math.abs(S.routePills[0].t - 1) < 1e-6, 'the dragged position is saved');
+            // Switching the route to a trolleybus redraws the pill as a hexagon.
+            state.operators.TestOp.routes.T1.mode = 'trolleybus';
+            debug.render();
+            const hexDrawn = document.querySelector('#schemeEditCanvas .scheme-route-pill');
+            assert(hexDrawn && hexDrawn.getAttribute('data-shape') === 'hexagon', 'a trolleybus route redraws the pill as a hexagon');
+            assert(hexDrawn.querySelector('polygon'), 'the hexagon pill is a polygon');
+            state.operators.TestOp.routes.T1.mode = 'tram';
+            debug.render();
+            // Revert removes the pill.
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="routePill"]');
+            assert(revertBtn, 'Changes lists the route number pill');
+            revertBtn.click();
+            assert(S.routePills.length === 0, 'Changes revert removes the pill');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-route-pill'), 'the removed pill leaves the canvas');
+            return 'click adds a parallel route-coloured pill; tram rectangle, trolleybus hexagon; Changes reverts it';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (state.operators.TestOp.routes.T1) state.operators.TestOp.routes.T1.mode = 'tram';
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('End-stop route pills are separate from the label and can be dragged', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_end_pills', twoRoutes: true });
+            document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').click();
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const marker = markerFor(setup.cs1);
+            assert(marker && marker.querySelector('.metro-stop-square'), 'the end-stop has a square route marker');
+            const label = [...document.querySelectorAll('#schemeEditCanvas .metro-label')].find((el) => el.getAttribute('data-stop-id') === setup.cs1);
+            assert(label, 'the end-stop has a name label');
+            const pillGroup = [...document.querySelectorAll('#schemeEditCanvas .metro-route-pills')]
+                .find((el) => (el.getAttribute('data-stop-id') || el.getAttribute('data-node-key')) === setup.cs1);
+            assert(pillGroup, 'the end-stop has a route pill group');
+            assert(pillGroup.querySelectorAll('.route-pill').length === 2, 'both routes ending here have a pill');
+            assert(getComputedStyle(pillGroup).pointerEvents === 'all', 'end-stop pills accept pointer events in the editor');
+            assert(!label.contains(pillGroup), 'the pills are not inside the label');
+            const mr = marker.getBoundingClientRect();
+            const pr = pillGroup.getBoundingClientRect();
+            assert(pr.top >= mr.bottom - 2, 'pills sit near the stop marker, below it');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const startX = pr.left + pr.width / 2, startY = pr.top + pr.height / 2;
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            fire(pillGroup, 'pointerdown', 401, startX, startY);
+            fire(canvas, 'pointermove', 401, startX + 35, startY + 22);
+            assert(S.endStopPills[setup.cs1], 'dragging the pills stores an offset for this end-stop');
+            assert(S.endStopPills[setup.cs1].dx > 0 && S.endStopPills[setup.cs1].dy > 0, 'the stored offset follows the drag');
+            fire(canvas, 'pointerup', 401, startX + 35, startY + 22);
+            const movedGroup = [...document.querySelectorAll('#schemeEditCanvas .metro-route-pills')]
+                .find((el) => (el.getAttribute('data-stop-id') || el.getAttribute('data-node-key')) === setup.cs1);
+            const movedRect = movedGroup.getBoundingClientRect();
+            assert(Math.hypot(movedRect.left - pr.left, movedRect.top - pr.top) > 5, 'the end-stop pills move on the canvas');
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="endStopPills"]');
+            assert(revertBtn, 'Changes lists the moved end-stop pills');
+            revertBtn.click();
+            assert(!S.endStopPills[setup.cs1], 'Changes revert returns the pills to the default place');
+            return 'pills near the marker are independent of the label; dragging stores an offset; Changes reverts it';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record("End-stop's route list tool places a linked table with heading and route rows", () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_end_list', twoRoutes: true });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]');
+            assert(tool && !tool.disabled, "the End-stop's route list tool is available in Metro mode");
+            tool.click();
+            assert(S.endStopListMode === true, 'the End-stop route list tool turns on');
+            assert(document.getElementById('schemeEndStopListRow').style.display !== 'none', 'the tool note row shows');
+            const canvas = document.getElementById('schemeEditCanvas');
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            const marker = markerFor(setup.cs1);
+            const mc = marker.getBoundingClientRect();
+            fire(marker, 'pointerdown', 402, mc.left + mc.width / 2, mc.top + mc.height / 2);
+            assert(S.endStopLists.length === 1, 'clicking an end-stop adds one route list');
+            assert(S.endStopLists[0].stopId === setup.cs1, 'the list is linked to the clicked end-stop');
+            const markerTranslate = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(marker.getAttribute('transform') || '');
+            assert(markerTranslate, 'the end-stop marker has a centroid transform');
+            const centroX = Number(markerTranslate[1]), centroY = Number(markerTranslate[2]);
+            const table = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const pointer = document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer');
+            assert(table && pointer, 'the table and its gray pointer line are drawn');
+            assert(getComputedStyle(table).pointerEvents === 'all', 'the table accepts pointer events in the editor');
+            assert(pointer.getAttribute('stroke') === '#868e96', 'the pointer line is gray');
+            assert(Math.abs(Number(pointer.getAttribute('x1')) - centroX) < 0.05 && Math.abs(Number(pointer.getAttribute('y1')) - centroY) < 0.05,
+                'the pointer line starts at the end-stop centroid');
+            const card = table.querySelector('.scheme-end-stop-card');
+            const tableTranslate = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(table.getAttribute('transform') || '');
+            const tableCx = Number(tableTranslate[1]) + Number(card.getAttribute('width')) / 2;
+            const tableCy = Number(tableTranslate[2]) + Number(card.getAttribute('height')) / 2;
+            assert(Math.abs(Number(pointer.getAttribute('x2')) - tableCx) < 0.05 && Math.abs(Number(pointer.getAttribute('y2')) - tableCy) < 0.05,
+                'the pointer line ends at the table centre, hidden by the card');
+            assert(card.getAttribute('fill') === '#ffffff', 'the table card is opaque so the line hides under it');
+            const pointerLayer = pointer.parentNode, tableLayer = table.parentNode;
+            const stations = document.querySelector('#schemeEditCanvas .metro-stations');
+            assert(pointerLayer.compareDocumentPosition(stations) & Node.DOCUMENT_POSITION_FOLLOWING, 'pointer line sits under the stop markers');
+            assert(tableLayer.compareDocumentPosition(stations) & Node.DOCUMENT_POSITION_PRECEDING, 'table layer sits above the stop markers');
+            const label = [...document.querySelectorAll('#schemeEditCanvas .metro-label')].find((el) => el.getAttribute('data-stop-id') === setup.cs1);
+            assert(table.querySelector('.scheme-end-stop-heading').textContent === label.textContent.trim(), 'the heading is the end-stop name');
+            const modes = [...table.querySelectorAll('.scheme-end-stop-mode')];
+            assert(modes.length === 2, 'one row per route that ends at this stop');
+            assert(modes.every((el) => /^(Tram|Трамвай)$/.test(el.textContent)), 'each row names the route mode');
+            const numbers = [...table.querySelectorAll('.scheme-end-stop-number')];
+            assert(numbers.length === 2, 'each row has a route number pill');
+            assert(numbers.map((el) => el.querySelector('.scheme-end-stop-number-text').textContent).join(',') === 'T1,T2', 'number pills show route numbers');
+            assert(numbers.every((el) => el.getAttribute('data-shape') === 'rectangle'), 'tram route numbers are rectangles');
+            const names = [...table.querySelectorAll('.scheme-end-stop-route-name')].map((el) => el.textContent);
+            assert(names.join(',') === 'Check route,Second route', 'each row shows the route name');
+            // Clicking a stop without a square marker does not add a table.
+            const nonEnd = markerFor(setup.cs3);
+            const nc = nonEnd.getBoundingClientRect();
+            fire(nonEnd, 'pointerdown', 403, nc.left + nc.width / 2, nc.top + nc.height / 2);
+            assert(S.endStopLists.length === 1, 'a stop without square markers does not get a table');
+            // Drag the table with Select; the pointer line keeps its stop centroid.
+            document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').click();
+            assert(S.endStopListMode === false, 'Select turns off the end-stop list tool');
+            const tableRect = table.getBoundingClientRect();
+            const tx0 = tableRect.left + tableRect.width / 2, ty0 = tableRect.top + tableRect.height / 2;
+            fire(table, 'pointerdown', 404, tx0, ty0);
+            fire(canvas, 'pointermove', 404, tx0 + 45, ty0 + 30);
+            fire(canvas, 'pointerup', 404, tx0 + 45, ty0 + 30);
+            const movedTable = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const movedPointer = document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer');
+            const movedCard = movedTable.querySelector('.scheme-end-stop-card');
+            const mt = /translate\((-?[\d.]+)[ ,]+(-?[\d.]+)\)/.exec(movedTable.getAttribute('transform') || '');
+            const movedCx = Number(mt[1]) + Number(movedCard.getAttribute('width')) / 2;
+            const movedCy = Number(mt[2]) + Number(movedCard.getAttribute('height')) / 2;
+            assert(Math.abs(movedCx - tableCx) > 5 || Math.abs(movedCy - tableCy) > 5, 'the table moves across the scheme');
+            assert(Math.abs(Number(movedPointer.getAttribute('x1')) - centroX) < 0.05 && Math.abs(Number(movedPointer.getAttribute('y1')) - centroY) < 0.05,
+                'the pointer line stays on the same end-stop centroid');
+            assert(Math.abs(Number(movedPointer.getAttribute('x2')) - movedCx) < 0.05 && Math.abs(Number(movedPointer.getAttribute('y2')) - movedCy) < 0.05,
+                'the pointer line follows the moved table');
+            const revertBtn = document.querySelector('#schemeChangesList [data-revert-kind="endStopList"]');
+            assert(revertBtn, 'Changes lists the end-stop route list');
+            revertBtn.click();
+            assert(S.endStopLists.length === 0, 'Changes revert removes the table');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-end-stop-list'), 'the table leaves the canvas');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-end-stop-pointer'), 'the pointer line leaves the canvas');
+            return 'click end-stop adds table; heading, mode, number pill and name rows; gray line to centroid; drag moves table; Changes reverts';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Equalize segments moves the stop between two chosen stops to their midpoint', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        let setup = null;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            setup = setupChainMetroEditor(debug, { id: 'sch_equalize' });
+            const tool = document.querySelector('#schemeToolPicker [data-scheme-tool="equalize"]');
+            assert(tool && !tool.disabled, 'the Equalize segments tool is available in Metro mode');
+            tool.click();
+            assert(S.equalizeMode === true, 'the Equalize segments tool turns on');
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const center = (el) => {
+                const r = el.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            };
+            const m1 = markerFor(setup.cs1);
+            const m2 = markerFor(setup.cs2);
+            const m3 = markerFor(setup.cs3);
+            assert(m1 && m2 && m3, 'all three stops are drawn in the editor');
+            const c1 = center(m1), c2 = center(m2), c3 = center(m3);
+            const mid = { x: (c1.x + c2.x) / 2, y: (c1.y + c2.y) / 2 };
+            assert(Math.hypot(c3.x - mid.x, c3.y - mid.y) > 2, 'the middle stop starts off the straight line between the two ends');
+            const clickMarker = (el, pid) => {
+                const c = center(el);
+                el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: c.x, clientY: c.y }));
+            };
+            clickMarker(m1, 95);
+            assert(S.equalizeFrom === setup.cs1, 'the first stop start the equalize range');
+            const m1Selected = markerFor(setup.cs1);
+            assert(m1Selected && m1Selected.classList.contains('edit-segment-selected'), 'the first chosen stop is highlighted');
+            clickMarker(m2, 96);
+            assert(S.equalizeFrom === null, 'the second stop completes the range and clears the start mark');
+            const moved = S.editedMarkers[setup.cs3];
+            assert(moved && (Number.isFinite(moved.dx) || Number.isFinite(moved.dy)), 'the stop between the two ends gets new offsets');
+            assert(Number.isFinite(moved.dy) && Math.abs(moved.dy) > 0, 'the stop moves vertically onto the midpoint line');
+            const item = state.schemes.items[0];
+            assert(item.edits.markers && item.edits.markers[setup.cs3], 'the equalized stop is saved on the selection');
+            const m3After = markerFor(setup.cs3);
+            assert(m3After && !m3After.classList.contains('edit-segment-selected'), 'the equalized stop is not left highlighted');
+            const c3After = center(m3After);
+            const midAfter = { x: (center(markerFor(setup.cs1)).x + center(markerFor(setup.cs2)).x) / 2,
+                y: (center(markerFor(setup.cs1)).y + center(markerFor(setup.cs2)).y) / 2 };
+            const gap = Math.hypot(c3After.x - midAfter.x, c3After.y - midAfter.y);
+            assert(gap <= 1.5, `the middle stop must sit on the midpoint, off by ${gap.toFixed(2)} px`);
+            return 'two stop clicks equalize the middle stop onto the midpoint of the ends; saved';
+        } finally {
+            state.currentUserRole = prevRole;
+            if (setup) setup.restore();
             cleanupAnchoredMetroEditor(debug);
         }
     });
@@ -1899,6 +2723,179 @@ async function run() {
             state.currentUserRole = prevRole;
             const input = document.getElementById('schemeEditorImportWorkInput');
             if (input) input.value = '';
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    await recordAsync('Sheet title block and legend are movable; filenames use the scheme name; outside items block download', async () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        const prevPicker = window.showSaveFilePicker;
+        const picked = [];
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item, cs1 } = setupAnchoredMetroEditor(debug, { id: 'sch_extras', name: 'North Tram: 7' });
+            const titleEl = document.querySelector('#schemeEditCanvas .scheme-sheet-title');
+            const legendEl = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            assert(titleEl && legendEl, 'title block and legend draw by default in the editor');
+            const oldTitle = document.querySelector('#schemeEditCanvas #title');
+            if (oldTitle) assert(oldTitle.getAttribute('display') === 'none', 'old generated title is hidden');
+            const titleInput = document.getElementById('sheetTitleInput');
+            const showLegend = document.getElementById('sheetShowLegend');
+            assert(titleInput && showLegend, 'title and legend controls exist');
+            titleInput.value = 'Uyo Tram Map';
+            titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+            assert(S.sheetExtras.title === 'Uyo Tram Map', 'typing a title stores sheetExtras.title');
+            assert(item.edits.sheetExtras && item.edits.sheetExtras.title === 'Uyo Tram Map', 'title saves in the selection edits');
+            assert(document.querySelector('#schemeEditCanvas .scheme-sheet-title-text').textContent === 'Uyo Tram Map', 'title block shows the typed title');
+            showLegend.checked = false;
+            showLegend.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(S.sheetExtras.showLegend === false, 'unchecking legend stores showLegend false');
+            assert(!document.querySelector('#schemeEditCanvas .scheme-sheet-legend'), 'legend leaves the canvas when hidden');
+            showLegend.checked = true;
+            showLegend.dispatchEvent(new Event('change', { bubbles: true }));
+            assert(!S.sheetExtras.showLegend && document.querySelector('#schemeEditCanvas .scheme-sheet-legend'), 'checking legend brings it back');
+            // Drag the legend with Select.
+            const canvas = document.getElementById('schemeEditCanvas');
+            const legend = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            const lr = legend.getBoundingClientRect();
+            const lx = lr.left + lr.width / 2, ly = lr.top + lr.height / 2;
+            const fire = (target, type, pid, cx, cy) => target.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, cancelable: true, button: 0, pointerId: pid, clientX: cx, clientY: cy,
+            }));
+            fire(legend, 'pointerdown', 501, lx, ly);
+            fire(canvas, 'pointermove', 501, lx + 30, ly - 20);
+            fire(canvas, 'pointerup', 501, lx + 30, ly - 20);
+            assert(S.sheetExtras.legendDx || S.sheetExtras.legendDy, 'dragging the legend stores offsets');
+            assert(item.edits.sheetExtras && (item.edits.sheetExtras.legendDx || item.edits.sheetExtras.legendDy), 'legend offset saves in the selection edits');
+            const legendAfter = document.querySelector('#schemeEditCanvas .scheme-sheet-legend');
+            assert(legendAfter, 'legend is redrawn after the drag');
+            // Filenames include the scheme name; the picker is aborted so no file writes.
+            window.showSaveFilePicker = async (opts) => {
+                picked.push(opts.suggestedName);
+                const err = new Error('abort'); err.name = 'AbortError'; throw err;
+            };
+            document.getElementById('schemeEditorDownloadSvg').click();
+            await wait(40);
+            document.getElementById('schemeEditorDownloadPng').click();
+            await wait(40);
+            if (picked.length !== 2) {
+                document.getElementById('schemeRunCheckBtn').click();
+                const dbgRoot = document.querySelector('#schemeEditCanvas svg');
+                const dbgOut = sheetOverflowElements(dbgRoot, S.editorBounds).map((o) => `${o.tag}.${o.cls}@${o.x.toFixed(1)},${o.y.toFixed(1)},${o.width.toFixed(1)}x${o.height.toFixed(1)}`);
+                throw new Error(`both download clicks reach the save picker while the sheet is clean (picked=${picked.length}, status=${document.getElementById('schemeEditorStatus').textContent}, check=${document.getElementById('schemeCheckList').textContent}, bounds=${JSON.stringify(S.editorBounds)}, out=${dbgOut.join(' | ')})`);
+            }
+            assert(/^North_Tram_7-\d{4}-\d{2}-\d{2}\.svg$/.test(picked[0]), `SVG filename carries the scheme name: ${picked[0]}`);
+            assert(/^North_Tram_7-\d{4}-\d{2}-\d{2}\.png$/.test(picked[1]), `PNG filename carries the scheme name: ${picked[1]}`);
+            // Put a route table outside the sheet: check panel reports it and download is blocked.
+            S.endStopLists = [{ id: 'outside_list', stopId: cs1, dx: 1.5, dy: 0.2 }];
+            debug.render();
+            const outsideTable = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            assert(outsideTable, 'the outside table is drawn');
+            document.getElementById('schemeRunCheckBtn').click();
+            const checkText = document.getElementById('schemeCheckList').textContent;
+            assert(/outside the sheet/i.test(checkText), 'Check scheme reports the item outside the sheet');
+            const locate = document.querySelector('#schemeCheckList [data-check-focus-kind]');
+            assert(locate, 'the overflow issue has a Locate button');
+            picked.length = 0;
+            document.getElementById('schemeEditorDownloadSvg').click();
+            await wait(40);
+            assert(picked.length === 0, 'SVG download does not open the save picker when an item hangs outside');
+            assert(/blocked/i.test(document.getElementById('schemeEditorStatus').textContent), 'SVG download shows the blocked status');
+            document.getElementById('schemeEditorDownloadPng').click();
+            await wait(40);
+            assert(picked.length === 0, 'PNG download does not open the save picker when an item hangs outside');
+            locate.click();
+            assert(S.editorView && (S.editorView.x !== 0 || S.editorView.y !== 0), 'Locate centres the editor view on the item');
+            return 'title/legend controls and drag save; filenames include scheme name; overflow is reported and blocks SVG and PNG download';
+        } finally {
+            window.showSaveFilePicker = prevPicker;
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Keyboard hotkeys switch tools, and arrows nudge or Delete removes the selected sheet item', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            document.activeElement?.blur?.();
+            const { cs1 } = setupAnchoredMetroEditor(debug, { id: 'sch_keys' });
+            const press = (key, opts = {}) => document.dispatchEvent(new KeyboardEvent('keydown', {
+                key, bubbles: true, cancelable: true, ...opts,
+            }));
+            press('p');
+            if (S.routePillMode !== true) {
+                const dbgPanel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+                throw new Error(`P turns on the mid-route pill tool (mode=${S.mode}, subview=${S.activeSubview}, panel=${dbgPanel && dbgPanel.className}, active=${document.activeElement && document.activeElement.tagName}, buttonDisabled=${document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]').disabled}, modal=${!!document.querySelector('.modal-backdrop, dialog[open]')})`);
+            }
+            const pillBtn = document.querySelector('#schemeToolPicker [data-scheme-tool="routePill"]');
+            assert(pillBtn.getAttribute('aria-keyshortcuts') === 'P' && /Shortcut: P/.test(pillBtn.title), 'tool button shows its shortcut');
+            press('Escape');
+            assert(S.routePillMode === false && S.endStopListMode === false, 'Escape returns to Select');
+            press('k');
+            assert(S.endStopListMode === true, 'K turns on the end-stop route list tool');
+            press('Escape');
+            assert(document.querySelector('#schemeToolPicker [data-scheme-tool="select"]').getAttribute('aria-pressed') === 'true', 'Escape again keeps Select');
+            document.querySelector('#schemeToolPicker [data-scheme-tool="endStopList"]').click();
+            const markerFor = (key) => [...document.querySelectorAll('#schemeEditCanvas .metro-stop, #schemeEditCanvas .scheme-stop')]
+                .find((el) => (el.getAttribute('data-node-key') || el.getAttribute('data-stop-id')) === key);
+            const marker = markerFor(cs1);
+            const mr = marker.getBoundingClientRect();
+            marker.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 601, clientX: mr.left + mr.width / 2, clientY: mr.top + mr.height / 2 }));
+            assert(S.endStopLists.length === 1, 'end-stop table added');
+            press('Escape');
+            const table = document.querySelector('#schemeEditCanvas .scheme-end-stop-list');
+            const tr = table.getBoundingClientRect();
+            const tx = tr.left + tr.width / 2, ty = tr.top + tr.height / 2;
+            table.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 602, clientX: tx, clientY: ty }));
+            document.getElementById('schemeEditCanvas').dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, pointerId: 602, clientX: tx, clientY: ty }));
+            assert(S.selectedSheetItem && S.selectedSheetItem.kind === 'endStopList', 'clicking the table selects it');
+            const beforeDx = S.endStopLists[0].dx || 0;
+            press('ArrowRight');
+            assert(Math.abs((S.endStopLists[0].dx || 0) - beforeDx) > 0, 'ArrowRight nudges the selected table');
+            const afterDx = S.endStopLists[0].dx || 0;
+            const beforeDy = S.endStopLists[0].dy || 0;
+            press('ArrowDown', { shiftKey: true });
+            assert(Math.abs((S.endStopLists[0].dy || 0) - beforeDy) > Math.abs(afterDx - beforeDx), 'Shift+Arrow moves by the larger step');
+            press('Delete');
+            assert(S.endStopLists.length === 0 && !S.selectedSheetItem, 'Delete removes the selected table');
+            document.getElementById('schemeUndoBtn').click();
+            assert(S.endStopLists.length === 1, 'Undo restores the deleted table');
+            return 'hotkeys and Escape switch tools; arrow nudge and Delete work on the selected table; Undo restores';
+        } finally {
+            state.currentUserRole = prevRole;
+            cleanupAnchoredMetroEditor(debug);
+        }
+    });
+
+    record('Refresh from workspace removes stale pills and tables and saves the result', () => {
+        const debug = window.__schemesDebug;
+        const S = debug.state;
+        const prevRole = state.currentUserRole;
+        try {
+            state.currentUserRole = 'owner';
+            state.isViewingShared = false; state.isWorkspaceLocked = false;
+            const { item } = setupAnchoredMetroEditor(debug, { id: 'sch_refresh' });
+            S.endStopPills = { gone_stop: { dx: 0.1, dy: 0 } };
+            S.endStopLists = [{ id: 'stale_list', stopId: 'gone_stop' }];
+            S.routePills = [{ id: 'stale_pill', routeId: 'gone_route', edgeId: 'e_gone', t: 0.5, x: 10, y: 10, angle: 0 }];
+            debug.saveCurrentEdits();
+            debug.render();
+            document.getElementById('schemeRefreshDataBtn').click();
+            assert(!S.endStopPills.gone_stop, 'stale end-stop pills are removed');
+            assert(S.endStopLists.length === 0, 'stale route tables are removed');
+            assert(S.routePills.length === 0, 'stale route pills are removed');
+            assert(!(item.edits.endStopLists || []).some((l) => l.id === 'stale_list'), 'saved selection drops the stale table');
+            assert(/refreshed/i.test(document.getElementById('schemeEditorStatus').textContent), 'refresh reports its result');
+            return 'stale stop and route items are dropped and saved';
+        } finally {
+            state.currentUserRole = prevRole;
             cleanupAnchoredMetroEditor(debug);
         }
     });

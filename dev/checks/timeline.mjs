@@ -19,7 +19,10 @@
 //     drawn as if the route ran later than it does.
 
 import assert from 'node:assert/strict';
-import { buildDutyTimeline, LEG_COLOURS, TRIMMED_COLOUR, TIMELINE_KIND } from '../../dutyTimeline.js';
+import {
+    buildDutyTimeline, buildManualTimeStopDiagram, buildScheduleDiagram, LEG_COLOURS, TRIMMED_COLOUR, TIMELINE_KIND,
+    diagramStopOrder, diagramStopOrderFromSequence
+} from '../../dutyTimeline.js';
 
 const results = [];
 function check(name, fn) {
@@ -417,6 +420,160 @@ check('a stored length of 0 takes the stand out of both lanes', () => {
     assert.equal(timeline.draft.blocks.filter(b => b.kind !== 'run').length, 0, 'and so does the draft');
     assert.equal(timeline.draft.shiftedBy, 0, 'nothing moved');
     return 'removed in both lanes';
+});
+
+check('diagram stop order: a one-way route keeps its travel order', () => {
+    // No end stop repeats in the sequence, so there is no return half to fold: keep the order.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c', 'd'], ['a', 'd']), ['a', 'b', 'c', 'd']);
+    // A stop repeated in the middle does not make the route two-ended; duplicates fold into one row.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'x', 'b', 'x', 'c'], ['a', 'c']), ['a', 'x', 'b', 'c']);
+    // No declared ends, an end not in the sequence, or more than two ends: keep the order.
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c'], []), ['a', 'b', 'c']);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c'], ['z']), ['a', 'b', 'c']);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'b', 'c', 'd'], ['a', 'b', 'c']), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(diagramStopOrderFromSequence([], ['a']), []);
+    assert.deepEqual(diagramStopOrderFromSequence(['a', 'a', 'b'], []), ['a', 'b']);
+    return 'one-way, unknown end and more than two ends leave the route order alone';
+});
+
+check('diagram stop order: an out-and-back route interleaves the return and outbound rows between its two end stops', () => {
+    // Out-and-back with distinct outbound and return stops: the shared start/finish stop is top,
+    // the other end stop is bottom, and rows alternate outbound then return:
+    // 1, 2, n-1, 3, n-2, ... so the outbound line only moves down and the return line only moves up.
+    const back = diagramStopOrderFromSequence(
+        ['A', 'o1', 'o2', 'B', 'q1', 'q2', 'A'], ['B', 'A']);
+    assert.deepEqual(back, ['A', 'o1', 'q2', 'o2', 'q1', 'B']);
+    // Shared return stops (A..E and back over the same ids) still give one monotonically reading row
+    // per stop with the far end stop at the bottom.
+    const shared = diagramStopOrderFromSequence(['A', 'B', 'C', 'D', 'E', 'D', 'C', 'B', 'A'], ['A', 'E']);
+    assert.deepEqual(shared, ['A', 'B', 'C', 'D', 'E']);
+    // A one-way route keeps its travel order; the end stops do not rotate it.
+    const rotated = diagramStopOrderFromSequence(['B', 'C', 'D', 'E', 'D', 'C'], ['C', 'D']);
+    assert.deepEqual(rotated, ['B', 'C', 'D', 'E']);
+    return 'top, return/outbound interleave, bottom end stop';
+});
+
+check('diagram stop order: extra stops of the longer leg sit next to the bottom end stop, and the leg lines stay monotone', () => {
+    // Outbound leg longer: its surplus stops follow one another just above the bottom end stop B.
+    const outLong = diagramStopOrderFromSequence(
+        ['A', 'o1', 'o2', 'o3', 'o4', 'o5', 'B', 'q1', 'q2', 'q3', 'A'], ['A', 'B']);
+    assert.deepEqual(outLong, ['A', 'o1', 'q3', 'o2', 'q2', 'o3', 'q1', 'o4', 'o5', 'B']);
+    // Return leg longer: its surplus stops (the ones nearest B) sit sequentially above B.
+    const retLong = diagramStopOrderFromSequence(
+        ['A', 'o1', 'o2', 'B', 'q1', 'q2', 'q3', 'q4', 'q5', 'A'], ['A', 'B']);
+    assert.deepEqual(retLong, ['A', 'o1', 'q5', 'o2', 'q4', 'q3', 'q2', 'q1', 'B']);
+    // Check the rule on both: outbound rows rise strictly to the bottom, return rows fall strictly
+    // back to the top.
+    const rowOf = (order) => new Map(order.map((id, index) => [id, index]));
+    for (const [order, outLeg, retLeg] of [
+        [outLong, ['A', 'o1', 'o2', 'o3', 'o4', 'o5', 'B'], ['B', 'q1', 'q2', 'q3', 'A']],
+        [retLong, ['A', 'o1', 'o2', 'B'], ['B', 'q1', 'q2', 'q3', 'q4', 'q5', 'A']]
+    ]) {
+        const row = rowOf(order);
+        for (let i = 1; i < outLeg.length; i++) assert.ok(row.get(outLeg[i]) > row.get(outLeg[i - 1]), 'outbound only moves down: ' + order.join(','));
+        for (let i = 1; i < retLeg.length; i++) assert.ok(row.get(retLeg[i]) < row.get(retLeg[i - 1]), 'return only moves up: ' + order.join(','));
+        assert.equal(order[0], 'A');
+        assert.equal(order[order.length - 1], 'B');
+    }
+    return 'surplus stops placed next to the bottom bound; both legs monotone';
+});
+
+check('diagram stop order: a loop without another end stop puts the halfway stop at the bottom, and the route helper reads stopRefs', () => {
+    // Circle loop [a b c d e a] with only a declared: a is top, the halfway stop c is bottom, and the
+    // return and outbound rows alternate between them.
+    const loop = diagramStopOrderFromSequence(['a', 'b', 'c', 'd', 'e', 'a'], ['a']);
+    assert.deepEqual(loop, ['a', 'b', 'e', 'd', 'c']);
+    const rowOf = new Map(loop.map((id, index) => [id, index]));
+    const travel = ['a', 'b', 'c', 'd', 'e', 'a'];
+    for (let i = 1; i < 3; i++) assert.ok(rowOf.get(travel[i]) > rowOf.get(travel[i - 1]), 'first half moves down');
+    for (let i = 4; i < travel.length; i++) assert.ok(rowOf.get(travel[i]) < rowOf.get(travel[i - 1]), 'second half moves up');
+    // diagramStopOrder builds the sequence from stopRefs in travel order. X..A does not return to X,
+    // so it keeps one row per stop in travel order.
+    const route = {
+        stopRefs: [
+            { id: 'X', isEndStop: false },
+            { id: 'A', isEndStop: true },
+            { id: 'B', isEndStop: false },
+            { id: 'C', isEndStop: true },
+            { id: 'B', isEndStop: false },
+            { id: 'A', isEndStop: true }
+        ]
+    };
+    assert.deepEqual(diagramStopOrder(route), ['X', 'A', 'B', 'C']);
+    assert.deepEqual(diagramStopOrder(null), []);
+    assert.deepEqual(diagramStopOrder({ stopRefs: [] }), []);
+    return 'halfway stop at the bottom; route helper reads stopRefs';
+});
+
+check('diagram stop order: a waypoint gets no row and no point', () => {
+    // Waypoints are shape points on the route line, not timekeeping stops: the route helper drops
+    // them before the rows are ordered, and the manual diagram drops them from rows and lines.
+    const route = {
+        stopRefs: [
+            { id: 'A', isEndStop: true },
+            { id: 'W1', isEndStop: false },
+            { id: 'o1', isEndStop: false },
+            { id: 'B', isEndStop: true },
+            { id: 'W2', isEndStop: false },
+            { id: 'q1', isEndStop: false },
+            { id: 'A', isEndStop: true }
+        ]
+    };
+    const isWaypoint = (id) => id === 'W1' || id === 'W2';
+    assert.deepEqual(diagramStopOrder(route, isWaypoint), ['A', 'o1', 'q1', 'B'], 'waypoints leave the row order alone');
+    const manual = buildManualTimeStopDiagram(
+        { runs: [{ from: 'A', to: 'B', start: 360, end: 400, minutes: 40 }], gaps: [] },
+        {
+            stops: ['A', 'W1', 'o1', 'B', 'W2', 'q1', 'A'],
+            endStopIds: ['A', 'B'],
+            isWaypoint,
+            stopName: (id) => id,
+            titleFor: () => ''
+        });
+    assert.deepEqual(manual.stops.map(stop => stop.id), ['A', 'o1', 'q1', 'B'], 'no waypoint row: ' + manual.stops.map(stop => stop.id).join(','));
+    const line = manual.lanes.engine.runs[0].points.map(point => point.stopId);
+    assert.ok(!line.includes('W1') && !line.includes('W2'), 'no waypoint point: ' + line.join(','));
+    assert.deepEqual(line, ['A', 'o1', 'B'], 'the line runs from the stop before the waypoint to the stop after it');
+    return 'waypoints have no row and no point';
+});
+
+check('schedule diagram uses the same row order and drops waypoints', () => {
+    // The route-service schedule graph reads the same row order and the same waypoint filter as
+    // the duty charts: rows A, o1, q1, B, with no waypoint row and no waypoint point.
+    const route = {
+        stopRefs: [
+            { id: 'A', isEndStop: true },
+            { id: 'W1', isEndStop: false },
+            { id: 'o1', isEndStop: false },
+            { id: 'B', isEndStop: true },
+            { id: 'W2', isEndStop: false },
+            { id: 'q1', isEndStop: false },
+            { id: 'A', isEndStop: true }
+        ]
+    };
+    const isWaypoint = (id) => id === 'W1' || id === 'W2';
+    const report = {
+        runs: [{
+            id: 'r1', garage: false, startTrimmed: false, endTrimmed: false,
+            stopTimes: [
+                { stopId: 'A', arriveMinute: 360, departMinute: 360 },
+                { stopId: 'W1', arriveMinute: 370, departMinute: 370 },
+                { stopId: 'o1', arriveMinute: 380, departMinute: 380 },
+                { stopId: 'B', arriveMinute: 400, departMinute: 400 }
+            ]
+        }],
+        duties: [{
+            id: 'D1',
+            parts: [{ runId: 'r1', fromStopId: 'A', toStopId: 'B', fromIndex: 0, toIndex: 3, startMinute: 360, endMinute: 400 }]
+        }]
+    };
+    const schedule = buildScheduleDiagram(report, {
+        route, isWaypoint, stopName: (id) => id, titleFor: () => ''
+    });
+    assert.deepEqual(schedule.stops.map(stop => stop.id), ['A', 'o1', 'q1', 'B'], 'schedule rows: ' + schedule.stops.map(stop => stop.id).join(','));
+    const points = schedule.lanes.schedule.runs[0].points.map(point => point.stopId);
+    assert.deepEqual(points, ['A', 'o1', 'B'], 'schedule line skips the waypoint: ' + points.join(','));
+    return 'same order, no waypoint row or point';
 });
 
 const failed = results.filter(result => !result.ok);

@@ -13,11 +13,12 @@
 
 import { state } from './state.js';
 import { computePlaces, computeRawOD } from './places.js';
-import { computeRouteOD, getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
+import { computeRouteOD, getNetworkSummary, getProposedMaximalDemand, allocationSignature } from './allocation.js';
 import { computeDemandZones, isDemandZoneReady } from './demandzones.js';
-import { computeCoverageCapture } from './allocation.js';
+import { computeCoverageCapture, computeCoverageCaptureAsync, getNetworkSummaryAsync } from './allocation.js';
 import {
     getDemandPlaceOD,
+    ensureDemandPlaceODAsync,
     getDemandRate,
     getDemandWiringSettings,
     isDemandModelEnabled,
@@ -25,6 +26,7 @@ import {
     setMaxAccessWalkKm
 } from './demandwiring.js';
 import { setBusyLabel } from './busy.js';
+import { skeletonHtml } from './utils.js';
 
 const DEFAULT_RATES = { low: 1.5, central: 2.0, high: 2.5 };
 
@@ -62,7 +64,7 @@ function routeLabel(op, rte) {
     return `${op || 'Operator'} / ${rte || 'Route'}`;
 }
 
-function buildSnapshot() {
+function buildSnapshot(coverageCapture = null) {
     const places = computePlaces();
     const { matrix: rawOD, totalTrips } = computeRawOD();
     const summary = getNetworkSummary();
@@ -73,7 +75,7 @@ function buildSnapshot() {
     // here must not take the ladder down, so it degrades to "no middle rung" rather than throwing.
     let captureByRoute = {};
     try {
-        const capture = computeCoverageCapture({});
+        const capture = coverageCapture || computeCoverageCapture({});
         if (capture && capture.ready && capture.daily) captureByRoute = capture.daily.perRoute;
     } catch (e) {
         console.warn('Coverage capture unavailable:', e);
@@ -184,6 +186,7 @@ function buildSnapshot() {
         observedTotal,
         routeCoverageTotal,
         routeCoverageCurrent,
+        capturedCurrent,
         zoneLayer,
         zoneControlPopulation: zoneLayer?.ready ? zoneLayer.controlPopulation : null,
         demandLayer
@@ -309,6 +312,7 @@ function render() {
     const observed = s.observedTotal;
     const routeCoverage = s.routeCoverageTotal;
     const routeCoverageCurrent = s.routeCoverageCurrent;
+    const capturedCurrent = Number(s.capturedCurrent) || 0;
 
     const unservedNote = demandOn
         ? `${fmt(summary.unservedNoRoute || 0)} no route in either direction; `
@@ -319,6 +323,7 @@ function render() {
     const rejected = Number(summary.rejected) || 0;
     const rejectedByPair = summary.rejectedByPair || {};
     const rejectedPairs = Number(summary.rejectedPairs) || Object.keys(rejectedByPair).length;
+    const unresolved = Number(summary.unresolved) || 0;
     const unattributed = Number(summary.unattributed) || 0;
     const cards = [
         ['Model population', fmt(s.modelPopulation), `${s.places.length} place${s.places.length === 1 ? '' : 's'} (sum of place.population)`],
@@ -330,7 +335,7 @@ function render() {
         ['Rejected after reassignment', fmt(rejected), `${fmt(rejectedPairs)} place pair${rejectedPairs === 1 ? '' : 's'} with no way to travel in time`],
         ['Reassignment', summary.reassignmentConverged === false ? 'did not converge' : (summary.reassignmentConverged === true ? 'converged' : 'not run'),
             summary.reassignmentConverged === false
-                ? 'the search stopped at the iteration cap; rejections are provisional'
+                ? `${fmt(unresolved)} rider${unresolved === 1 ? '' : 's'} unresolved, not rejected`
                 : `${fmt(summary.reassignmentIterations || 0)} pass${Number(summary.reassignmentIterations) === 1 ? '' : 'es'}`],
         ['Observed daily boardings', s.observedRoutes ? fmt(observed) : '—', s.observedRoutes
             ? `${s.observedRoutes} route${s.observedRoutes === 1 ? '' : 's'} with annual data`
@@ -377,9 +382,15 @@ function render() {
                 <td class="diag-num">${fmt(value)}</td>
             </tr>`;
         }).join('');
-    const rejectedHtml = rejectedRows
-        ? `${summary.reassignmentConverged === false ? '<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap was reached before every rider could be retried, so the rejected total is provisional and may be too high.</div>' : ''}
-           <h4 class="diag-heading">Rejected demand by place pair</h4>
+    const nonConvergedHtml = summary.reassignmentConverged === false
+        ? `<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap stopped the retry before every rider was tested; ${fmt(unresolved)} rider${unresolved === 1 ? '' : 's'} remain unresolved and are not counted as rejected.</div>`
+        : '';
+    const transferSearch = summary.transferSearch || null;
+    const transferCapHtml = transferSearch && transferSearch.truncated === true
+        ? `<div class="diag-note" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:4px 6px;"><b>Transfer search stopped at a cap.</b> ${fmt(transferSearch.edgeCapHits || 0)} edge cap hit${Number(transferSearch.edgeCapHits) === 1 ? '' : 's'}, ${fmt(transferSearch.labelCapHits || 0)} label cap hit${Number(transferSearch.labelCapHits) === 1 ? '' : 's'}, ${fmt(transferSearch.optionCapHits || 0)} option cap hit${Number(transferSearch.optionCapHits) === 1 ? '' : 's'}. Some longer transfer itineraries may be missing.</div>`
+        : '';
+    const rejectedTableHtml = rejectedRows
+        ? `<h4 class="diag-heading">Rejected demand by place pair</h4>
            <div class="diag-table-wrap">
                <table class="diag-table">
                    <thead><tr><th>Origin place</th><th>Destination place</th><th>Rejected riders</th></tr></thead>
@@ -388,16 +399,18 @@ function render() {
            </div>
            <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
         : '';
+    const rejectedHtml = nonConvergedHtml + transferCapHtml + rejectedTableHtml;
     // Wave 8 remainder: the network retry happens after the per-departure queue, so a planner
     // needs a stop-level answer beside the place-pair answer. One row per (route, leg, stop):
     // "moved" riders were carried by another same-pair route, "abandoned" had no way left.
     const stopRowsByKey = new Map();
     const addStopRows = (rows, field) => {
         for (const row of rows || []) {
-            const key = row.routeKey + '|' + row.legIndex + '|' + row.stopId;
+            const position = Number.isInteger(row.stopPosition) ? row.stopPosition : null;
+            const key = row.routeKey + '|' + row.legIndex + '|' + row.stopId + '|' + (position == null ? '' : position);
             let current = stopRowsByKey.get(key);
             if (!current) {
-                current = { routeKey: row.routeKey, legIndex: row.legIndex, stopId: row.stopId, reassigned: 0, abandoned: 0 };
+                current = { routeKey: row.routeKey, legIndex: row.legIndex, stopId: row.stopId, stopPosition: position, reassigned: 0, abandoned: 0 };
                 stopRowsByKey.set(key, current);
             }
             current[field] += Number(row.count) || 0;
@@ -410,7 +423,8 @@ function render() {
         .sort((a, b) => (b.abandoned + b.reassigned) - (a.abandoned + a.reassigned));
     const stopRowsHtml = stopRows.map(row => {
         const routeName = row.routeKey.split('||')[1] || row.routeKey;
-        const stopName = state.stopDatabase?.[row.stopId]?.name || row.stopId;
+        const baseName = state.stopDatabase?.[row.stopId]?.name || row.stopId;
+        const stopName = Number.isInteger(row.stopPosition) ? `${baseName} (visit ${row.stopPosition + 1})` : baseName;
         return `<tr>
             <td>${esc(routeName)}</td>
             <td class="diag-muted">${esc('leg ' + (Number(row.legIndex) + 1))}</td>
@@ -541,19 +555,37 @@ function render() {
     if (statusEl) statusEl.textContent = '';
 }
 
+async function buildSnapshotAsync() {
+    // Warm demand and the shared allocation with the yielding solvers, then compute the coverage
+    // solve the same way. buildSnapshot itself stays synchronous and reads all three from cache.
+    let capture = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const sig = allocationSignature();
+        if (isDemandModelEnabled()) {
+            try { await ensureDemandPlaceODAsync(); } catch (e) {
+                console.warn('Demand wiring unavailable:', e);
+            }
+        }
+        await getNetworkSummaryAsync();
+        capture = await computeCoverageCaptureAsync({});
+        if (allocationSignature() === sig) return buildSnapshot(capture);
+    }
+    return buildSnapshot(capture);
+}
+
 function recompute() {
     applyDemandControls({ redraw: false });
     const statusEl = $('diagStatus');
     if (statusEl) statusEl.textContent = 'Computing ladder…';
     const netEl = $('diagNetwork');
     const routesEl = $('diagRoutes');
-    if (netEl) netEl.innerHTML = '';
-    if (routesEl) routesEl.innerHTML = '';
+    if (netEl) netEl.innerHTML = skeletonHtml({ label: 'Calculating the demand ladder…', rows: 3 });
+    if (routesEl) routesEl.innerHTML = skeletonHtml({ label: '', rows: 4 });
     setBusyLabel('diagnostics', 'Computing demand ladder');
-    // Let the modal paint before the synchronous model pass.
-    setTimeout(() => {
+    // Let the modal paint before the model pass.
+    setTimeout(async () => {
         try {
-            _snapshot = buildSnapshot();
+            _snapshot = await buildSnapshotAsync();
             render();
         } catch (e) {
             console.error('Diagnostics failed:', e);

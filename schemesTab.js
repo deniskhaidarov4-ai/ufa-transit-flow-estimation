@@ -18,12 +18,13 @@
 
 import { state } from './state.js';
 import { t } from './i18n.js';
-import { routeTitle } from './routeIdentity.js';
+import { routeTitle, normalizeRouteNumber, normalizeRouteName } from './routeIdentity.js';
 
 import { buildRouteProfile, routeSpeed } from './routeProfile.js';
 
 import { getSegmentGeometry } from './api.js';
-import { isCustomGeometryMode } from './transitModes.js';
+import { isCustomGeometryMode, normalizeMode, modeLabel, modePillHtml } from './transitModes.js';
+import { bindRouteSelectModePill } from './routeModePill.js';
 import { customRoutePathResolver } from './trackCurves.js';
 
 import { computePlaces } from './places.js';
@@ -51,6 +52,7 @@ import { getLayoutOptions } from './metroConfig.js';
 import { renderMetro } from './metroView.js';
 import {
     DEFAULT_LINE_STYLE_OPTIONS, LINE_STYLES, ROUTE_LINE_STYLES, sanitizeLineStyleState, sanitizeLineStyleOptions, segmentKey,
+    colorContrastRatio, readableTextColor,
 } from './schemeStyles.js';
 import {
     applyEditsToSvg, shiftStopLive, setSelectedMarker, setAnchorMarker, markerPositions,
@@ -62,14 +64,20 @@ import {
     moveMarkerSlot, metroMarkerLayout, markerCurrentPositions,
     buildEditorWork, parseEditorWork,
     renderAlignmentGuides, clearAlignmentGuides, updateDragGuideAngles,
+    renderLineAlignmentGuide, clearLineAlignGuide,
     renderAngleAlignGuide, clearAngleAlignGuide,
     sanitizeTransferLinks, transferLinkKey, transferLinkClickAction, renderTransferLinks,
     sanitizeDirectionArrows, directionArrowKey, renderDirectionArrows,
+    sanitizeRoutePills, routePillFromEdgeHit, routePillShapeForMode, renderRoutePills,
+    routePillPointAtFraction, routePillFractionFromNearest,
+    sanitizeEndStopPills, sanitizeEndStopLists, renderEndStopLists, endStopRouteIds,
+    sanitizeSheetExtras, sheetExtrasState, renderSheetExtras, sheetOverflowElements, measureSvgOverflow,
     stampChangesNewestFirst,
     normalizeRouteColor, routeColorEditsAfter, metroRoutesKeyFor, recolorMetroGeojson,
 } from './schemeEditor.js';
 import { canEditRole } from './globalRoles.js';
 import { saveWorkspace, hasSaveHandler } from './persistence.js';
+import { rememberSchemes } from './pendingSchemes.js';
 import { routeUidOf, newSchemeId, normalizeSchemeLibrary, mergeEditorWorkEdits, editorWorkOverride, routeRefFor, addSchemeRouteRef, refreshSchemeRouteRefs, anchorFromMetroGeojson, anchorAddRoute, anchorRemoveRoute, anchorPlaceStop, metroGeojsonFromAnchor } from './schemeLibrary.js';
 import {
     buildChainGraph, findChainPath, defaultChainBorders, chainKeyOf, chainRoutes,
@@ -79,7 +87,8 @@ import {
     emptyGeometryEdits, geometryEditsEmpty, sanitizeGeometryEdits, buildEditorGeometry,
     addGeometryWaypoint, deleteGeometryVertex, canRemoveWaypoint, snapGeometryPoint, waypointIdsBetweenStops,
     beginGeometryEdgeMove, updateGeometryEdgeMove, routeConnectivityIssues, pruneGeometryEdits,
-    alignmentTargets, snapAxisAlignment, snapRelativeAngle, autoPlaceRouteStops,
+    alignmentTargets, snapAxisAlignment, snapLineAlignment, snapRelativeAngle,
+    equalizeStopsAlongLine, autoPlaceRouteStops,
 } from './schemeGeometry.js';
 
 
@@ -163,8 +172,14 @@ const S = {
     editorUnproject: null,
     waypointAddMode: false,
     segmentMoveMode: false,
+    equalizeMode: false,
+    equalizeFrom: null,
+    selectedSegmentEdges: [],
+    selectedSegmentNodes: [],
+    segmentSelectionAnchor: null,
     reorderMarkersMode: false,
     angleAlignMode: false,
+    routeAngleMode: false,
     angleRef: null,
     selectedWaypoints: [],
     selectedStopEndpoints: [],
@@ -236,6 +251,14 @@ const S = {
     directionArrowMode: false,
     directionArrowDir: 'forward',
     directionArrows: [],         // editor-only segment arrows: { id, edgeId, from, to, direction }
+    routePillMode: false,
+    routePills: [],              // editor-only mid-route number pills: { id, routeId, edgeId, from, to, t, x, y, angle }
+    endStopListMode: false,
+    endStopPills: {},            // stop key -> { dx, dy } offset of its pill group from the default place
+    endStopLists: [],            // end-stop route tables: { id, stopId, dx, dy } from stop centroid to table centre
+    sheetExtras: {},             // sparse title block / legend overrides: showTitle, showLegend, title, subtitle, offsets
+    selectedSheetItem: null,     // selected draggable sheet item: { kind, id }
+    schemeCheckIssues: null,     // last "Check scheme" result
 
     outlineWidth: DEFAULT_LINE_STYLE_OPTIONS.outlineWidth,
     haloWidth: DEFAULT_LINE_STYLE_OPTIONS.haloWidth,
@@ -821,6 +844,7 @@ function metroPrepareWorkspace() {
 
             stopRefs: (route.stopRefs || []).map((r) => (typeof r === 'string' ? { id: r } : { id: String(r.id), isEndStop: !!r.isEndStop })),
             ...(route.mode ? { mode: route.mode } : {}),
+            ...(route.scope ? { scope: route.scope } : {}),
             ...(route.number ? { number: route.number } : {}),
             ...(route.name ? { name: route.name } : {}),
         };
@@ -1490,7 +1514,7 @@ let schemeReadOnlyDisabled = new Set();
 const SCHEME_READONLY_ALLOW = new Set([
     'schemeDownloadSvg', 'schemeDownloadPng', 'schemeEditorDownloadSvg',
     'schemeEditorDownloadPng', 'schemeEditorExportWorkBtn',
-    'schemeRouteFilter', 'schemeStopFilter',
+    'schemeRouteFilter', 'schemeStopFilter', 'schemeEditorRouteFilter',
 ]);
 
 function applySchemeReadOnly() {
@@ -1556,10 +1580,18 @@ function syncVisibility() {
     if (mode !== 'metro') {
         S.waypointAddMode = false;
         S.segmentMoveMode = false;
+        S.selectedSegmentEdges = [];
+        S.selectedSegmentNodes = [];
+        S.segmentSelectionAnchor = null;
         S.reorderMarkersMode = false;
         S.angleAlignMode = false;
+        S.routeAngleMode = false;
         S.angleRef = null;
         S.directionArrowMode = false;
+    }
+    if (mode === 'thermometer') {
+        S.equalizeMode = false;
+        S.equalizeFrom = null;
     }
 
     show('schemeSectionLineStyles', mode === 'geographic' || mode === 'metro', false);
@@ -1569,6 +1601,8 @@ function syncVisibility() {
     show('schemeSectionBackground', mode === 'geographic', false);
 
     show('schemeSheetRow', mode === 'geographic' || mode === 'metro', false);
+
+    show('schemeEditorSectionRoutes', mode !== 'thermometer' && !!openSchemeItem(), false);
 
     show('schemeEditorSectionSheet', mode === 'geographic' || mode === 'metro', false);
 
@@ -1742,8 +1776,9 @@ async function writeSavedFile(target, blob, filename) {
 function slug() {
 
     const d = new Date().toISOString().slice(0, 10);
-
-    return `scheme-${S.mode}-${d}`;
+    const name = openSchemeItem() ? openSchemeItem().name : currentSchemeLabel();
+    const safe = String(name || 'scheme').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'scheme';
+    return `${safe}-${d}`;
 
 }
 
@@ -1775,6 +1810,10 @@ function exportEditorWork() {
         lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
         transferLinks: S.transferLinks,
         directionArrows: S.directionArrows,
+        routePills: S.routePills,
+        endStopPills: S.endStopPills,
+        endStopLists: S.endStopLists,
+        sheetExtras: S.sheetExtras,
     });
     const filename = `editor-work-${slug()}.json`;
     downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), filename);
@@ -1826,11 +1865,25 @@ async function importEditorWorkFile(file) {
     S.manual = JSON.parse(JSON.stringify(edits.manual || {}));
     S.transferLinks = sanitizeTransferLinks(edits.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(edits.directionArrows);
+    S.routePills = sanitizeRoutePills(edits.routePills);
+    S.endStopPills = sanitizeEndStopPills(edits.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(edits.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(edits.sheetExtras);
+    S.selectedSheetItem = null;
     S.transferMode = false;
     S.transferFrom = null;
     S.angleAlignMode = false;
+    S.routeAngleMode = false;
+    S.routePillMode = false;
+    S.endStopListMode = false;
     S.angleRef = null;
     S.directionArrowMode = false;
+    S.segmentMoveMode = false;
+    S.equalizeMode = false;
+    S.equalizeFrom = null;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
+    S.segmentSelectionAnchor = null;
     const importedStyles = sanitizeLineStyleState(edits.lineStyles);
     S.routeStyles = importedStyles.routeStyles;
     S.perSegment = importedStyles.perSegment;
@@ -1876,8 +1929,8 @@ function markerRowsByStop(edits = S.editedMarkers) {
     return out;
 }
 
-const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
-const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'angle-reference-edge', 'chain-edge', 'chain-border'];
+const EDITOR_EXPORT_SELECTOR = '.metro-waypoint, .scheme-editor-only, .scheme-anchor, .scheme-selected, .scheme-drag-guide, .scheme-drag-guides, .scheme-drag-angles, .scheme-align-guides, .scheme-line-align-guides, .scheme-angle-align-guides, #schemeEditGrid, #schemeEditGridDefs, .transfer-link-hit';
+const EDITOR_EXPORT_CLASSES = ['edit-selected', 'edit-route-selected', 'edit-anchor', 'edit-transfer-selected', 'edit-transfer-from', 'edit-multi-selected', 'edit-segment-selected', 'angle-reference-edge', 'chain-edge', 'chain-border', 'is-dragging', 'scheme-item-selected'];
 
 function stripEditorExportMarks(svg) {
     svg.removeAttribute?.('data-sheet-width');
@@ -1932,9 +1985,12 @@ function metroSvgExport() {
 
     if (!out || !out.svg) return null;
 
-    applyEditsToSvg(out.svg, S.editedMarkers);
+    applyEditsToSvg(out.svg, S.editedMarkers, { endStopPills: S.endStopPills || {} });
     renderTransferLinks(out.svg, S.transferLinks);
     renderDirectionArrows(out.svg, S.directionArrows || []);
+    renderRoutePills(out.svg, S.routePills || [], routePillOptions());
+    renderEndStopLists(out.svg, S.endStopLists || [], endStopListOptions());
+    renderSheetExtras(out.svg, S.sheetExtras || {}, sheetExtrasOptions({ sheetWidth: out.width, sheetHeight: out.height }));
 
     const svg = out.svg.cloneNode(true);
 
@@ -1958,9 +2014,12 @@ function exportSvgMarkup(svgText) {
         const root = doc.documentElement;
         if (root && root.nodeName.toLowerCase() !== 'parsererror') {
             stripEditorExportMarks(root);
-            applyEditsToSvg(root, S.editedMarkers);
+            applyEditsToSvg(root, S.editedMarkers, { endStopPills: S.endStopPills || {} });
             renderTransferLinks(root, S.transferLinks);
             renderDirectionArrows(root, S.directionArrows || []);
+            renderRoutePills(root, S.routePills || [], routePillOptions());
+            renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
+            renderSheetExtras(root, S.sheetExtras || {}, sheetExtrasOptions());
             return new XMLSerializer().serializeToString(root);
         }
     } catch (e) {
@@ -1973,13 +2032,15 @@ async function downloadSvg() {
 
     setStatus(t('ui.schemes.status06'));
 
-    let text;
+    let text, width, height;
 
     // In the Editor, export the live drawing so the file matches the canvas.
     const editorOut = editorSvgExport();
     // Otherwise render the Build scheme.
     if (editorOut) {
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${editorOut.markup}`;
+        width = editorOut.width;
+        height = editorOut.height;
     } else if (S.mode === 'metro' && S.metroGeojson) {
 
         const out = metroSvgExport();
@@ -1987,6 +2048,10 @@ async function downloadSvg() {
         if (!out) { setStatus(t('ui.schemes.status07'), true); return; }
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${out.markup}`;
+
+        width = out.width;
+
+        height = out.height;
 
     } else {
 
@@ -1996,6 +2061,16 @@ async function downloadSvg() {
 
         text = `<?xml version="1.0" encoding="UTF-8"?>\n${exportSvgMarkup(result.svg)}`;
 
+        width = result.bounds.width;
+
+        height = result.bounds.height;
+
+    }
+
+    const overflow = measureSvgOverflow(text, width, height);
+    if (overflow.length) {
+        setStatus(t('ui.schemes.statusOverflow', { count: overflow.length }), true);
+        return;
     }
 
     const filename = `${slug()}.svg`;
@@ -2119,6 +2194,12 @@ async function downloadPng() {
 
     }
 
+    const overflow = measureSvgOverflow(svgText, width, height);
+    if (overflow.length) {
+        setStatus(t('ui.schemes.statusOverflow', { count: overflow.length }), true);
+        return;
+    }
+
     const filename = `${slug()}.png`;
 
     // Ask the save dialog before the async rasterise, while the click is a user gesture.
@@ -2224,6 +2305,13 @@ function wireEvents() {
             revertEditorChange(revertBtn.getAttribute('data-revert-kind'), revertBtn.getAttribute('data-revert-key'));
             return;
         }
+        const focusBtn = t.closest?.('[data-check-focus-kind]');
+        if (focusBtn) {
+            focusSchemeIssue(focusBtn.getAttribute('data-check-focus-kind'), focusBtn.getAttribute('data-check-focus-key'));
+            return;
+        }
+        if (t.id === 'schemeRunCheckBtn') { runSchemeCheck(); return; }
+        if (t.id === 'schemeRefreshDataBtn') { refreshSchemeFromWorkspace(); return; }
         const toolBtn = t.closest?.('#schemeToolPicker [data-scheme-tool]');
         if (toolBtn) {
             if (!toolBtn.disabled) selectEditorTool(toolBtn.getAttribute('data-scheme-tool'));
@@ -2238,6 +2326,14 @@ function wireEvents() {
 
         else if (t.closest?.('#schemeEditorEditGroupsBtn')) openEditGroupsModal();
 
+        else if (t.id === 'schemeEditorSelectAllRoutes') {
+            selectAllEditorRoutes();
+            return;
+        }
+        else if (t.id === 'schemeEditorClearRoutes') {
+            clearEditorRoutes();
+            return;
+        }
         else if (t.id === 'schemeEditorAddRouteBtn') {
             S.addRoutePickerOpen = true;
             S.removeRoutePickerOpen = false;
@@ -2292,6 +2388,36 @@ function wireEvents() {
         if (!canEditScheme()) return;
         const t = e.target;
 
+        if (t.id === 'sheetShowTitle' || t.id === 'sheetShowLegend') {
+            const next = { ...(S.sheetExtras || {}) };
+            if (t.id === 'sheetShowTitle') { if (t.checked) delete next.showTitle; else next.showTitle = false; }
+            else { if (t.checked) delete next.showLegend; else next.showLegend = false; }
+            pushEditHistory();
+            S.sheetExtras = sanitizeSheetExtras(next);
+            saveCurrentEdits();
+            render();
+            return;
+        }
+        if (t.dataset?.schemeEditorRoute) {
+            const key = t.dataset.schemeEditorRoute;
+            const row = allRouteRows().find((r) => r.key === key);
+            if (!row) { renderEditorRouteChecklist(); return; }
+            const ref = routeRefFor(row.op, row.name, row.route);
+            const result = t.checked
+                ? applySchemeRouteSelection({ addKeys: [key], renderNow: true })
+                : applySchemeRouteSelection({ removeTargets: [ref.uid], renderNow: true });
+            if (result.ok) {
+                if (t.checked) setStatus(t('ui.schemes.statusRouteAdded', { name: ref.name }));
+                else setStatus(t('ui.schemes.statusRouteRemoved', { name: row.name }));
+            } else {
+                renderEditorRouteChecklist();
+            }
+            return;
+        }
+        if (t.dataset?.schemeEditorRouteMissing) {
+            if (!removeSchemeRouteFromSelection(t.dataset.schemeEditorRouteMissing)) renderEditorRouteChecklist();
+            return;
+        }
         if (t.dataset?.schemeColor) { changeRouteColor(t.dataset.schemeColor, t.value); return; }
         if (t.dataset?.schemeStyle) setRouteStyle(t.dataset.schemeStyle, t.value);
         else if (t.dataset?.schemePerSegment !== undefined) setPerSegment(t.dataset.schemePerSegment, t.checked);
@@ -2434,7 +2560,7 @@ function wireEvents() {
         if (!canEditScheme()) return;
         if (S.activeSubview !== 'editor' || !(e.ctrlKey || e.metaKey) || e.isComposing || e.altKey) return;
         const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
-        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
         const key = String(e.key || '').toLowerCase();
         const redo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
         if (!redo && key !== 'z') return;
@@ -2455,10 +2581,15 @@ function wireEvents() {
         const keyName = String(e.key || '');
         if (keyName !== 'Delete' && keyName !== 'Backspace') return;
         const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
-        if (!panel?.classList.contains('is-active') || panel.closest('[aria-hidden="true"]')) return;
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
         const target = e.target instanceof Element ? e.target : document.activeElement;
         if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
         if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        if (S.selectedSheetItem) {
+            e.preventDefault();
+            deleteSelectedSheetItem();
+            return;
+        }
         if (S.selectedTransferLink) {
             e.preventDefault();
             deleteSelectedTransferLink();
@@ -2470,9 +2601,55 @@ function wireEvents() {
         }
     });
 
-    editorControls?.addEventListener('input', (e) => {
+    // Tool hotkeys, Esc to Select, and arrow-key nudge for the selected sheet item.
+    document.addEventListener('keydown', (e) => {
         if (!canEditScheme()) return;
+        if (S.activeSubview !== 'editor' || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+        const panel = document.querySelector('#tabPanel-schemes .subview-panel[data-subview="editor"]');
+        if (!panel?.classList.contains('is-active') || panel.parentElement?.closest('[aria-hidden="true"]')) return;
+        const target = e.target instanceof Element ? e.target : document.activeElement;
+        if (target?.matches?.('input, textarea, select') || target?.isContentEditable) return;
+        if (document.querySelector('.modal-backdrop, dialog[open]')) return;
+        const keyName = String(e.key || '');
+        if (keyName === 'Escape') {
+            if (activeEditorTool() !== 'select') {
+                selectEditorTool('select');
+                e.preventDefault();
+            } else if (S.selectedSheetItem) {
+                S.selectedSheetItem = null;
+                paintSelectedSheetItem(editorRootEl());
+                syncEditUi();
+                e.preventDefault();
+            }
+            return;
+        }
+        if (keyName.startsWith('Arrow') && S.selectedSheetItem) {
+            if (nudgeSelectedSheetItem(e)) e.preventDefault();
+            return;
+        }
+        if (keyName.length !== 1) return;
+        const tool = TOOL_KEYS[keyName.toLowerCase()];
+        if (!tool || editorToolUnavailable(tool)) return;
+        selectEditorTool(tool);
+        e.preventDefault();
+    });
+
+    editorControls?.addEventListener('input', (e) => {
         const t = e.target;
+        if (t?.id === 'schemeEditorRouteFilter') {
+            renderEditorRouteChecklist();
+            return;
+        }
+        if (!canEditScheme()) return;
+        if (t?.id === 'sheetTitleInput' || t?.id === 'sheetSubtitleInput') {
+            const next = { ...(S.sheetExtras || {}) };
+            if (t.id === 'sheetTitleInput') { if (t.value.trim()) next.title = t.value; else delete next.title; }
+            else { if (t.value.trim()) next.subtitle = t.value; else delete next.subtitle; }
+            S.sheetExtras = sanitizeSheetExtras(next);
+            saveCurrentEdits();
+            render();
+            return;
+        }
         if (t?.dataset?.lineStyleOption) {
             applyLineStyleOption(t.dataset.lineStyleOption, t.value);
             return;
@@ -3100,6 +3277,10 @@ function wireEvents() {
         let stopDrag = null;
         let markerDrag = null;
         let segmentDrag = null;
+        let routePillDrag = null;
+        let endStopPillDrag = null;
+        let endStopListDrag = null;
+        let sheetExtrasDrag = null;
         const editorSvg = () => editorCanvas.querySelector('svg');
 
         // Waypoint addition mode: capture a click on a line segment before the
@@ -3134,35 +3315,255 @@ function wireEvents() {
             e.stopImmediatePropagation();
         }, true);
 
-        // Move segment mode: drag any line segment to move all interior
-        // waypoints of its edge together, or to bend a straight edge.
+        const edgeBaseIdOfEl = (el) => {
+            const base = el?.getAttribute?.('data-base-edge-id') || '';
+            if (base) return String(base);
+            const edgeId = el?.getAttribute?.('data-edge-id') || '';
+            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
+            return meta ? String(meta.baseEdgeId) : '';
+        };
+        const edgeGrabCoordNear = (root, baseEdgeId, point) => {
+            const metaAll = S.editorGeometryMeta;
+            if (!root || !metaAll || !point) return null;
+            let best = null;
+            for (const el of root.querySelectorAll('polyline.metro-edge')) {
+                if (edgeBaseIdOfEl(el) !== String(baseEdgeId)) continue;
+                const near = editorNearestOnPolyline(point, editorPolylinePoints(el));
+                if (!near) continue;
+                if (!best || near.d < best.d) best = { ...near, edgeId: el.getAttribute('data-edge-id') || '' };
+            }
+            if (!best) return null;
+            const sm = metaAll.segmentMeta ? metaAll.segmentMeta[best.edgeId] : null;
+            if (!sm || !sm.coords || sm.coords.length < 2) return null;
+            const u = Math.max(0, Math.min(1, Number(best.t) || 0));
+            const a = sm.coords[0], b = sm.coords[1];
+            return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+        };
+
+        const addUniqueSegment = (list, value) => {
+            const id = String(value == null ? '' : value);
+            if (id && !list.includes(id)) list.push(id);
+        };
+        const segmentGraphOf = (root) => {
+            const adj = new Map();
+            const edgeByPair = new Map();
+            const edges = new Map();
+            for (const el of root.querySelectorAll('polyline.metro-edge')) {
+                const baseId = edgeBaseIdOfEl(el);
+                if (!baseId) continue;
+                const from = String(el.getAttribute('data-from') || '');
+                const to = String(el.getAttribute('data-to') || '');
+                if (!from || !to || from === to) continue;
+                if (!edges.has(baseId)) edges.set(baseId, { id: baseId, from, to });
+                const pair = from < to ? `${from}||${to}` : `${to}||${from}`;
+                if (!edgeByPair.has(pair)) edgeByPair.set(pair, baseId);
+                if (!adj.has(from)) adj.set(from, new Set());
+                if (!adj.has(to)) adj.set(to, new Set());
+                adj.get(from).add(to);
+                adj.get(to).add(from);
+            }
+            return { adj, edgeByPair, edges };
+        };
+        const applySegmentRangeSelection = (root, anchor, picked) => {
+            if (!root || !anchor || !picked) return;
+            if (anchor.type === 'node' && picked.type === 'node') {
+                addUniqueSegment(S.selectedSegmentNodes, anchor.key);
+                for (const key of stopsBetweenMarkers(root, anchor.key, picked.key)) addUniqueSegment(S.selectedSegmentNodes, key);
+                addUniqueSegment(S.selectedSegmentNodes, picked.key);
+                return;
+            }
+            const graph = segmentGraphOf(root);
+            const endpointsOf = (item) => {
+                if (!item) return [];
+                if (item.type === 'node') return item.key ? [String(item.key)] : [];
+                const edge = graph.edges.get(String(item.baseEdgeId || ''));
+                return edge ? [edge.from, edge.to].filter(Boolean) : [];
+            };
+            const starts = endpointsOf(anchor);
+            const goals = new Set(endpointsOf(picked));
+            let path = null;
+            if (starts.length && goals.size) {
+                const seen = new Set(starts);
+                const prev = new Map();
+                const queue = [...starts];
+                for (const start of starts) {
+                    if (goals.has(start)) { path = [start]; break; }
+                }
+                while (!path && queue.length) {
+                    const cur = queue.shift();
+                    for (const next of graph.adj.get(cur) || []) {
+                        if (seen.has(next)) continue;
+                        seen.add(next);
+                        prev.set(next, cur);
+                        if (goals.has(next)) {
+                            const out = [next];
+                            let walk = next;
+                            while (prev.has(walk)) {
+                                walk = prev.get(walk);
+                                out.push(walk);
+                            }
+                            path = out.reverse();
+                            break;
+                        }
+                        queue.push(next);
+                    }
+                }
+            }
+            if (path && path.length) {
+                for (const key of path) addUniqueSegment(S.selectedSegmentNodes, key);
+                for (let i = 1; i < path.length; i++) {
+                    const a = path[i - 1];
+                    const b = path[i];
+                    const pair = a < b ? `${a}||${b}` : `${b}||${a}`;
+                    const baseId = graph.edgeByPair.get(pair);
+                    if (baseId) addUniqueSegment(S.selectedSegmentEdges, baseId);
+                }
+            }
+            if (picked.type === 'edge') addUniqueSegment(S.selectedSegmentEdges, picked.baseEdgeId);
+            else addUniqueSegment(S.selectedSegmentNodes, picked.key);
+        };
+
+        // Move segments mode: click selects one item, Ctrl+click adds or removes
+        // one item, Shift+click adds the clicked item and every sequential node
+        // between it and the last clicked item. Drag any selected item to move
+        // the whole selection together. Relative positions stay put.
         editorCanvas.addEventListener('pointerdown', (e) => {
             if (!canEditScheme() || !S.segmentMoveMode || e.button !== 0) return;
-            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const root = editorSvg();
+            if (!root) return;
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
-            const hit = editorFindEdgeAt(editorCanvas, e, p);
-            if (!hit || !hit.el) return;
-            const edgeId = hit.el.getAttribute('data-edge-id') || '';
-            const meta = S.editorGeometryMeta && S.editorGeometryMeta.segmentMeta ? S.editorGeometryMeta.segmentMeta[edgeId] : null;
-            const edgeMeta = meta && S.editorGeometryMeta.edgeMeta ? S.editorGeometryMeta.edgeMeta[meta.baseEdgeId] : null;
-            if (!meta || !edgeMeta) return;
-            const u = hit.nearest ? hit.nearest.t : 0;
-            const a = meta.coords[0], b = meta.coords[1];
-            const grab = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+            const markerEl = e.target?.closest?.('.scheme-stop, .metro-stop');
+            let picked = null;
+            if (markerEl && editorCanvas.contains(markerEl)) {
+                const key = markerEl.getAttribute('data-node-key') || markerEl.getAttribute('data-stop-id');
+                if (key) picked = { type: 'node', key: String(key) };
+            }
+            let hit = null;
+            if (!picked) {
+                hit = editorFindEdgeAt(editorCanvas, e, p);
+                if (!hit || !hit.el) {
+                    if (clearSegmentSelection(root)) {
+                        syncEditUi();
+                        setStatus('');
+                    }
+                    return;
+                }
+                const baseEdgeId = edgeBaseIdOfEl(hit.el);
+                if (!baseEdgeId) return;
+                picked = { type: 'edge', baseEdgeId, edgeId: hit.el.getAttribute('data-edge-id') || '', hit };
+            }
+            const isSelected = picked.type === 'edge'
+                ? S.selectedSegmentEdges.includes(picked.baseEdgeId)
+                : S.selectedSegmentNodes.includes(picked.key);
+            const pickedAnchor = picked.type === 'edge'
+                ? { type: 'edge', baseEdgeId: String(picked.baseEdgeId) }
+                : { type: 'node', key: String(picked.key) };
+            const anchor = S.segmentSelectionAnchor && typeof S.segmentSelectionAnchor === 'object'
+                ? S.segmentSelectionAnchor : null;
+            if (e.shiftKey) {
+                if (anchor) {
+                    applySegmentRangeSelection(root, anchor, pickedAnchor);
+                } else {
+                    if (picked.type === 'edge') addUniqueSegment(S.selectedSegmentEdges, picked.baseEdgeId);
+                    else addUniqueSegment(S.selectedSegmentNodes, picked.key);
+                    S.segmentSelectionAnchor = pickedAnchor;
+                }
+                if (picked.type === 'edge') addUniqueSegment(S.selectedSegmentEdges, picked.baseEdgeId);
+                else addUniqueSegment(S.selectedSegmentNodes, picked.key);
+                paintSegmentSelection(root);
+                syncEditUi();
+                setStatus(segmentSelectionStatus());
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            if (e.ctrlKey || e.metaKey) {
+                const sameAnchor = S.segmentSelectionAnchor && S.segmentSelectionAnchor.type === pickedAnchor.type
+                    && (picked.type === 'edge'
+                        ? String(S.segmentSelectionAnchor.baseEdgeId || '') === pickedAnchor.baseEdgeId
+                        : String(S.segmentSelectionAnchor.key || '') === pickedAnchor.key);
+                if (picked.type === 'edge') {
+                    toggleInList(S.selectedSegmentEdges, picked.baseEdgeId);
+                    if (S.selectedSegmentEdges.includes(picked.baseEdgeId)) S.segmentSelectionAnchor = pickedAnchor;
+                    else if (sameAnchor) S.segmentSelectionAnchor = null;
+                } else {
+                    toggleInList(S.selectedSegmentNodes, picked.key);
+                    if (S.selectedSegmentNodes.includes(picked.key)) S.segmentSelectionAnchor = pickedAnchor;
+                    else if (sameAnchor) S.segmentSelectionAnchor = null;
+                }
+                paintSegmentSelection(root);
+                syncEditUi();
+                setStatus(segmentSelectionStatus());
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            if (!isSelected) {
+                S.selectedSegmentEdges = picked.type === 'edge' ? [picked.baseEdgeId] : [];
+                S.selectedSegmentNodes = picked.type === 'node' ? [picked.key] : [];
+                paintSegmentSelection(root);
+                syncEditUi();
+            }
+            S.segmentSelectionAnchor = pickedAnchor;
+            setStatus(segmentSelectionStatus());
+            let refStart = { x: p.x, y: p.y };
+            if (picked.type === 'node') {
+                const center = markerCurrentPositions(root).find((m) => m.key === picked.key);
+                if (center) refStart = { x: center.x, y: center.y };
+            } else if (hit && hit.nearest) {
+                refStart = { x: hit.nearest.x, y: hit.nearest.y };
+            }
             segmentDrag = {
                 pointerId: e.pointerId,
-                baseEdgeId: meta.baseEdgeId,
-                edgeMeta,
-                grab,
                 start: p,
-                snapshot: null,
+                refStart,
+                primary: picked,
                 moved: false,
                 historyPushed: false,
+                sheetWidth: sheetWidthOf(root),
             };
             try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
             e.preventDefault();
             e.stopImmediatePropagation();
+        }, true);
+
+        // Equalize lengths mode: click two stop markers; the stops between them
+        // move to equal straight-line segment lengths.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || !S.equalizeMode || e.button !== 0) return;
+            const root = editorSvg();
+            if (!root) return;
+            const el = e.target?.closest?.('.scheme-stop, .metro-stop');
+            if (!el || !editorCanvas.contains(el)) {
+                if (S.equalizeFrom) {
+                    S.equalizeFrom = null;
+                    paintSegmentSelection(root);
+                    syncEditUi();
+                    setStatus(t('ui.schemes.status67'));
+                }
+                return;
+            }
+            const key = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+            if (!key) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (markerIsWaypoint(root, key)) {
+                setStatus(t('ui.schemes.status67'), true);
+                return;
+            }
+            if (!S.equalizeFrom || String(S.equalizeFrom) === String(key)) {
+                S.equalizeFrom = S.equalizeFrom && String(S.equalizeFrom) === String(key) ? null : String(key);
+                paintSegmentSelection(root);
+                syncEditUi();
+                if (S.equalizeFrom) {
+                    setStatus(t('ui.schemes.status68', { name: markerDisplayName(root, S.equalizeFrom) || S.equalizeFrom }));
+                } else {
+                    setStatus(t('ui.schemes.status67'));
+                }
+                return;
+            }
+            applyEqualizeStops(String(S.equalizeFrom), String(key));
         }, true);
 
         // Direction arrows mode: click a line segment to add or update its
@@ -3199,6 +3600,430 @@ function wireEvents() {
             e.stopImmediatePropagation();
         }, true);
 
+        // Mid-route number pill: click one route line's segment to add a pill
+        // at the click point, parallel to that segment. Drag an existing pill
+        // to move it along that same segment; the pill stays inside the
+        // segment and never leaves it.
+        const routePillLineFor = (root, pill) => {
+            if (!root || !pill || typeof root.querySelectorAll !== 'function') return null;
+            return [...root.querySelectorAll('polyline.metro-edge')]
+                .find((el) => String(el.getAttribute('data-route-id') || '') === String(pill.routeId)
+                    && String(el.getAttribute('data-edge-id') || '') === String(pill.edgeId)) || null;
+        };
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0) return;
+            const pillEl = e.target?.closest?.('.scheme-route-pill');
+            if (pillEl && editorCanvas.contains(pillEl) && (S.routePillMode || activeEditorTool() === 'select')) {
+                const pillId = pillEl.getAttribute('data-pill-id') || '';
+                const pill = (S.routePills || []).find((item) => String(item.id) === String(pillId));
+                const root = editorSvg();
+                const lineEl = pill ? routePillLineFor(root, pill) : null;
+                if (pill && lineEl) {
+                    S.selectedSheetItem = { kind: 'routePill', id: String(pill.id) };
+                    paintSelectedSheetItem(root);
+                    routePillDrag = {
+                        pointerId: e.pointerId,
+                        pillId: String(pill.id),
+                        lineEl,
+                        moved: false,
+                        historyPushed: false,
+                        original: JSON.parse(JSON.stringify(pill)),
+                    };
+                    try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+            }
+            if (!S.routePillMode) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            if (!hit || !hit.el || !hit.el.getAttribute('data-route-id')) return;
+            const pill = routePillFromEdgeHit(hit.el, hit.nearest);
+            if (!pill) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            pushEditHistory();
+            S.routePills = sanitizeRoutePills([...(S.routePills || []), pill]);
+            saveCurrentEdits();
+            renderEditorCanvas();
+            const info = routePillInfo(pill.routeId) || {};
+            setStatus(t('ui.schemes.statusRoutePillAdded', { route: info.label || pill.routeId }));
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const pts = editorPolylinePoints(routePillDrag.lineEl);
+            const nearest = editorNearestOnPolyline(p, pts);
+            if (!nearest) return;
+            const t = routePillFractionFromNearest(pts, nearest);
+            const point = routePillPointAtFraction(pts, t);
+            if (!point) return;
+            const cur = (S.routePills || []).find((item) => String(item.id) === routePillDrag.pillId);
+            if (!cur) return;
+            if (!routePillDrag.historyPushed) {
+                pushEditHistory();
+                routePillDrag.historyPushed = true;
+            }
+            routePillDrag.moved = true;
+            S.routePills = sanitizeRoutePills((S.routePills || []).map((item) => (
+                String(item.id) === routePillDrag.pillId
+                    ? { ...item, t: point.t, x: point.x, y: point.y, angle: point.angle }
+                    : item
+            )));
+            const root = editorSvg();
+            if (root) {
+                const mark = root.querySelector(`.scheme-route-pill[data-pill-id="${CSS.escape ? CSS.escape(routePillDrag.pillId) : routePillDrag.pillId}"]`);
+                if (mark) {
+                    mark.setAttribute('transform', `translate(${point.x.toFixed(2)} ${point.y.toFixed(2)}) rotate(${Number(point.angle).toFixed(2)})`);
+                    mark.classList.add('is-dragging');
+                }
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const drag = routePillDrag;
+            routePillDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const movedPill = (S.routePills || []).find((item) => String(item.id) === drag.pillId);
+                const info = movedPill ? routePillInfo(movedPill.routeId) : null;
+                setStatus(t('ui.schemes.statusRoutePillMoved', { route: (info && info.label) || (movedPill && movedPill.routeId) || '' }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!routePillDrag || e.pointerId !== routePillDrag.pointerId) return;
+            const drag = routePillDrag;
+            routePillDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.routePills = sanitizeRoutePills((S.routePills || []).map((item) => (
+                    String(item.id) === drag.pillId ? drag.original : item
+                )));
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // End-stop route pills: a separate element near each end-stop. Drag it
+        // with the Select tool; its offset is stored per stop for this scheme.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0 || activeEditorTool() !== 'select') return;
+            const groupEl = e.target?.closest?.('.metro-route-pills');
+            if (!groupEl || !editorCanvas.contains(groupEl)) return;
+            const key = groupEl.getAttribute('data-stop-id') || groupEl.getAttribute('data-node-key') || '';
+            if (!key) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            const root = editorSvg();
+            if (!p || !root) return;
+            const sheetWidth = sheetWidthOf(root);
+            S.selectedSheetItem = { kind: 'endStopPills', id: String(key) };
+            paintSelectedSheetItem(root);
+            const cur = (S.endStopPills || {})[key];
+            endStopPillDrag = {
+                pointerId: e.pointerId, key, start: p, sheetWidth,
+                startDx: offsetPxFromShare(cur && cur.dx, sheetWidth),
+                startDy: offsetPxFromShare(cur && cur.dy, sheetWidth),
+                moved: false, historyPushed: false,
+                original: cur ? { ...cur } : null,
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = endStopPillDrag.startDx + (p.x - endStopPillDrag.start.x);
+            const dy = endStopPillDrag.startDy + (p.y - endStopPillDrag.start.y);
+            if (!endStopPillDrag.moved && Math.hypot(dx - endStopPillDrag.startDx, dy - endStopPillDrag.startDy) <= 2) return;
+            if (!endStopPillDrag.historyPushed) {
+                pushEditHistory();
+                endStopPillDrag.historyPushed = true;
+            }
+            endStopPillDrag.moved = true;
+            const shareX = Math.abs(dx) < 0.01 ? 0 : offsetShareFromPx(dx, endStopPillDrag.sheetWidth);
+            const shareY = Math.abs(dy) < 0.01 ? 0 : offsetShareFromPx(dy, endStopPillDrag.sheetWidth);
+            const next = { ...(S.endStopPills || {}) };
+            if (shareX || shareY) next[endStopPillDrag.key] = { dx: shareX, dy: shareY };
+            else delete next[endStopPillDrag.key];
+            S.endStopPills = sanitizeEndStopPills(next);
+            const root = editorSvg();
+            if (root) {
+                const group = [...root.querySelectorAll('.metro-route-pills')]
+                    .find((el) => String(el.getAttribute('data-stop-id') || el.getAttribute('data-node-key') || '') === String(endStopPillDrag.key));
+                if (group) {
+                    const markerEdit = (S.editedMarkers || {})[endStopPillDrag.key] || {};
+                    const mx = offsetPxFromShare(markerEdit.dx, endStopPillDrag.sheetWidth);
+                    const my = offsetPxFromShare(markerEdit.dy, endStopPillDrag.sheetWidth);
+                    group.setAttribute('transform', `translate(${(mx + dx).toFixed(2)} ${(my + dy).toFixed(2)})`);
+                    group.classList.add('is-dragging');
+                }
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const drag = endStopPillDrag;
+            endStopPillDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const root = editorSvg();
+                const name = markerDisplayName(root, drag.key) || drag.key;
+                setStatus(t('ui.schemes.statusEndStopPillsMoved', { name }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!endStopPillDrag || e.pointerId !== endStopPillDrag.pointerId) return;
+            const drag = endStopPillDrag;
+            endStopPillDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                const next = { ...(S.endStopPills || {}) };
+                if (drag.original) next[drag.key] = drag.original;
+                else delete next[drag.key];
+                S.endStopPills = sanitizeEndStopPills(next);
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // End-stop route list tool: click an end-stop (a stop with a square
+        // marker) to place its route table. Drag a table with Select or with
+        // this tool; its gray pointer line stays on the stop centroid.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0) return;
+            const listEl = e.target?.closest?.('.scheme-end-stop-list');
+            if (listEl && editorCanvas.contains(listEl) && (activeEditorTool() === 'select' || S.endStopListMode)) {
+                const id = listEl.getAttribute('data-list-id') || '';
+                const list = (S.endStopLists || []).find((item) => String(item.id) === String(id));
+                const root = editorSvg();
+                const p = svgPointFromEvent(editorCanvas, e);
+                if (list && root && p) {
+                    S.selectedSheetItem = { kind: 'endStopList', id: String(list.id) };
+                    paintSelectedSheetItem(root);
+                    const sheetWidth = sheetWidthOf(root);
+                    endStopListDrag = {
+                        pointerId: e.pointerId, id: String(list.id), stopId: String(list.stopId),
+                        start: p, sheetWidth,
+                        startDx: offsetPxFromShare(list.dx, sheetWidth),
+                        startDy: offsetPxFromShare(list.dy, sheetWidth),
+                        moved: false, historyPushed: false,
+                        original: { ...list },
+                    };
+                    try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+                return;
+            }
+            if (!S.endStopListMode) return;
+            const markerEl = e.target?.closest?.('.metro-stop, .scheme-stop');
+            if (!markerEl || !editorCanvas.contains(markerEl)) return;
+            const key = markerEl.getAttribute('data-node-key') || markerEl.getAttribute('data-stop-id') || '';
+            if (!key) return;
+            const root = editorSvg();
+            const name = markerDisplayName(root, key) || key;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            const hasSquare = typeof markerEl.querySelector === 'function' && !!markerEl.querySelector('.metro-stop-square, .stop-end');
+            if (!hasSquare || !endStopRouteIds(root, key).length) {
+                setStatus(t('ui.schemes.statusEndStopListNotEnd'), true);
+                return;
+            }
+            if ((S.endStopLists || []).some((item) => String(item.stopId) === String(key))) {
+                setStatus(t('ui.schemes.statusEndStopListExists', { name }));
+                return;
+            }
+            const sheetWidth = sheetWidthOf(root);
+            const list = {
+                id: `endstop:${key}`, stopId: String(key),
+                dx: offsetShareFromPx(130, sheetWidth),
+                dy: offsetShareFromPx(-40, sheetWidth),
+            };
+            pushEditHistory();
+            S.endStopLists = sanitizeEndStopLists([...(S.endStopLists || []), list]);
+            saveCurrentEdits();
+            renderEditorCanvas();
+            setStatus(t('ui.schemes.statusEndStopListAdded', { name }));
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = endStopListDrag.startDx + (p.x - endStopListDrag.start.x);
+            const dy = endStopListDrag.startDy + (p.y - endStopListDrag.start.y);
+            if (!endStopListDrag.moved && Math.hypot(dx - endStopListDrag.startDx, dy - endStopListDrag.startDy) <= 2) return;
+            if (!endStopListDrag.historyPushed) {
+                pushEditHistory();
+                endStopListDrag.historyPushed = true;
+            }
+            endStopListDrag.moved = true;
+            S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((item) => (
+                String(item.id) === endStopListDrag.id
+                    ? { ...item, dx: offsetShareFromPx(dx, endStopListDrag.sheetWidth), dy: offsetShareFromPx(dy, endStopListDrag.sheetWidth) }
+                    : item
+            )));
+            const root = editorSvg();
+            if (root) {
+                const moved = [...root.querySelectorAll('.scheme-end-stop-list')]
+                    .find((el) => el.getAttribute('data-list-id') === endStopListDrag.id);
+                const pointer = [...root.querySelectorAll('.scheme-end-stop-pointer')]
+                    .find((el) => el.getAttribute('data-list-id') === endStopListDrag.id);
+                if (moved && pointer) {
+                    const w = Number(moved.getAttribute('data-table-width')) || 0;
+                    const h = Number(moved.getAttribute('data-table-height')) || 0;
+                    const stopX = Number(pointer.getAttribute('x1')) || 0;
+                    const stopY = Number(pointer.getAttribute('y1')) || 0;
+                    const cx = stopX + dx, cy = stopY + dy;
+                    moved.setAttribute('transform', `translate(${(cx - w / 2).toFixed(2)} ${(cy - h / 2).toFixed(2)})`);
+                    moved.classList.add('is-dragging');
+                    pointer.setAttribute('x2', cx.toFixed(2));
+                    pointer.setAttribute('y2', cy.toFixed(2));
+                } else {
+                    renderEndStopLists(root, S.endStopLists, endStopListOptions());
+                }
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const drag = endStopListDrag;
+            endStopListDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const root = editorSvg();
+                const name = markerDisplayName(root, drag.stopId) || drag.stopId;
+                setStatus(t('ui.schemes.statusEndStopListMoved', { name }));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!endStopListDrag || e.pointerId !== endStopListDrag.pointerId) return;
+            const drag = endStopListDrag;
+            endStopListDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((item) => (
+                    String(item.id) === drag.id ? drag.original : item
+                )));
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        // Movable title block and legend on the sheet. Drag them with Select.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || e.button !== 0 || activeEditorTool() !== 'select') return;
+            const extraEl = e.target?.closest?.('.scheme-sheet-title, .scheme-sheet-legend');
+            if (!extraEl || !editorCanvas.contains(extraEl)) return;
+            const kind = extraEl.getAttribute('data-sheet-extra') === 'legend' ? 'legend' : 'title';
+            const root = editorSvg();
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!root || !p) return;
+            const state = sheetExtrasState(S.sheetExtras);
+            sheetExtrasDrag = {
+                pointerId: e.pointerId, kind, start: p,
+                startDx: kind === 'legend' ? state.legendDx : state.titleDx,
+                startDy: kind === 'legend' ? state.legendDy : state.titleDy,
+                moved: false, historyPushed: false,
+                original: { ...(S.sheetExtras || {}) },
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointermove', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const dx = sheetExtrasDrag.startDx + (p.x - sheetExtrasDrag.start.x);
+            const dy = sheetExtrasDrag.startDy + (p.y - sheetExtrasDrag.start.y);
+            if (!sheetExtrasDrag.moved && Math.hypot(dx - sheetExtrasDrag.startDx, dy - sheetExtrasDrag.startDy) <= 2) return;
+            if (!sheetExtrasDrag.historyPushed) {
+                pushEditHistory();
+                sheetExtrasDrag.historyPushed = true;
+            }
+            sheetExtrasDrag.moved = true;
+            const root = editorSvg();
+            if (!root) return;
+            const sheetWidth = sheetWidthOf(root);
+            const shareX = Math.abs(dx) < 0.01 ? 0 : offsetShareFromPx(dx, sheetWidth);
+            const shareY = Math.abs(dy) < 0.01 ? 0 : offsetShareFromPx(dy, sheetWidth);
+            const next = { ...(S.sheetExtras || {}) };
+            if (sheetExtrasDrag.kind === 'legend') {
+                if (shareX) next.legendDx = shareX; else delete next.legendDx;
+                if (shareY) next.legendDy = shareY; else delete next.legendDy;
+            } else {
+                if (shareX) next.titleDx = shareX; else delete next.titleDx;
+                if (shareY) next.titleDy = shareY; else delete next.titleDy;
+            }
+            S.sheetExtras = sanitizeSheetExtras(next);
+            renderSheetExtras(root, S.sheetExtras, sheetExtrasOptions({ sheetWidth: S.editorBounds?.width, sheetHeight: S.editorBounds?.height }));
+            const moved = [...root.querySelectorAll('[data-sheet-extra]')]
+                .find((el) => el.getAttribute('data-sheet-extra') === sheetExtrasDrag.kind);
+            if (moved) moved.classList.add('is-dragging');
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointerup', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const drag = sheetExtrasDrag;
+            sheetExtrasDrag = null;
+            if (drag.moved) {
+                saveCurrentEdits();
+                renderEditorCanvas();
+                setStatus(t(drag.kind === 'legend' ? 'ui.schemes.statusLegendMoved' : 'ui.schemes.statusTitleMoved'));
+            }
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+        editorCanvas.addEventListener('pointercancel', (e) => {
+            if (!sheetExtrasDrag || e.pointerId !== sheetExtrasDrag.pointerId) return;
+            const drag = sheetExtrasDrag;
+            sheetExtrasDrag = null;
+            if (drag.moved) {
+                if (drag.historyPushed && S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
+                S.sheetExtras = sanitizeSheetExtras(drag.original);
+                saveCurrentEdits();
+                renderEditorCanvas();
+            }
+        }, true);
+
+        const angleRefFromEdgeHit = (hit) => {
+            if (!hit || !hit.el) return null;
+            const pts = editorPolylinePoints(hit.el);
+            const seg = hit.nearest && Number.isFinite(Number(hit.nearest.segment)) ? Number(hit.nearest.segment) : 0;
+            const a = pts[seg], b = pts[seg + 1];
+            if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) return null;
+            const angle = Math.atan2(b.y - a.y, b.x - a.x);
+            const angleDeg = (((angle * 180 / Math.PI) % 180) + 180) % 180;
+            return {
+                edgeId: hit.el.getAttribute('data-edge-id') || '',
+                routeId: hit.el.getAttribute('data-route-id') || '',
+                from: hit.el.getAttribute('data-from') || '',
+                to: hit.el.getAttribute('data-to') || '',
+                angle,
+                angleDeg,
+            };
+        };
+
         // Angle alignment mode: click an example line segment, then drag a
         // stop or waypoint to snap its line to 45-degree steps from it.
         editorCanvas.addEventListener('pointerdown', (e) => {
@@ -3207,28 +4032,69 @@ function wireEvents() {
             const p = svgPointFromEvent(editorCanvas, e);
             if (!p) return;
             const hit = editorFindEdgeAt(editorCanvas, e, p);
-            if (!hit || !hit.el) return;
-            const pts = editorPolylinePoints(hit.el);
-            const seg = hit.nearest && Number.isFinite(Number(hit.nearest.segment)) ? Number(hit.nearest.segment) : 0;
-            const a = pts[seg], b = pts[seg + 1];
-            if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < 1e-6) return;
-            const angle = Math.atan2(b.y - a.y, b.x - a.x);
-            const angleDeg = (((angle * 180 / Math.PI) % 180) + 180) % 180;
-            S.angleRef = {
-                edgeId: hit.el.getAttribute('data-edge-id') || '',
-                from: hit.el.getAttribute('data-from') || '',
-                to: hit.el.getAttribute('data-to') || '',
-                angle,
-                angleDeg,
-            };
+            const ref = angleRefFromEdgeHit(hit);
+            if (!ref) return;
+            S.angleRef = ref;
             syncEditUi();
-            setStatus(t('ui.schemes.status27', { angle: angleDeg.toFixed(1) }));
+            setStatus(t('ui.schemes.status27', { angle: ref.angleDeg.toFixed(1) }));
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }, true);
+
+        // Route alignment mode: click a single route line to set the example
+        // angle, then drag a multi-line segment. The whole segment group (all
+        // route lines of the edge) moves together and snaps to 45-degree steps
+        // from the example line. Clicking another line without dragging changes
+        // the example.
+        editorCanvas.addEventListener('pointerdown', (e) => {
+            if (!canEditScheme() || !S.routeAngleMode || e.button !== 0) return;
+            if (e.target?.closest?.('.scheme-stop, .metro-stop')) return;
+            const p = svgPointFromEvent(editorCanvas, e);
+            if (!p) return;
+            const root = editorSvg();
+            if (!root) return;
+            const hit = editorFindEdgeAt(editorCanvas, e, p);
+            const ref = angleRefFromEdgeHit(hit);
+            if (!ref) return;
+            if (!S.angleRef) {
+                S.angleRef = ref;
+                syncEditUi();
+                setStatus(t('ui.schemes.statusRouteAngleRef', { angle: ref.angleDeg.toFixed(1) }));
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
+            const baseEdgeId = edgeBaseIdOfEl(hit.el);
+            if (!baseEdgeId) return;
+            S.selectedSegmentEdges = [baseEdgeId];
+            S.selectedSegmentNodes = [];
+            S.segmentSelectionAnchor = { type: 'edge', baseEdgeId: String(baseEdgeId) };
+            paintSegmentSelection(root);
+            syncEditUi();
+            segmentDrag = {
+                pointerId: e.pointerId,
+                start: p,
+                refStart: hit.nearest ? { x: hit.nearest.x, y: hit.nearest.y } : { x: p.x, y: p.y },
+                primary: { type: 'edge', baseEdgeId, edgeId: hit.el.getAttribute('data-edge-id') || '', hit },
+                moved: false,
+                historyPushed: false,
+                sheetWidth: sheetWidthOf(root),
+                routeAnglePendingRef: ref,
+            };
+            try { editorCanvas.setPointerCapture?.(e.pointerId); } catch (err) { /* synthetic / unavailable */ }
             e.preventDefault();
             e.stopImmediatePropagation();
         }, true);
 
         wirePanZoom(editorCanvas, () => S.editorView, (v) => { S.editorView = v; }, applyEditorView, () => S.editorBounds || null, {
-            onBlankClick: () => selectSchemeStop(null),
+            onBlankClick: () => {
+                const root = editorSvg();
+                if ((S.segmentMoveMode || S.equalizeMode) && clearSegmentSelection(root)) {
+                    syncEditUi();
+                    if (S.segmentMoveMode) setStatus('');
+                }
+                selectSchemeStop(null);
+            },
         });
 
         // D5: drag an entry from the Missing stops shelf onto the editor map.
@@ -3498,6 +4364,7 @@ function wireEvents() {
                 pointerId: e.pointerId,
                 key, el, base: draggedBase, start: p,
                 isWaypoint: isWaypointDrag, snapPoints, snapSegments, alignTargets,
+                lineTargets: alignSegments, lineSnap: null,
                 angleReference, anglePivots, angleSnap: null,
                 sheetWidth,
                 group: groupKeys.map((m) => {
@@ -3532,21 +4399,177 @@ function wireEvents() {
                     dx = Math.round(rawDx / 8) * 8;
                     dy = Math.round(rawDy / 8) * 8;
                 }
-                if (!segmentDrag.snapshot && dx === 0 && dy === 0) {
+                if (!segmentDrag.edgeSnapshots && dx === 0 && dy === 0) {
                     e.preventDefault();
                     return;
                 }
-                if (!segmentDrag.snapshot) {
+                if (!segmentDrag.edgeSnapshots) {
+                    const root = editorSvg();
+                    const meta = S.editorGeometryMeta;
+                    if (!root || !meta) return;
+                    const selectedEdges = (Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges : [])
+                        .map(String).filter((id) => meta.edgeMeta && meta.edgeMeta[id]);
+                    const knownMarkers = new Set(markerCurrentPositions(root).map((m) => m.key));
+                    const selectedNodes = (Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes : [])
+                        .map(String).filter((key) => knownMarkers.has(key));
+                    S.selectedSegmentEdges = selectedEdges;
+                    S.selectedSegmentNodes = selectedNodes;
+                    if (!selectedEdges.length && !selectedNodes.length) return;
                     if (!segmentDrag.historyPushed) {
                         pushEditHistory();
                         segmentDrag.historyPushed = true;
                     }
-                    const bendId = `gw:seg:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
-                    segmentDrag.snapshot = beginGeometryEdgeMove(S.geometryEdits, segmentDrag.edgeMeta, segmentDrag.baseEdgeId, segmentDrag.grab, bendId);
-                    if (!segmentDrag.snapshot) {
+                    const selectedEdgeSet = new Set(selectedEdges);
+                    const moveNodeKeys = selectedNodes.filter((key) => {
+                        const wp = meta.waypointMeta && meta.waypointMeta[key];
+                        if (wp && wp.type === 'vertex' && selectedEdgeSet.has(String(wp.baseEdgeId))) return false;
+                        return true;
+                    });
+                    const edgeSnapshots = [];
+                    for (const baseId of selectedEdges) {
+                        const edgeMeta = meta.edgeMeta[baseId];
+                        if (!edgeMeta) continue;
+                        let grabCoord = null;
+                        if (segmentDrag.primary && segmentDrag.primary.type === 'edge' && segmentDrag.primary.baseEdgeId === baseId) {
+                            const sm = meta.segmentMeta ? meta.segmentMeta[segmentDrag.primary.edgeId] : null;
+                            const near = segmentDrag.primary.hit && segmentDrag.primary.hit.nearest;
+                            if (sm && sm.coords && sm.coords.length >= 2 && near) {
+                                const u = Math.max(0, Math.min(1, Number(near.t) || 0));
+                                const a = sm.coords[0], b = sm.coords[1];
+                                grabCoord = [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+                            }
+                        }
+                        if (!grabCoord) grabCoord = edgeGrabCoordNear(root, baseId, segmentDrag.start);
+                        const bendId = `gw:seg:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 7)}`;
+                        const snapshot = beginGeometryEdgeMove(S.geometryEdits, edgeMeta, baseId, grabCoord, bendId);
+                        if (snapshot) edgeSnapshots.push(snapshot);
+                    }
+                    if (!edgeSnapshots.length && !moveNodeKeys.length) {
                         if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
                         segmentDrag.historyPushed = false;
                         return;
+                    }
+                    const baseByKey = new Map(markerPositions(root).map((m) => [String(m.key), m.base]));
+                    const nodeSnapshots = moveNodeKeys.map((key) => {
+                        const cur = (S.editedMarkers || {})[key] || {};
+                        return {
+                            key,
+                            prevDx: offsetPxFromShare(cur.dx, segmentDrag.sheetWidth),
+                            prevDy: offsetPxFromShare(cur.dy, segmentDrag.sheetWidth),
+                            base: baseByKey.get(key) || null,
+                        };
+                    });
+                    const movingKeys = new Set(moveNodeKeys);
+                    for (const id of selectedEdges) {
+                        const edgeMeta = meta.edgeMeta[id];
+                        const ids = edgeMeta && Array.isArray(edgeMeta.ids) ? edgeMeta.ids : [];
+                        for (let i = 1; i < ids.length - 1; i++) {
+                            if (ids[i]) movingKeys.add(String(ids[i]));
+                        }
+                    }
+                    const alignPoints = markerCurrentPositions(root)
+                        .filter((m) => !movingKeys.has(String(m.key)))
+                        .map((m) => ({ x: m.x, y: m.y }));
+                    const alignSegments = [...root.querySelectorAll('polyline.metro-edge')]
+                        .filter((el) => !selectedEdgeSet.has(edgeBaseIdOfEl(el)))
+                        .filter((el) => !movingKeys.has(String(el.getAttribute('data-from') || ''))
+                            && !movingKeys.has(String(el.getAttribute('data-to') || '')))
+                        .map((el) => editorPolylinePoints(el))
+                        .filter((pts) => pts.length >= 2)
+                        .map((pts) => pts.map((q) => ({ x: q.x, y: q.y })));
+                    segmentDrag.edgeSnapshots = edgeSnapshots;
+                    segmentDrag.nodeSnapshots = nodeSnapshots;
+                    segmentDrag.alignTargets = alignmentTargets(alignPoints, alignSegments);
+                    segmentDrag.alignSegments = alignSegments;
+                    if (S.routeAngleMode && S.angleRef) {
+                        let angleReference = null;
+                        const refId = String(S.angleRef.edgeId || '');
+                        for (const edgeEl of root.querySelectorAll('polyline.metro-edge')) {
+                            if (refId && String(edgeEl.getAttribute('data-edge-id') || '') !== refId) continue;
+                            const pts = editorPolylinePoints(edgeEl);
+                            let longest = null;
+                            for (let i = 0; i < pts.length - 1; i++) {
+                                const a = pts[i], b = pts[i + 1];
+                                const len = Math.hypot(b.x - a.x, b.y - a.y);
+                                if (len > 1e-6 && (!longest || len > longest.len)) longest = { a, b, len };
+                            }
+                            if (longest) {
+                                angleReference = Math.atan2(longest.b.y - longest.a.y, longest.b.x - longest.a.x);
+                                break;
+                            }
+                        }
+                        if (!Number.isFinite(angleReference)) angleReference = Number(S.angleRef.angle);
+                        if (Number.isFinite(angleReference)) {
+                            segmentDrag.angleReference = angleReference;
+                            const project = typeof S.editorProject === 'function' ? S.editorProject : null;
+                            const toPx = (coord) => {
+                                if (!Array.isArray(coord)) return null;
+                                const q = project ? project(Number(coord[0]), Number(coord[1])) : { x: Number(coord[0]), y: Number(coord[1]) };
+                                return q && Number.isFinite(q.x) && Number.isFinite(q.y) ? { x: q.x, y: q.y } : null;
+                            };
+                            const pivots = [];
+                            for (const snapshot of edgeSnapshots) {
+                                const cs = snapshot.coords || [];
+                                if (cs.length < 3) continue;
+                                const last = cs.length - 1;
+                                const startPivot = toPx(cs[0]), firstMove = toPx(cs[1]);
+                                const endPivot = toPx(cs[last]), lastMove = toPx(cs[last - 1]);
+                                if (startPivot && firstMove) pivots.push({ pivot: startPivot, moving: firstMove });
+                                if (endPivot && lastMove) pivots.push({ pivot: endPivot, moving: lastMove });
+                            }
+                            segmentDrag.anglePivots = pivots;
+                        }
+                    }
+                }
+                let angleSnap = null;
+                if (S.routeAngleMode && segmentDrag.angleReference != null && (segmentDrag.anglePivots || []).length && !e.altKey) {
+                    let best = null;
+                    for (const item of segmentDrag.anglePivots) {
+                        const cand = snapRelativeAngle(
+                            { x: item.moving.x + rawDx, y: item.moving.y + rawDy },
+                            {
+                                pivot: item.pivot,
+                                referenceAngle: segmentDrag.angleReference,
+                                stepDeg: 45,
+                                thresholdDeg: 10,
+                            }
+                        );
+                        if (!cand) continue;
+                        const candDx = cand.x - item.moving.x;
+                        const candDy = cand.y - item.moving.y;
+                        if (!best || Math.abs(cand.diffDeg) < Math.abs(best.diffDeg)) {
+                            best = { ...cand, dx: candDx, dy: candDy };
+                        }
+                    }
+                    if (best) {
+                        dx = best.dx;
+                        dy = best.dy;
+                        angleSnap = { ...best, pivot: best.pivot, point: { x: best.x, y: best.y } };
+                    }
+                }
+                segmentDrag.angleSnap = angleSnap;
+                const rawRef = {
+                    x: segmentDrag.refStart.x + dx,
+                    y: segmentDrag.refStart.y + dy,
+                };
+                let align = null;
+                let lineSnap = null;
+                if (!angleSnap && !e.altKey && S.alignEnabled !== false) {
+                    align = snapAxisAlignment(rawRef, {
+                        targets: segmentDrag.alignTargets || [],
+                        threshold: 6,
+                        alignX: S.alignX !== false,
+                        alignY: S.alignY !== false,
+                    });
+                    if (align.snappedX || align.snappedY) {
+                        dx += align.x - rawRef.x;
+                        dy += align.y - rawRef.y;
+                    } else if ((segmentDrag.alignSegments || []).length) {
+                        lineSnap = snapLineAlignment(rawRef, { segments: segmentDrag.alignSegments, threshold: 8 });
+                        if (lineSnap) {
+                            dx += lineSnap.x - rawRef.x;
+                            dy += lineSnap.y - rawRef.y;
+                        }
                     }
                 }
                 let geoDx = dx;
@@ -3560,9 +4583,51 @@ function wireEvents() {
                     if (Number.isFinite(kx) && kx !== 0) geoDx = dx / kx;
                     if (Number.isFinite(ky) && ky !== 0) geoDy = dy / ky;
                 }
-                if (updateGeometryEdgeMove(S.geometryEdits, segmentDrag.snapshot, geoDx, geoDy)) {
-                    saveCurrentEdits();
-                    renderEditorCanvas();
+                for (const snapshot of segmentDrag.edgeSnapshots || []) {
+                    updateGeometryEdgeMove(S.geometryEdits, snapshot, geoDx, geoDy);
+                }
+                for (const ns of segmentDrag.nodeSnapshots || []) {
+                    const nextDx = Math.round((ns.prevDx + dx) * 100) / 100;
+                    const nextDy = Math.round((ns.prevDy + dy) * 100) / 100;
+                    const cur = { ...((S.editedMarkers || {})[ns.key] || {}) };
+                    delete cur.autoPlaced;
+                    const shareX = Math.abs(nextDx) < 0.01 ? 0 : offsetShareFromPx(nextDx, segmentDrag.sheetWidth);
+                    const shareY = Math.abs(nextDy) < 0.01 ? 0 : offsetShareFromPx(nextDy, segmentDrag.sheetWidth);
+                    if (shareX) cur.dx = shareX; else delete cur.dx;
+                    if (shareY) cur.dy = shareY; else delete cur.dy;
+                    if (Object.keys(cur).length) S.editedMarkers[ns.key] = cur;
+                    else delete S.editedMarkers[ns.key];
+                }
+                saveCurrentEdits();
+                renderEditorCanvas();
+                const rootNow = editorSvg();
+                if (rootNow) {
+                    if (align && (align.snappedX || align.snappedY)) {
+                        renderAlignmentGuides(rootNow, {
+                            x: align.snappedX ? align.targetX : null,
+                            y: align.snappedY ? align.targetY : null,
+                        });
+                    } else {
+                        clearAlignmentGuides(rootNow);
+                    }
+                    if (lineSnap) {
+                        renderLineAlignmentGuide(rootNow, {
+                            point: { x: rawRef.x + (lineSnap.x - rawRef.x), y: rawRef.y + (lineSnap.y - rawRef.y) },
+                            line: lineSnap.line,
+                        });
+                    } else {
+                        clearLineAlignGuide(rootNow);
+                    }
+                    if (angleSnap) {
+                        renderAngleAlignGuide(rootNow, {
+                            pivot: angleSnap.pivot,
+                            point: angleSnap.point,
+                            referenceAngle: segmentDrag.angleReference,
+                            deltaDeg: angleSnap.deltaDeg,
+                        });
+                    } else {
+                        clearAngleAlignGuide(rootNow);
+                    }
                 }
                 e.preventDefault();
                 return;
@@ -3670,7 +4735,17 @@ function wireEvents() {
                     align = null;
                 }
             }
+            let lineSnap = null;
+            if (!angleSnap && alignOn && !(align && (align.snappedX || align.snappedY)) && (stopDrag.lineTargets || []).length) {
+                lineSnap = snapLineAlignment({ x: rawX, y: rawY }, { segments: stopDrag.lineTargets, threshold: 8 });
+                if (lineSnap) {
+                    targetDx = lineSnap.x - stopDrag.base.x;
+                    targetDy = lineSnap.y - stopDrag.base.y;
+                    align = null;
+                }
+            }
             stopDrag.angleSnap = angleSnap;
+            stopDrag.lineSnap = lineSnap;
             const moveDx = targetDx - stopDrag.prevDx;
             const moveDy = targetDy - stopDrag.prevDy;
             const root = editorSvg();
@@ -3694,6 +4769,14 @@ function wireEvents() {
                 } else {
                     clearAngleAlignGuide(root);
                 }
+                if (lineSnap) {
+                    renderLineAlignmentGuide(root, {
+                        point: { x: lineSnap.x, y: lineSnap.y },
+                        line: lineSnap.line,
+                    });
+                } else {
+                    clearLineAlignGuide(root);
+                }
             }
             if (moveDx === stopDrag.moveDx && moveDy === stopDrag.moveDy) return;
             if (root) {
@@ -3708,6 +4791,8 @@ function wireEvents() {
                 }
                 if ((S.transferLinks || []).length) renderTransferLinks(root, S.transferLinks);
                 if ((S.directionArrows || []).length) renderDirectionArrows(root, S.directionArrows);
+                if ((S.routePills || []).length) renderRoutePills(root, S.routePills, routePillOptions());
+                if ((S.endStopLists || []).length) renderEndStopLists(root, S.endStopLists, endStopListOptions());
                 if (S.showGuides !== false) {
                     updateDragGuideAngles(root, { showAngles: S.showAngles !== false });
                 } else {
@@ -3723,7 +4808,14 @@ function wireEvents() {
             if (segmentDrag && e.pointerId === segmentDrag.pointerId) {
                 const sd = segmentDrag;
                 segmentDrag = null;
-                if (sd.moved && sd.snapshot) {
+                const root = editorSvg();
+                if (root) {
+                    clearAlignmentGuides(root);
+                    clearLineAlignGuide(root);
+                    clearDragGuides(root);
+                    clearAngleAlignGuide(root);
+                }
+                if (sd.moved && sd.historyPushed && sd.edgeSnapshots) {
                     const baseGeo = S.editorGeometryMeta && S.editorGeometryMeta.baseGeojson;
                     S.geometryEdits = pruneGeometryEdits(baseGeo, S.geometryEdits);
                     const octiNote = S.octilinearMode
@@ -3731,7 +4823,16 @@ function wireEvents() {
                         : '';
                     saveCurrentEdits();
                     renderEditorCanvas();
-                    setStatus(octiNote || t('ui.schemes.status34'), /still deviate/.test(octiNote));
+                    const movedNote = sd.angleSnap
+                        ? t('ui.schemes.statusRouteAngleAligned', { angle: Math.round(sd.angleSnap.deltaDeg) })
+                        : t('ui.schemes.status34');
+                    setStatus(octiNote || movedNote, /still deviate/.test(octiNote));
+                } else if (!sd.moved && sd.routeAnglePendingRef) {
+                    S.angleRef = sd.routeAnglePendingRef;
+                    syncEditUi();
+                    setStatus(t('ui.schemes.statusRouteAngleRef', {
+                        angle: (Number.isFinite(Number(S.angleRef.angleDeg)) ? Number(S.angleRef.angleDeg) : 0).toFixed(1),
+                    }));
                 }
                 return;
             }
@@ -3750,6 +4851,7 @@ function wireEvents() {
             const root = editorSvg();
             if (root) {
                 clearDragGuides(root);
+                clearLineAlignGuide(root);
                 clearAngleAlignGuide(root);
             }
             if (!sd.moved) return;
@@ -3777,9 +4879,19 @@ function wireEvents() {
             if (segmentDrag && (e.pointerId === undefined || e.pointerId === segmentDrag.pointerId)) {
                 const sd = segmentDrag;
                 segmentDrag = null;
+                const root = editorSvg();
+                if (root) {
+                    clearAlignmentGuides(root);
+                    clearLineAlignGuide(root);
+                    clearDragGuides(root);
+                    clearAngleAlignGuide(root);
+                }
                 if (sd.historyPushed && S.editHistory && S.editHistory.undo.length) {
                     const snap = S.editHistory.undo.pop();
-                    if (snap) S.geometryEdits = sanitizeGeometryEdits(snap.geometryEdits);
+                    if (snap) {
+                        S.geometryEdits = sanitizeGeometryEdits(snap.geometryEdits);
+                        S.editedMarkers = sanitizeMarkerEdits(snap.editedMarkers);
+                    }
                     saveCurrentEdits();
                     renderEditorCanvas();
                 }
@@ -3803,6 +4915,7 @@ function wireEvents() {
                 const root = editorSvg();
                 if (root) {
                     clearDragGuides(root);
+                    clearLineAlignGuide(root);
                     clearAngleAlignGuide(root);
                 }
             }
@@ -3818,27 +4931,23 @@ const EDITS_STORAGE_KEY = 'schemeEdits.v2';
 let editsStore = null;
 
 function normalizeStoreEntry(entry) {
-
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
+        return { markers: {}, anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [], endStopPills: {}, endStopLists: [] };
     }
-
     if (entry.markers && typeof entry.markers === 'object' && !Array.isArray(entry.markers)) {
-
         return {
             markers: sanitizeMarkerEdits(entry.markers),
             anchorStopId: entry.anchorStopId ? String(entry.anchorStopId) : null,
             geometryEdits: sanitizeGeometryEdits(entry.geometryEdits),
             transferLinks: sanitizeTransferLinks(entry.transferLinks),
             directionArrows: sanitizeDirectionArrows(entry.directionArrows),
+            routePills: sanitizeRoutePills(entry.routePills),
+            endStopPills: sanitizeEndStopPills(entry.endStopPills),
+            endStopLists: sanitizeEndStopLists(entry.endStopLists),
         };
-
     }
-
     // v1 stored a bare marker map.
-
-    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [] };
-
+    return { markers: sanitizeMarkerEdits(entry), anchorStopId: null, geometryEdits: emptyGeometryEdits(), transferLinks: [], directionArrows: [], routePills: [], endStopPills: {}, endStopLists: [] };
 }
 
 function readEditsStore() {
@@ -4117,8 +5226,18 @@ function resetEditSessionState() {
     S.editorUnproject = null;
     S.waypointAddMode = false;
     S.segmentMoveMode = false;
+    S.equalizeMode = false;
+    S.equalizeFrom = null;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
+    S.segmentSelectionAnchor = null;
     S.reorderMarkersMode = false;
     S.angleAlignMode = false;
+    S.routeAngleMode = false;
+    S.routePillMode = false;
+    S.endStopListMode = false;
+    S.selectedSheetItem = null;
+    S.schemeCheckIssues = null;
     S.angleRef = null;
     S.directionArrowMode = false;
     S.selectedWaypoints = [];
@@ -4139,6 +5258,10 @@ function applyEditorWorkFields(work) {
     S.geometryEdits = sanitizeGeometryEdits(clean.geometryEdits);
     S.transferLinks = sanitizeTransferLinks(clean.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(clean.directionArrows);
+    S.routePills = sanitizeRoutePills(clean.routePills);
+    S.endStopPills = sanitizeEndStopPills(clean.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(clean.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(clean.sheetExtras);
     S.nodeOrders = JSON.parse(JSON.stringify(clean.nodeOrders || {}));
     S.chainBorders = clean.chainBorders ? { ...clean.chainBorders } : null;
     S.manual = JSON.parse(JSON.stringify(clean.manual || {}));
@@ -4168,8 +5291,29 @@ function stampSchemeRecord(record, withCreated = false) {
     if (state.currentUserEmail) record.updatedBy = String(state.currentUserEmail);
 }
 
-function persistWorkspace() {
-    if (hasSaveHandler()) saveWorkspace();
+let schemeJournalTimer = null;
+let schemeJournalAt = 0;
+
+// Write the crash journal with the edit time so a completed save (captured at or after it)
+// clears it, while an edit made after that capture keeps it.
+function flushSchemeJournalNow() {
+    if (schemeJournalTimer) { clearTimeout(schemeJournalTimer); schemeJournalTimer = null; }
+    const at = schemeJournalAt;
+    schemeJournalAt = 0;
+    if (!at || !state.activeWorkspaceId || !state.schemes) return;
+    rememberSchemes(state.activeWorkspaceId, state.schemes, at);
+}
+
+function persistWorkspace(options) {
+    if (state.activeWorkspaceId && state.schemes) {
+        schemeJournalAt = Date.now();
+        if (options && options.immediate) {
+            flushSchemeJournalNow();
+        } else if (!schemeJournalTimer) {
+            schemeJournalTimer = setTimeout(flushSchemeJournalNow, 120);
+        }
+    }
+    if (hasSaveHandler()) saveWorkspace(options);
 }
 
 function ensureSchemeLibrary() {
@@ -4229,6 +5373,10 @@ function currentRawEditorWork() {
         lineStyles: { ...currentLineStyleState(), options: currentLineStyleOptions() },
         transferLinks: S.transferLinks || [],
         directionArrows: S.directionArrows || [],
+        routePills: S.routePills || [],
+        endStopPills: S.endStopPills || {},
+        endStopLists: S.endStopLists || [],
+        sheetExtras: S.sheetExtras || {},
     };
 }
 
@@ -4287,6 +5435,10 @@ function legacyWorkForKey(key) {
         chainBorders: active,
         transferLinks: entry.transferLinks,
         directionArrows: entry.directionArrows,
+        routePills: entry.routePills,
+        endStopPills: entry.endStopPills,
+        endStopLists: entry.endStopLists,
+        sheetExtras: entry.sheetExtras,
     });
 }
 
@@ -4437,10 +5589,12 @@ function renderAddRoutePicker() {
         const prev = select.value;
         select.innerHTML = choose.map((r) => {
             const ref = routeRefFor(r.op, r.name, r.route);
-            return `<option value="${esc(ref.uid)}">${esc(r.op)} · ${esc(ref.name)}</option>`;
+            const mode = normalizeMode(r.route && r.route.mode);
+            return `<option value="${esc(ref.uid)}" data-mode="${esc(mode)}">${esc(r.op)} · ${esc(ref.name)}</option>`;
         }).join('');
         if (choose.some((r) => routeRefFor(r.op, r.name, r.route).uid === prev)) select.value = prev;
         select.hidden = choose.length === 0;
+        bindRouteSelectModePill(select, document.getElementById('schemeEditorAddRouteMode'));
     }
     if (confirm) confirm.disabled = choose.length === 0;
     if (empty) empty.hidden = choose.length > 0;
@@ -4464,6 +5618,7 @@ function selectionRouteEntries() {
             key: key || ref.key || '',
             name: row ? row.name : (ref.name || ref.key || ref.uid),
             op: row ? row.op : (ref.op || ''),
+            mode: row && row.route ? normalizeMode(row.route.mode) : '',
             missing: !row,
         });
     }
@@ -4504,10 +5659,12 @@ function renderRemoveRoutePicker() {
             const label = entry.missing
                 ? t('ui.schemes.missingRouteOption', { name: entry.name })
                 : `${entry.op ? `${entry.op} · ` : ''}${entry.name}`;
-            return `<option value="${esc(entry.uid)}">${esc(label)}</option>`;
+            const modeAttr = entry.mode ? ` data-mode="${esc(entry.mode)}"` : '';
+            return `<option value="${esc(entry.uid)}"${modeAttr}>${esc(label)}</option>`;
         }).join('');
         if (entries.some((entry) => entry.uid === prev)) select.value = prev;
         select.hidden = entries.length === 0;
+        bindRouteSelectModePill(select, document.getElementById('schemeEditorRemoveRouteMode'));
     }
     if (confirm) confirm.disabled = entries.length === 0;
     if (empty) empty.hidden = entries.length > 0;
@@ -4515,8 +5672,8 @@ function renderRemoveRoutePicker() {
 }
 
 // D2: canonical stop sequence of one workspace route, in route order.
-function routeCanonicalStopSequence(row) {
-    const canonical = buildCanonicalStops(metroPrepareWorkspace());
+function routeCanonicalStopSequence(row, canonicalInput) {
+    const canonical = canonicalInput || buildCanonicalStops(metroPrepareWorkspace());
     const out = [];
     let last = '';
     const refs = (row && row.route && row.route.stopRefs) || [];
@@ -4538,7 +5695,7 @@ function routeCanonicalStopSequence(row) {
 // D2: place the missing stops of one added route on the open metro canvas.
 // Each placed stop is marked auto-placed in the open editor session until the
 // user moves it.
-function autoPlaceNewRouteStops(rowOrKey) {
+function autoPlaceNewRouteStops(rowOrKey, options = {}) {
     if (!canEditScheme()) return null;
     if (S.mode !== 'metro' || S.selMode !== 'routes') return null;
     const rows = allRouteRows();
@@ -4553,11 +5710,16 @@ function autoPlaceNewRouteStops(rowOrKey) {
     const root = document.querySelector('#schemeEditCanvas svg');
     const project = typeof S.editorProject === 'function' ? S.editorProject : null;
     if (!root || !project) return null;
-    const seq = routeCanonicalStopSequence(row);
+    const seq = routeCanonicalStopSequence(row, options.canonical);
     if (seq.length < 2) return null;
     const placedPositions = {};
     for (const c of markerCurrentPositions(root)) {
         if (c && c.key) placedPositions[String(c.key)] = { x: c.x, y: c.y };
+    }
+    for (const [id, p] of Object.entries(options.extraPlaced || {})) {
+        if (id && p && !placedPositions[id] && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+            placedPositions[id] = { x: p.x, y: p.y };
+        }
     }
     const mapPositions = {};
     for (const stop of seq) {
@@ -4595,8 +5757,8 @@ function schemeRouteUidMap() {
     return map;
 }
 
-function anchorCanonicalContext() {
-    const canonical = buildCanonicalStops(metroPrepareWorkspace());
+function anchorCanonicalContext(canonicalInput) {
+    const canonical = canonicalInput || buildCanonicalStops(metroPrepareWorkspace());
     const context = {};
     for (const c of canonical.stops || []) {
         if (!c || c.waypoint || !c.id) continue;
@@ -4619,11 +5781,11 @@ function anchorRouteContext() {
     return out;
 }
 
-function anchoredGeojsonFromAnchor(anchor) {
+function anchoredGeojsonFromAnchor(anchor, contexts = {}) {
     if (!anchor) return null;
     return metroGeojsonFromAnchor(anchor, {
-        canonicalById: anchorCanonicalContext(),
-        routesByUid: anchorRouteContext(),
+        canonicalById: contexts.canonicalById || anchorCanonicalContext(),
+        routesByUid: contexts.routesByUid || anchorRouteContext(),
     });
 }
 
@@ -4644,60 +5806,122 @@ function applyAnchoredSchemeLayout(item) {
     return true;
 }
 
-// D1: add one route to an open selection only. The action refreshes the scheme
-// refs and edits. In metro mode it also stores the layout anchor and redraws
-// from it, so the current stop positions and edits stay.
-function addSchemeRouteToSelection(uidOrKey) {
-    if (!canEditScheme()) return false;
+// D1/D4: add or remove routes in an open selection only. All changes in one
+// call save once and redraw once. In metro mode the layout anchor is used,
+// and is made from the current canvas first when the selection has none, so
+// adding or removing routes keeps stop positions and edits.
+function applySchemeRouteSelection(options = {}) {
+    if (!canEditScheme()) return { ok: false, reason: 'denied', added: [], removed: [] };
     const item = openSchemeItem();
-    if (!item) return false;
-    const oldMetroKey = metroCurrentKey();
-    const wanted = String(uidOrKey || '');
-    if (!wanted) return false;
-    const row = allRouteRows().find((r) => {
-        const ref = routeRefFor(r.op, r.name, r.route);
-        return ref.uid === wanted || r.key === wanted;
-    });
-    if (!row) return false;
-    const ref = routeRefFor(row.op, row.name, row.route);
+    if (!item) return { ok: false, reason: 'master', added: [], removed: [] };
+    const rows = allRouteRows();
+    const addPlanned = [];
+    for (const key of Array.isArray(options.addKeys) ? options.addKeys : []) {
+        const row = rows.find((r) => r.key === key);
+        if (!row) continue;
+        const ref = routeRefFor(row.op, row.name, row.route);
+        if (!ref.uid) continue;
+        if ((item.routeRefs || []).some((entry) => entry && entry.uid === ref.uid)) continue;
+        addPlanned.push({ row, ref });
+    }
+    const removePlanned = [];
+    for (const target of Array.isArray(options.removeTargets) ? options.removeTargets : []) {
+        const wanted = String(target || '');
+        if (!wanted) continue;
+        const ref = (item.routeRefs || []).find((entry) => entry && (entry.uid === wanted || entry.key === wanted));
+        if (ref && !removePlanned.includes(ref.uid)) removePlanned.push(ref.uid);
+    }
+    if (!addPlanned.length && !removePlanned.length) {
+        return { ok: false, reason: 'none', added: [], removed: [] };
+    }
     saveOpenSchemeSettings();
     saveCurrentEdits();
     const current = openSchemeItem();
-    if (!current) return false;
-    current.routeRefs = addSchemeRouteRef(current.routeRefs, ref);
-    if (!current.routeRefs.some((entry) => entry.uid === ref.uid)) return false;
+    if (!current) return { ok: false, reason: 'master', added: [], removed: [] };
+    const oldMetroKey = metroCurrentKey();
+    const metro = S.mode === 'metro' && S.selMode === 'routes';
     if (!S.checked) S.checked = new Set();
-    if (!S.checked.has(row.key)) S.checked.add(row.key);
-    const placement = autoPlaceNewRouteStops(row);
-    let anchored = false;
-    if (S.mode === 'metro' && S.selMode === 'routes' && S.metroGeojson && S.metroKey === oldMetroKey) {
-        const routeStops = routeCanonicalStopSequence(row).map((s) => s.id);
-        let anchor = anchorFromMetroGeojson(S.metroGeojson, schemeRouteUidMap());
-        anchor = anchorAddRoute(anchor, {
-            routeStops,
-            uid: ref.uid,
-            placedNodes: placement && placement.placedGeo ? placement.placedGeo : null,
-            keepAnchor: current.anchor || null,
-        });
-        if (anchor) {
-            current.anchor = anchor;
-            const geojson = anchoredGeojsonFromAnchor(anchor);
-            if (geojson) {
-                S.metroGeojson = geojson;
-                S.metroKey = metroCurrentKey();
-                S.metroShownKey = metroRoutesKey();
-                S.metroError = null;
-                S.metroPendingKey = null;
-                S.metroBusy = false;
-                S.metroLoading = false;
-                anchored = true;
-            }
+    let workingCanonical = null;
+    const ensureCanonical = () => {
+        if (!metro) return null;
+        if (!workingCanonical) {
+            try { workingCanonical = buildCanonicalStops(metroPrepareWorkspace()); } catch (err) { workingCanonical = null; }
         }
+        return workingCanonical;
+    };
+    const canAnchor = metro && !!S.metroGeojson && S.metroKey === oldMetroKey;
+    if (canAnchor && !current.anchor) {
+        const baseAnchor = anchorFromMetroGeojson(S.metroGeojson, schemeRouteUidMap());
+        if (baseAnchor) current.anchor = baseAnchor;
+    }
+    const hasAnchor = !!(canAnchor && current.anchor);
+    const removed = [];
+    for (const uid of removePlanned) {
+        const ref = (current.routeRefs || []).find((entry) => entry && entry.uid === uid);
+        if (!ref) continue;
+        const before = current.routeRefs.length;
+        current.routeRefs = current.routeRefs.filter((entry) => !entry || entry.uid !== ref.uid);
+        if (current.routeRefs.length === before) continue;
+        const liveKey = routeKeyForSchemeRef(ref);
+        const liveRow = liveKey ? rows.find((r) => r.key === liveKey) : null;
+        const name = liveRow ? liveRow.name : (ref.name || ref.key || ref.uid);
+        if (liveKey) S.checked.delete(liveKey);
+        workingCanonical = null;
+        if (hasAnchor) {
+            const nextAnchor = anchorRemoveRoute(current.anchor, ref.uid);
+            if (nextAnchor) current.anchor = nextAnchor;
+        }
+        removed.push({ uid: ref.uid, ref, key: liveKey, name });
+    }
+    const added = [];
+    const extraPlaced = {};
+    for (const entry of addPlanned) {
+        const { row, ref } = entry;
+        current.routeRefs = addSchemeRouteRef(current.routeRefs, ref);
+        if (!current.routeRefs.some((itemRef) => itemRef.uid === ref.uid)) continue;
+        S.checked.add(row.key);
+        workingCanonical = null;
+        const canonical = metro ? ensureCanonical() : null;
+        const placement = autoPlaceNewRouteStops(row, { canonical, extraPlaced });
+        for (const [id, p] of Object.entries((placement && placement.placed) || {})) {
+            if (id && p && Number.isFinite(p.x) && Number.isFinite(p.y)) extraPlaced[id] = { x: p.x, y: p.y };
+        }
+        if (hasAnchor) {
+            const routeStops = routeCanonicalStopSequence(row, canonical).map((s) => s.id);
+            const nextAnchor = anchorAddRoute(current.anchor, {
+                routeStops,
+                uid: ref.uid,
+                placedNodes: placement && placement.placedGeo ? placement.placedGeo : null,
+                keepAnchor: current.anchor,
+            });
+            if (nextAnchor) current.anchor = nextAnchor;
+        }
+        added.push({ row, ref });
+    }
+    if (!added.length && !removed.length) {
+        return { ok: false, reason: 'none', added: [], removed: [] };
+    }
+    let anchored = false;
+    if (hasAnchor && current.anchor) {
+        const finalCanonical = ensureCanonical();
+        const contexts = {
+            canonicalById: finalCanonical ? anchorCanonicalContext(finalCanonical) : {},
+            routesByUid: anchorRouteContext(),
+        };
+        const geojson = anchoredGeojsonFromAnchor(current.anchor, contexts);
+        S.metroGeojson = geojson;
+        S.metroKey = geojson ? metroCurrentKey() : null;
+        S.metroShownKey = geojson ? metroRoutesKey() : null;
+        S.metroError = null;
+        S.metroPendingKey = null;
+        S.metroBusy = false;
+        S.metroLoading = false;
+        anchored = !!geojson;
     }
     saveCurrentEdits();
     stampSchemeRecord(current);
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     S.addRoutePickerOpen = false;
     S.removeRoutePickerOpen = false;
     renderSchemeSelector();
@@ -4705,14 +5929,27 @@ function addSchemeRouteToSelection(uidOrKey) {
     renderAddRoutePicker();
     renderRemoveRoutePicker();
     syncEditUi();
-    if (anchored) render();
-    setStatus(t('ui.schemes.statusRouteAdded', { name: ref.name }));
+    const renderNow = options.renderNow === true || (options.renderNow !== false && anchored);
+    if (renderNow) render();
+    return { ok: true, added, removed, anchored };
+}
+
+function addSchemeRouteToSelection(uidOrKey) {
+    if (!canEditScheme()) return false;
+    if (!openSchemeItem()) return false;
+    const wanted = String(uidOrKey || '');
+    if (!wanted) return false;
+    const row = allRouteRows().find((r) => {
+        const ref = routeRefFor(r.op, r.name, r.route);
+        return ref.uid === wanted || r.key === wanted;
+    });
+    if (!row) return false;
+    const result = applySchemeRouteSelection({ addKeys: [row.key] });
+    if (!result.ok) return false;
+    setStatus(t('ui.schemes.statusRouteAdded', { name: result.added[0].ref.name }));
     return true;
 }
 
-// D4: take one route ref out of an open selection only. The workspace route
-// stays. Edits stay stored. In a metro selection the anchor drops the route
-// uid and edges that only this route used; node positions stay for add back.
 function removeSchemeRouteFromSelection(uidOrKey) {
     if (!canEditScheme()) return false;
     const item = openSchemeItem();
@@ -4729,43 +5966,8 @@ function removeSchemeRouteFromSelection(uidOrKey) {
     if (missing && typeof window !== 'undefined' && typeof window.confirm === 'function') {
         if (!window.confirm(t('ui.schemes.removeMissingWarn'))) return false;
     }
-    saveOpenSchemeSettings();
-    saveCurrentEdits();
-    const current = openSchemeItem();
-    if (!current) return false;
-    const ref = findRef(current.routeRefs);
-    if (!ref) return false;
-    const before = current.routeRefs.length;
-    current.routeRefs = current.routeRefs.filter((entry) => !entry || entry.uid !== ref.uid);
-    if (current.routeRefs.length === before) return false;
-    const liveKey = routeKeyForSchemeRef(ref);
-    if (liveKey) S.checked.delete(liveKey);
-    if (S.mode === 'metro' && S.selMode === 'routes' && current.anchor) {
-        const nextAnchor = anchorRemoveRoute(current.anchor, ref.uid);
-        if (nextAnchor) {
-            current.anchor = nextAnchor;
-            const geojson = anchoredGeojsonFromAnchor(nextAnchor);
-            S.metroGeojson = geojson;
-            S.metroKey = geojson ? metroCurrentKey() : null;
-            S.metroShownKey = geojson ? metroRoutesKey() : null;
-            S.metroError = null;
-            S.metroPendingKey = null;
-            S.metroBusy = false;
-            S.metroLoading = false;
-        }
-    }
-    saveCurrentEdits();
-    stampSchemeRecord(current);
-    S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
-    S.addRoutePickerOpen = false;
-    S.removeRoutePickerOpen = false;
-    renderSchemeSelector();
-    renderRouteChecklists();
-    renderAddRoutePicker();
-    renderRemoveRoutePicker();
-    syncEditUi();
-    render();
+    const result = applySchemeRouteSelection({ removeTargets: [first.uid], renderNow: true });
+    if (!result.ok) return false;
     setStatus(t('ui.schemes.statusRouteRemoved', { name: displayName }));
     return true;
 }
@@ -4928,7 +6130,7 @@ function placeMissingStop(stopId, point) {
     saveCurrentEdits();
     stampSchemeRecord(item);
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     S.selectedStop = id;
     S.selectedNodeKey = id;
     render();
@@ -5014,6 +6216,7 @@ function openSchemeById(id) {
     if (canEditScheme()) {
         saveOpenSchemeSettings();
         saveCurrentEdits();
+        persistWorkspace({ immediate: true });
     }
     return showSchemeState(wanted);
 }
@@ -5037,7 +6240,7 @@ function createSchemeSelection() {
     stampSchemeRecord(item, true);
     lib.items.push(item);
     S.schemeLibraryRef = lib;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     showSchemeState(id);
     return true;
 }
@@ -5053,7 +6256,7 @@ function renameOpenScheme() {
     if (!name || name === item.name) return false;
     item.name = name;
     stampSchemeRecord(item);
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     renderSchemeSelector();
     setStatus(t('ui.schemes.statusSchemeRenamed', { name }));
     return true;
@@ -5071,7 +6274,7 @@ function deleteOpenScheme() {
     S.openSchemeId = MASTER_SCHEME_ID;
     S.editSchemeKey = null;
     S.schemeLibraryRef = state.schemes;
-    persistWorkspace();
+    persistWorkspace({ immediate: true });
     showSchemeState(MASTER_SCHEME_ID);
     setStatus(t('ui.schemes.statusSchemeDeleted', { name }));
     return true;
@@ -5088,6 +6291,70 @@ function routeBySchemeKey(key) {
     const route = (((state.operators || {})[op] || {}).routes || {})[rte];
     if (!route) return null;
     return { op, rte, route };
+}
+
+// Route info used by mid-route number pills: the route number, the route colour
+// and the route mode. The mode picks the pill shape at every render, so a mode
+// or colour edit shows on the next redraw.
+function routePillInfo(routeId) {
+    const id = String(routeId == null ? '' : routeId);
+    const hit = routeBySchemeKey(id);
+    if (!hit) return null;
+    const route = hit.route || {};
+    const label = normalizeRouteNumber(route.number, hit.rte) || hit.rte || id;
+    const color = '#' + (normalizeRouteColor((S.colors && S.colors[id]) || route.color || '') || '0d6efd');
+    return { label, color, mode: normalizeMode(route.mode), name: normalizeRouteName(route.name) };
+}
+
+function routePillOptions() {
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        resolveRoute: (routeId) => routePillInfo(routeId),
+    };
+}
+
+function endStopListOptions() {
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        resolveRoute: (routeId) => routePillInfo(routeId),
+        modeLabel: (mode) => modeLabel(mode),
+    };
+}
+
+function schemeLegendItems() {
+    const keys = S.mode === 'thermometer'
+        ? (S.thermoKey ? [S.thermoKey] : [])
+        : [...(S.checked || [])];
+    const byKey = new Map(allRouteRows().map((row) => [row.key, row]));
+    const out = [];
+    for (const key of keys) {
+        const row = byKey.get(key);
+        if (!row || !row.route) continue;
+        const color = '#' + (normalizeRouteColor((S.colors && S.colors[key]) || row.route.color || '') || '0d6efd');
+        out.push({
+            routeKey: key,
+            label: routeTitle(row.route, row.name),
+            color,
+            modeText: modeLabel(normalizeMode(row.route.mode)),
+        });
+    }
+    return out;
+}
+
+function sheetExtrasOptions(extra = {}) {
+    const item = openSchemeItem();
+    const fallbackTitle = item && item.name ? item.name : currentSchemeLabel();
+    return {
+        fontFamily: effectiveFont(),
+        fontSize: S.fontSize,
+        title: fallbackTitle,
+        subtitle: '',
+        date: new Date().toISOString().slice(0, 10),
+        legendItems: schemeLegendItems(),
+        ...extra,
+    };
 }
 
 function canEditRouteColor() {
@@ -5177,6 +6444,10 @@ function editHistorySnapshot() {
         geometryEdits: sanitizeGeometryEdits(S.geometryEdits),
         transferLinks: JSON.parse(JSON.stringify(S.transferLinks || [])),
         directionArrows: JSON.parse(JSON.stringify(S.directionArrows || [])),
+        routePills: JSON.parse(JSON.stringify(S.routePills || [])),
+        endStopPills: JSON.parse(JSON.stringify(S.endStopPills || {})),
+        endStopLists: JSON.parse(JSON.stringify(S.endStopLists || [])),
+        sheetExtras: JSON.parse(JSON.stringify(S.sheetExtras || {})),
         colorEdits: JSON.parse(JSON.stringify(S.colorEdits || {})),
 
     };
@@ -5204,6 +6475,12 @@ function restoreEditSnapshot(snap) {
     S.geometryEdits = sanitizeGeometryEdits(snap && snap.geometryEdits);
     S.transferLinks = sanitizeTransferLinks(snap && snap.transferLinks);
     S.directionArrows = sanitizeDirectionArrows(snap && snap.directionArrows);
+    S.routePills = sanitizeRoutePills(snap && snap.routePills);
+    S.endStopPills = sanitizeEndStopPills(snap && snap.endStopPills);
+    S.endStopLists = sanitizeEndStopLists(snap && snap.endStopLists);
+    S.sheetExtras = sanitizeSheetExtras(snap && snap.sheetExtras);
+    S.selectedSheetItem = null;
+    S.selectedSheetItem = null;
     const previousColorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     const targetColorEdits = snap && snap.colorEdits && typeof snap.colorEdits === 'object' ? JSON.parse(JSON.stringify(snap.colorEdits)) : {};
     const colorKeys = new Set([...Object.keys(previousColorEdits), ...Object.keys(targetColorEdits)]);
@@ -5265,6 +6542,105 @@ function paintWaypointMultiSelection(root) {
         const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
         if (k && stops.has(String(k)) && !markerIsWaypoint(root, k)) el.classList.add('edit-multi-selected');
     }
+}
+
+function toggleInList(list, value) {
+    const id = String(value);
+    const at = list.indexOf(id);
+    if (at >= 0) list.splice(at, 1);
+    else list.push(id);
+}
+
+function segmentSelectionCount() {
+    return (Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges.length : 0)
+        + (Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes.length : 0);
+}
+
+function segmentSelectionStatus() {
+    const n = segmentSelectionCount();
+    return n ? t('ui.schemes.status66', { n }) : '';
+}
+
+function paintSegmentSelection(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.edit-segment-selected')) el.classList.remove('edit-segment-selected');
+    const edges = new Set((Array.isArray(S.selectedSegmentEdges) ? S.selectedSegmentEdges : []).map(String));
+    if (edges.size) {
+        for (const el of root.querySelectorAll('polyline.metro-edge')) {
+            const baseId = el.getAttribute('data-base-edge-id') || '';
+            if (baseId && edges.has(String(baseId))) el.classList.add('edit-segment-selected');
+        }
+    }
+    const nodes = new Set((Array.isArray(S.selectedSegmentNodes) ? S.selectedSegmentNodes : []).map(String));
+    if (S.equalizeFrom) nodes.add(String(S.equalizeFrom));
+    if (nodes.size) {
+        for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+            const k = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+            if (k && nodes.has(String(k))) el.classList.add('edit-segment-selected');
+        }
+    }
+}
+
+function clearSegmentSelection(root) {
+    const had = segmentSelectionCount() > 0 || !!S.equalizeFrom;
+    S.selectedSegmentEdges = [];
+    S.selectedSegmentNodes = [];
+    S.segmentSelectionAnchor = null;
+    S.equalizeFrom = null;
+    if (root) paintSegmentSelection(root);
+    return had;
+}
+
+function applyEqualizeStops(fromKey, toKey) {
+    if (!canEditScheme()) return false;
+    const root = document.querySelector('#schemeEditCanvas svg');
+    if (!root) return false;
+    const path = [String(fromKey), ...stopsBetweenMarkers(root, fromKey, toKey)];
+    const stopKeys = [];
+    const seen = new Set();
+    for (const key of path.map(String)) {
+        if (!key || seen.has(key) || markerIsWaypoint(root, key)) continue;
+        seen.add(key);
+        stopKeys.push(key);
+    }
+    if (stopKeys.length < 2 || stopKeys[stopKeys.length - 1] !== String(toKey)) {
+        setStatus(t('ui.schemes.status71'), true);
+        return false;
+    }
+    const middle = stopKeys.slice(1, -1);
+    if (!middle.length) {
+        setStatus(t('ui.schemes.status70'), true);
+        return false;
+    }
+    const current = new Map(markerCurrentPositions(root).map((m) => [String(m.key), m]));
+    const baseByKey = new Map(markerPositions(root).map((m) => [String(m.key), m.base]));
+    const plan = equalizeStopsAlongLine(current.get(String(fromKey)), current.get(String(toKey)), middle);
+    if (!plan) {
+        setStatus(t('ui.schemes.status71'), true);
+        return false;
+    }
+    pushEditHistory();
+    const sheetWidth = sheetWidthOf(root);
+    for (const key of middle) {
+        const base = baseByKey.get(key);
+        const target = plan.positions[key];
+        if (!base || !target) continue;
+        const dxPx = Math.round((target.x - base.x) * 100) / 100;
+        const dyPx = Math.round((target.y - base.y) * 100) / 100;
+        const cur = { ...((S.editedMarkers || {})[key] || {}) };
+        delete cur.autoPlaced;
+        if (Math.abs(dxPx) < 0.01) delete cur.dx;
+        else cur.dx = offsetShareFromPx(dxPx, sheetWidth);
+        if (Math.abs(dyPx) < 0.01) delete cur.dy;
+        else cur.dy = offsetShareFromPx(dyPx, sheetWidth);
+        if (Object.keys(cur).length) S.editedMarkers[key] = cur;
+        else delete S.editedMarkers[key];
+    }
+    S.equalizeFrom = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.status69', { n: middle.length }));
+    return true;
 }
 
 function selectedStopRangeIds() {
@@ -5347,6 +6723,7 @@ function selectTransferLink(id, root) {
     const next = id ? String(id) : null;
     S.selectedTransferLink = next;
     if (next) {
+        S.selectedSheetItem = null;
         S.selectedStop = null;
         S.selectedRouteMarker = null;
         S.selectedWaypoints = [];
@@ -5382,6 +6759,7 @@ function deleteSelectedTransferLink() {
 function selectSchemeStop(key, routeMarker) {
     const next = key || null;
     const changed = String(next ?? '') !== String(S.selectedStop ?? '');
+    S.selectedSheetItem = null;
     S.selectedTransferLink = null;
     S.selectedStop = next;
     if (!next || changed || routeMarker === null) S.selectedRouteMarker = null;
@@ -5400,6 +6778,7 @@ function selectSchemeStop(key, routeMarker) {
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
     paintSelectedTransferLink(root);
+    paintSelectedSheetItem(root);
     syncEditUi();
 }
 
@@ -5559,7 +6938,13 @@ function resetAllEdits() {
         S.editorGeometryMeta = null;
         S.transferLinks = [];
         S.directionArrows = [];
+        S.routePills = [];
+        S.endStopPills = {};
+        S.endStopLists = [];
+        S.sheetExtras = {};
     }
+    S.selectedSheetItem = null;
+    S.schemeCheckIssues = null;
     const colorEdits = S.colorEdits && typeof S.colorEdits === 'object' ? S.colorEdits : {};
     if (Object.keys(colorEdits).length) {
         for (const [colorKey, entry] of Object.entries(colorEdits)) {
@@ -5673,6 +7058,47 @@ function collectEditorChanges() {
             detail: reverse ? 'reverse (line end → start)' : 'forward (line start → end)',
         });
     }
+    for (const pill of S.routePills || []) {
+        const info = routePillInfo(pill.routeId) || {};
+        const routeLabel = info.label || pill.routeId;
+        changes.push({
+            kind: 'routePill', key: pill.id,
+            label: `Route number pill · ${routeLabel}`,
+            detail: `${routePillShapeForMode(info.mode)} shape · on ${nameOf(pill.from)} → ${nameOf(pill.to)}`,
+        });
+    }
+    for (const [key, entry] of Object.entries(S.endStopPills || {})) {
+        if (!entry || (!entry.dx && !entry.dy)) continue;
+        const dxPx = Math.round(offsetPxFromShare(entry.dx, sheetWidth));
+        const dyPx = Math.round(offsetPxFromShare(entry.dy, sheetWidth));
+        changes.push({
+            kind: 'endStopPills', key,
+            label: `End-stop route pills · ${nameOf(key)}`,
+            detail: `moved ${dxPx}, ${dyPx} px`,
+        });
+    }
+    for (const list of S.endStopLists || []) {
+        changes.push({
+            kind: 'endStopList', key: list.id,
+            label: `End-stop route list · ${nameOf(list.stopId)}`,
+            detail: 'table linked to the stop centroid',
+        });
+    }
+    const sheetExtras = sanitizeSheetExtras(S.sheetExtras);
+    if (Object.keys(sheetExtras).length) {
+        const parts = [];
+        if (sheetExtras.showTitle === false) parts.push('title hidden');
+        if (sheetExtras.showLegend === false) parts.push('legend hidden');
+        if (sheetExtras.title) parts.push(`title "${sheetExtras.title}"`);
+        if (sheetExtras.subtitle) parts.push(`subtitle "${sheetExtras.subtitle}"`);
+        if (sheetExtras.titleDx || sheetExtras.titleDy) parts.push('title moved');
+        if (sheetExtras.legendDx || sheetExtras.legendDy) parts.push('legend moved');
+        changes.push({
+            kind: 'sheetExtras', key: 'sheetExtras',
+            label: t('ui.schemes.changeSheetExtras'),
+            detail: parts.join(' · ') || 'edited',
+        });
+    }
     return changes;
 }
 
@@ -5729,6 +7155,17 @@ function revertEditorChange(kind, key) {
         if (S.selectedTransferLink && String(S.selectedTransferLink) === String(k)) S.selectedTransferLink = null;
     } else if (kind === 'direction') {
         S.directionArrows = sanitizeDirectionArrows((S.directionArrows || []).filter((mark) => mark.id !== k));
+    } else if (kind === 'routePill') {
+        S.routePills = sanitizeRoutePills((S.routePills || []).filter((pill) => pill.id !== k));
+    } else if (kind === 'endStopPills') {
+        const next = { ...(S.endStopPills || {}) };
+        delete next[k];
+        S.endStopPills = sanitizeEndStopPills(next);
+    } else if (kind === 'endStopList') {
+        S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).filter((list) => list.id !== k));
+        if (S.selectedSheetItem && S.selectedSheetItem.kind === 'endStopList' && String(S.selectedSheetItem.id) === k) S.selectedSheetItem = null;
+    } else if (kind === 'sheetExtras') {
+        S.sheetExtras = {};
     } else if (kind === 'color') {
         if (!revertColorEdit(k)) {
             if (S.editHistory && S.editHistory.undo.length) S.editHistory.undo.pop();
@@ -5741,6 +7178,333 @@ function revertEditorChange(kind, key) {
     saveCurrentEdits();
     render();
     setStatus(t('ui.schemes.status45'));
+}
+
+function editorRootEl() {
+    return document.querySelector('#schemeEditCanvas svg');
+}
+
+function markerKeysInRoot(root) {
+    const keys = new Set();
+    if (!root || typeof root.querySelectorAll !== 'function') return keys;
+    for (const el of root.querySelectorAll('.scheme-stop, .metro-stop')) {
+        const key = el.getAttribute('data-node-key') || el.getAttribute('data-stop-id') || '';
+        if (key) keys.add(String(key));
+    }
+    return keys;
+}
+
+function elementBox(el) {
+    if (!el) return null;
+    if (typeof el.getBBox === 'function') {
+        try {
+            const b = el.getBBox();
+            if (b && (b.width || b.height)) return { x: Number(b.x) || 0, y: Number(b.y) || 0, width: Number(b.width) || 0, height: Number(b.height) || 0 };
+        } catch (e) { /* fall back */ }
+    }
+    if (el.getAttribute && el.getAttribute('data-table-width')) {
+        const tr = /translate\(\s*(-?[\d.]+)[ ,]+(-?[\d.]+)/.exec(String(el.getAttribute('transform') || ''));
+        if (tr) return {
+            x: Number(tr[1]) || 0, y: Number(tr[2]) || 0,
+            width: Number(el.getAttribute('data-table-width')) || 0,
+            height: Number(el.getAttribute('data-table-height')) || 0,
+        };
+    }
+    return null;
+}
+
+function collectSchemeIssues() {
+    const root = editorRootEl();
+    const issues = [];
+    if (!root) return issues;
+    const bounds = S.editorBounds || {
+        x: 0, y: 0, width: sheetWidthOf(root),
+        height: Number(root.getAttribute('height')) || Number(root.getAttribute('viewBox')?.split(/\s+/)[3]) || 1,
+    };
+    const add = (type, message, focusKind = null, focusKey = null) => {
+        issues.push({ id: `${type}:${focusKey || ''}:${issues.length}`, type, message, focusKind, focusKey: focusKey == null ? null : String(focusKey) });
+    };
+    const overflow = sheetOverflowElements(root, bounds);
+    if (overflow.length) add('overflow', t('ui.schemes.issueOverflow', { count: overflow.length }), 'overflow', '0');
+    const keys = markerKeysInRoot(root);
+    const nameOf = (key) => markerDisplayName(root, key) || shortId(key);
+
+    const tables = [];
+    for (const el of root.querySelectorAll('.scheme-end-stop-list')) {
+        const box = elementBox(el);
+        if (box) tables.push({ el, box, id: el.getAttribute('data-list-id') || '' });
+    }
+    for (let i = 0; i < tables.length; i++) {
+        for (let j = i + 1; j < tables.length; j++) {
+            const a = tables[i], b = tables[j];
+            const ox = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - Math.max(a.box.x, b.box.x);
+            const oy = Math.min(a.box.y + a.box.height, b.box.y + b.box.height) - Math.max(a.box.y, b.box.y);
+            if (ox > 1 && oy > 1) {
+                const nameA = markerDisplayName(root, a.el.getAttribute('data-stop-id')) || a.id;
+                const nameB = markerDisplayName(root, b.el.getAttribute('data-stop-id')) || b.id;
+                add('overlap', t('ui.schemes.issueTableOverlap', { a: nameA, b: nameB }), 'list', b.id);
+            }
+        }
+    }
+
+    for (const list of S.endStopLists || []) {
+        const stopKey = String(list.stopId);
+        const name = nameOf(stopKey);
+        if (!keys.has(stopKey)) {
+            add('missingStopList', t('ui.schemes.issueMissingStopList', { name }), null, null);
+            continue;
+        }
+        const routeIds = endStopRouteIds(root, stopKey);
+        if (!routeIds.length) {
+            add('emptyList', t('ui.schemes.issueEmptyList', { name }), 'list', list.id);
+            continue;
+        }
+        for (const rid of routeIds) {
+            const info = routePillInfo(rid);
+            if (!info) add('missingListRoute', t('ui.schemes.issueMissingListRoute', { name, route: shortId(rid) }), 'list', list.id);
+            else if (!info.name) add('emptyRouteName', t('ui.schemes.issueEmptyRouteName', { name, route: info.label || shortId(rid) }), 'list', list.id);
+        }
+    }
+    for (const key of Object.keys(S.endStopPills || {})) {
+        if (!keys.has(String(key))) add('missingStopPills', t('ui.schemes.issueMissingEndPills', { name: shortId(key) }));
+    }
+    for (const pill of S.routePills || []) {
+        if (!routePillInfo(pill.routeId)) {
+            add('missingRoutePill', t('ui.schemes.issueMissingRoutePill', { route: shortId(pill.routeId), name: nameOf(pill.from) }), 'pill', pill.id);
+        }
+    }
+    const item = openSchemeItem();
+    const missingRefs = item && Array.isArray(item.routeRefs) ? item.routeRefs.filter((ref) => !schemeRefExists(ref)) : [];
+    if (missingRefs.length) add('missingRefs', t(missingRefs.length === 1 ? 'ui.schemes.issueMissingRefOne' : 'ui.schemes.issueMissingRefMany', { count: missingRefs.length }));
+    if (S.mode !== 'thermometer') {
+        const missingSelected = [...(S.checked || [])].filter((key) => !routeBySchemeKey(key));
+        if (missingSelected.length) add('missingSelected', t('ui.schemes.issueMissingSelected', { count: missingSelected.length }));
+    }
+    const seenContrast = new Set();
+    for (const it of schemeLegendItems()) {
+        if (seenContrast.has(it.routeKey)) continue;
+        seenContrast.add(it.routeKey);
+        const ratio = colorContrastRatio(it.color, '#ffffff');
+        if (ratio < 2) add('contrast', t('ui.schemes.issueContrast', { route: it.label, ratio: ratio.toFixed(1) }));
+    }
+    return issues;
+}
+
+function renderSchemeCheckList() {
+    const host = document.getElementById('schemeCheckList');
+    if (!host) return;
+    const issues = Array.isArray(S.schemeCheckIssues) ? S.schemeCheckIssues : null;
+    if (!issues) {
+        host.innerHTML = `<div class="scheme-note">${esc(t('ui.schemes.checkHint'))}</div>`;
+        return;
+    }
+    if (!issues.length) {
+        host.innerHTML = `<div class="scheme-note">${esc(t('ui.schemes.checkClean'))}</div>`;
+        return;
+    }
+    host.innerHTML = issues.map((issue) => `<div class="scheme-change-row">`
+        + `<div class="scheme-change-text"><b>${esc(issue.message)}</b></div>`
+        + (issue.focusKind ? `<button type="button" class="scenario-btn" data-check-focus-kind="${esc(issue.focusKind)}" data-check-focus-key="${esc(issue.focusKey || '')}">${esc(t('ui.schemes.checkLocate'))}</button>` : '')
+        + `</div>`).join('');
+}
+
+function runSchemeCheck() {
+    if (!canEditScheme()) return;
+    S.schemeCheckIssues = collectSchemeIssues();
+    renderSchemeCheckList();
+    const n = S.schemeCheckIssues.length;
+    setStatus(n ? t('ui.schemes.statusCheckFound', { count: n }) : t('ui.schemes.statusCheckClean'), n > 0);
+}
+
+function screenBoxInRoot(root, el) {
+    if (!root || !el) return null;
+    try {
+        if (typeof el.getBoundingClientRect === 'function' && typeof root.getScreenCTM === 'function') {
+            const ctm = root.getScreenCTM();
+            const inv = ctm && typeof ctm.inverse === 'function' ? ctm.inverse() : null;
+            if (inv) {
+                const r = el.getBoundingClientRect();
+                const corners = [[r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]];
+                let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+                for (const [px, py] of corners) {
+                    const x = inv.a * px + inv.c * py + inv.e;
+                    const y = inv.b * px + inv.d * py + inv.f;
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+                if (maxX > minX || maxY > minY) return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+            }
+        }
+    } catch (e) { /* fall back */ }
+    return elementBox(el);
+}
+
+function focusSchemeIssue(kind, key) {
+    const root = editorRootEl();
+    if (!root || !kind) return;
+    let el = null;
+    if (kind === 'marker') {
+        el = [...root.querySelectorAll('.scheme-stop, .metro-stop')]
+            .find((node) => (node.getAttribute('data-node-key') || node.getAttribute('data-stop-id') || '') === String(key)) || null;
+    } else if (kind === 'list') {
+        el = [...root.querySelectorAll('.scheme-end-stop-list')]
+            .find((node) => node.getAttribute('data-list-id') === String(key)) || null;
+    } else if (kind === 'pill') {
+        el = [...root.querySelectorAll('.scheme-route-pill')]
+            .find((node) => node.getAttribute('data-pill-id') === String(key)) || null;
+    } else if (kind === 'extra') {
+        el = [...root.querySelectorAll('[data-sheet-extra]')]
+            .find((node) => node.getAttribute('data-sheet-extra') === String(key)) || null;
+    } else if (kind === 'overflow') {
+        const bounds = S.editorBounds || { x: 0, y: 0, width: sheetWidthOf(root), height: Number(root.getAttribute('height')) || 1 };
+        const overflow = sheetOverflowElements(root, bounds);
+        const hit = overflow[Number(key) || 0];
+        el = hit && hit.node ? hit.node : null;
+        if (el) {
+            const b = screenBoxInRoot(root, el);
+            if (b) {
+                const view = S.editorView || { x: 0, y: 0, w: bounds.width, h: bounds.height };
+                S.editorView = { x: b.x + b.width / 2 - view.w / 2, y: b.y + b.height / 2 - view.h / 2, w: view.w, h: view.h };
+                applyEditorView();
+                setStatus(t('ui.schemes.statusCheckLocated'));
+                return;
+            }
+        }
+    }
+    const box = elementBox(el);
+    if (!box) return;
+    const bounds = S.editorBounds || { x: 0, y: 0, width: sheetWidthOf(root), height: Number(root.getAttribute('height')) || 1 };
+    const view = S.editorView || { x: 0, y: 0, w: bounds.width, h: bounds.height };
+    S.editorView = { x: box.x + box.width / 2 - view.w / 2, y: box.y + box.height / 2 - view.h / 2, w: view.w, h: view.h };
+    applyEditorView();
+    if (kind === 'marker') selectSchemeStop(String(key));
+    setStatus(t('ui.schemes.statusCheckLocated'));
+}
+
+function refreshSchemeFromWorkspace() {
+    if (!canEditScheme()) return;
+    const root = editorRootEl();
+    if (!root) return;
+    const keys = markerKeysInRoot(root);
+    const nextEndStopPills = {};
+    for (const [key, value] of Object.entries(S.endStopPills || {})) {
+        if (keys.has(String(key))) nextEndStopPills[key] = value;
+    }
+    const nextEndStopLists = (S.endStopLists || []).filter((list) => {
+        if (!keys.has(String(list.stopId))) return false;
+        return endStopRouteIds(root, String(list.stopId)).some((rid) => routeBySchemeKey(rid));
+    });
+    const nextRoutePills = (S.routePills || []).filter((pill) => !!routeBySchemeKey(pill.routeId));
+    const removed = (Object.keys(S.endStopPills || {}).length - Object.keys(nextEndStopPills).length)
+        + ((S.endStopLists || []).length - nextEndStopLists.length)
+        + ((S.routePills || []).length - nextRoutePills.length);
+    const item = openSchemeItem();
+    if (removed) {
+        pushEditHistory();
+        S.endStopPills = sanitizeEndStopPills(nextEndStopPills);
+        S.endStopLists = sanitizeEndStopLists(nextEndStopLists);
+        S.routePills = sanitizeRoutePills(nextRoutePills);
+        S.selectedSheetItem = null;
+    }
+    if (item) item.routeRefs = refreshedSchemeRouteRefs(item.routeRefs);
+    saveCurrentEdits();
+    render();
+    S.schemeCheckIssues = collectSchemeIssues();
+    renderSchemeCheckList();
+    setStatus(t(removed ? 'ui.schemes.statusRefreshedRemoved' : 'ui.schemes.statusRefreshed', { count: removed }));
+}
+
+function deleteSelectedSheetItem() {
+    if (!canEditScheme()) return false;
+    const item = S.selectedSheetItem;
+    if (!item) return false;
+    const id = String(item.id || '');
+    let changed = false;
+    if (item.kind === 'endStopList') {
+        const next = (S.endStopLists || []).filter((list) => String(list.id) !== id);
+        changed = next.length !== (S.endStopLists || []).length;
+        if (changed) pushEditHistory();
+        S.endStopLists = sanitizeEndStopLists(next);
+    } else if (item.kind === 'routePill') {
+        const next = (S.routePills || []).filter((pill) => String(pill.id) !== id);
+        changed = next.length !== (S.routePills || []).length;
+        if (changed) pushEditHistory();
+        S.routePills = sanitizeRoutePills(next);
+    } else if (item.kind === 'endStopPills') {
+        if (S.endStopPills && Object.prototype.hasOwnProperty.call(S.endStopPills, id)) {
+            pushEditHistory();
+            const next = { ...(S.endStopPills || {}) };
+            delete next[id];
+            S.endStopPills = sanitizeEndStopPills(next);
+            changed = true;
+        }
+    }
+    if (!changed) { S.selectedSheetItem = null; return false; }
+    S.selectedSheetItem = null;
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.statusItemDeleted'));
+    return true;
+}
+
+function nudgeSelectedSheetItem(e) {
+    const item = S.selectedSheetItem;
+    if (!item) return false;
+    const root = editorRootEl();
+    if (!root) return false;
+    const step = e.shiftKey ? 10 : 1;
+    const key = String(e.key || '');
+    const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0;
+    const dy = key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : 0;
+    if (!dx && !dy) return false;
+    const id = String(item.id || '');
+    const sheetWidth = sheetWidthOf(root);
+    if (item.kind === 'endStopList' || item.kind === 'endStopPills') {
+        pushEditHistory();
+        if (item.kind === 'endStopList') {
+            const list = (S.endStopLists || []).find((row) => String(row.id) === id);
+            if (!list) { S.editHistory.undo.pop(); return false; }
+            const nextDx = offsetPxFromShare(list.dx, sheetWidth) + dx;
+            const nextDy = offsetPxFromShare(list.dy, sheetWidth) + dy;
+            S.endStopLists = sanitizeEndStopLists((S.endStopLists || []).map((row) => (
+                String(row.id) === id ? { ...row, dx: offsetShareFromPx(nextDx, sheetWidth), dy: offsetShareFromPx(nextDy, sheetWidth) } : row
+            )));
+        } else {
+            const cur = (S.endStopPills || {})[id];
+            if (!cur) { S.editHistory.undo.pop(); return false; }
+            const nextDx = offsetPxFromShare(cur.dx, sheetWidth) + dx;
+            const nextDy = offsetPxFromShare(cur.dy, sheetWidth) + dy;
+            const next = { ...(S.endStopPills || {}) };
+            const shareX = Math.abs(nextDx) < 0.01 ? 0 : offsetShareFromPx(nextDx, sheetWidth);
+            const shareY = Math.abs(nextDy) < 0.01 ? 0 : offsetShareFromPx(nextDy, sheetWidth);
+            if (shareX || shareY) next[id] = { dx: shareX, dy: shareY }; else delete next[id];
+            S.endStopPills = sanitizeEndStopPills(next);
+        }
+    } else if (item.kind === 'routePill') {
+        const pill = (S.routePills || []).find((row) => String(row.id) === id);
+        if (!pill) return false;
+        const lineEl = [...root.querySelectorAll('polyline.metro-edge')]
+            .find((el) => String(el.getAttribute('data-route-id') || '') === String(pill.routeId)
+                && String(el.getAttribute('data-edge-id') || '') === String(pill.edgeId));
+        if (!lineEl) return false;
+        const pts = editorPolylinePoints(lineEl);
+        const total = pts.slice(1).reduce((sum, p, i) => sum + Math.hypot(p.x - pts[i].x, p.y - pts[i].y), 0);
+        if (!(total > 1e-6)) return false;
+        const delta = (dx || dy) > 0 ? step : -step;
+        const t = Math.max(0, Math.min(1, Number(pill.t || 0) + delta / total));
+        const point = routePillPointAtFraction(pts, t);
+        if (!point) return false;
+        pushEditHistory();
+        S.routePills = sanitizeRoutePills((S.routePills || []).map((row) => (
+            String(row.id) === id ? { ...row, t, x: point.x, y: point.y, angle: point.angle } : row
+        )));
+    } else {
+        return false;
+    }
+    saveCurrentEdits();
+    renderEditorCanvas();
+    setStatus(t('ui.schemes.statusItemNudged'));
+    return true;
 }
 
 function deleteWaypointsFromSelection() {
@@ -5868,6 +7632,27 @@ function applyEditorView() {
     svg.setAttribute('viewBox', `${S.editorView.x} ${S.editorView.y} ${S.editorView.w} ${S.editorView.h}`);
 }
 
+function paintSelectedSheetItem(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    for (const el of root.querySelectorAll('.scheme-end-stop-list, .scheme-route-pill, .metro-route-pills, .scheme-sheet-title, .scheme-sheet-legend')) {
+        el.classList.remove('scheme-item-selected');
+    }
+    const item = S.selectedSheetItem;
+    if (!item) return;
+    let el = null;
+    if (item.kind === 'endStopList') {
+        el = [...root.querySelectorAll('.scheme-end-stop-list')]
+            .find((node) => node.getAttribute('data-list-id') === String(item.id)) || null;
+    } else if (item.kind === 'routePill') {
+        el = [...root.querySelectorAll('.scheme-route-pill')]
+            .find((node) => node.getAttribute('data-pill-id') === String(item.id)) || null;
+    } else if (item.kind === 'endStopPills') {
+        el = [...root.querySelectorAll('.metro-route-pills')]
+            .find((node) => (node.getAttribute('data-stop-id') || node.getAttribute('data-node-key') || '') === String(item.id)) || null;
+    }
+    if (el) el.classList.add('scheme-item-selected');
+}
+
 function applyOctilinearGeometry({ history = true, render = true } = {}) {
     if (!canEditScheme()) return '';
     const root = document.querySelector('#schemeEditCanvas svg');
@@ -5917,15 +7702,20 @@ function finishEditorCanvas(root, bounds) {
     root.setAttribute('data-sheet-width', String(bounds.width));
     if (!S.editorView) S.editorView = { x: 0, y: 0, w: bounds.width, h: bounds.height };
     applyEditorView();
-    applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width });
+    applyEditsToSvg(root, S.editedMarkers || {}, { sheetWidth: bounds.width, endStopPills: S.endStopPills || {} });
     renderTransferLinks(root, S.transferLinks || []);
     renderDirectionArrows(root, S.directionArrows || []);
+    renderRoutePills(root, S.routePills || [], routePillOptions());
+    renderEndStopLists(root, S.endStopLists || [], endStopListOptions());
+    renderSheetExtras(root, S.sheetExtras || {}, sheetExtrasOptions({ sheetWidth: bounds.width, sheetHeight: bounds.height }));
     setSelectedMarker(root, S.selectedStop);
     paintWaypointMultiSelection(root);
+    paintSegmentSelection(root);
     paintSelectedTransferLink(root);
     setAnchorMarker(root, S.anchorStopId);
     markActiveChain(root);
     installEditorGrid(root);
+    paintSelectedSheetItem(root);
 }
 
 function renderEditorCanvas() {
@@ -5989,31 +7779,58 @@ function renderEditorCanvasBody() {
     syncEditUi();
 }
 
-const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'reorder', 'transfer', 'arrows', 'angle'];
-const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle']);
+const EDITOR_TOOL_IDS = ['select', 'waypoint', 'segment', 'equalize', 'reorder', 'transfer', 'arrows', 'angle', 'routeAngle', 'routePill', 'endStopList'];
+const METRO_ONLY_EDITOR_TOOLS = new Set(['waypoint', 'segment', 'reorder', 'arrows', 'angle', 'routeAngle', 'routePill']);
+const TOOL_HOTKEYS = { select: 'v', waypoint: 'w', segment: 'm', equalize: 'e', reorder: 'r', transfer: 't', arrows: 'd', angle: 'a', routeAngle: 'l', routePill: 'p', endStopList: 'k' };
+const TOOL_KEYS = Object.fromEntries(Object.entries(TOOL_HOTKEYS).map(([tool, key]) => [key, tool]));
+
+function editorToolUnavailable(toolId) {
+    if (METRO_ONLY_EDITOR_TOOLS.has(toolId)) return S.mode !== 'metro';
+    if (toolId === 'equalize') return S.mode === 'thermometer';
+    return false;
+}
 
 function activeEditorTool() {
     if (S.waypointAddMode) return 'waypoint';
     if (S.segmentMoveMode) return 'segment';
+    if (S.equalizeMode) return 'equalize';
     if (S.reorderMarkersMode) return 'reorder';
     if (S.transferMode) return 'transfer';
     if (S.directionArrowMode) return 'arrows';
     if (S.angleAlignMode) return 'angle';
+    if (S.routeAngleMode) return 'routeAngle';
+    if (S.routePillMode) return 'routePill';
+    if (S.endStopListMode) return 'endStopList';
     return 'select';
 }
 
 function selectEditorTool(tool) {
     if (!canEditScheme()) return;
     const next = EDITOR_TOOL_IDS.includes(tool) ? tool : 'select';
-    if (METRO_ONLY_EDITOR_TOOLS.has(next) && S.mode !== 'metro') return;
+    if (editorToolUnavailable(next)) return;
+    if (next !== 'segment') {
+        S.selectedSegmentEdges = [];
+        S.selectedSegmentNodes = [];
+        S.segmentSelectionAnchor = null;
+    }
+    if (next !== 'equalize') S.equalizeFrom = null;
+    if (next !== 'select' && S.selectedSheetItem) {
+        S.selectedSheetItem = null;
+        const currentRoot = document.querySelector('#schemeEditCanvas svg');
+        if (currentRoot) paintSelectedSheetItem(currentRoot);
+    }
     S.waypointAddMode = next === 'waypoint';
     S.segmentMoveMode = next === 'segment';
+    S.equalizeMode = next === 'equalize';
     S.reorderMarkersMode = next === 'reorder';
     S.transferMode = next === 'transfer';
     S.directionArrowMode = next === 'arrows';
     S.angleAlignMode = next === 'angle';
+    S.routeAngleMode = next === 'routeAngle';
+    S.routePillMode = next === 'routePill';
+    S.endStopListMode = next === 'endStopList';
     S.transferFrom = null;
-    if (next !== 'angle') {
+    if (next !== 'angle' && next !== 'routeAngle') {
         S.angleRef = null;
         const root = document.querySelector('#schemeEditCanvas svg');
         if (root) clearAngleAlignGuide(root);
@@ -6021,10 +7838,14 @@ function selectEditorTool(tool) {
     syncEditUi();
     if (next === 'waypoint') setStatus(t('ui.schemes.status15'));
     else if (next === 'segment') setStatus(t('ui.schemes.status16'));
+    else if (next === 'equalize') setStatus(t('ui.schemes.status67'));
     else if (next === 'reorder') setStatus(t('ui.schemes.status17'));
     else if (next === 'transfer') setStatus(t('ui.schemes.status18'));
     else if (next === 'arrows') setStatus(t('ui.schemes.status21'));
     else if (next === 'angle') setStatus(t(S.angleRef ? 'ui.schemes.status19' : 'ui.schemes.status20'));
+    else if (next === 'routeAngle') setStatus(t(S.angleRef ? 'ui.schemes.statusRouteAngleRef' : 'ui.schemes.statusRouteAnglePick', S.angleRef ? { angle: (Number(S.angleRef.angleDeg) || 0).toFixed(1) } : undefined));
+    else if (next === 'routePill') setStatus(t('ui.schemes.routePillNoteStatic'));
+    else if (next === 'endStopList') setStatus(t('ui.schemes.endStopListNoteStatic'));
     else setStatus('');
 }
 
@@ -6063,9 +7884,11 @@ function syncEditUi() {
     const editorTool = activeEditorTool();
     for (const btn of document.querySelectorAll('#schemeToolPicker [data-scheme-tool]')) {
         const toolId = btn.getAttribute('data-scheme-tool') || 'select';
-        const unavailable = METRO_ONLY_EDITOR_TOOLS.has(toolId) && S.mode !== 'metro';
+        const unavailable = editorToolUnavailable(toolId);
         btn.disabled = unavailable;
-        btn.title = unavailable ? t('ui.schemes.toolUnavailable') : '';
+        const hotkey = TOOL_HOTKEYS[toolId] ? TOOL_HOTKEYS[toolId].toUpperCase() : '';
+        btn.title = unavailable ? t('ui.schemes.toolUnavailable') : (hotkey ? t('ui.schemes.toolHotkey', { key: hotkey }) : '');
+        if (hotkey) btn.setAttribute('aria-keyshortcuts', hotkey); else btn.removeAttribute('aria-keyshortcuts');
         const active = toolId === editorTool;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -6076,6 +7899,7 @@ function syncEditUi() {
             select: t('ui.schemes.toolSelectHint'),
             waypoint: t('ui.schemes.toolWaypointHint'),
             segment: t('ui.schemes.toolSegmentHint'),
+            equalize: t('ui.schemes.toolEqualizeHint'),
             reorder: t('ui.schemes.toolReorderHint'),
         };
         toolHintEl.textContent = hints[editorTool] || '';
@@ -6112,17 +7936,36 @@ function syncEditUi() {
             angleNoteEl.textContent = t('ui.schemes.angleNoteRef', { angle: deg.toFixed(1) });
         }
     }
+    const routeAngleRowEl = document.getElementById('schemeRouteAlignRow');
+    if (routeAngleRowEl) routeAngleRowEl.style.display = S.routeAngleMode ? 'flex' : 'none';
+    const routePillRowEl = document.getElementById('schemeRoutePillRow');
+    if (routePillRowEl) routePillRowEl.style.display = S.routePillMode ? 'flex' : 'none';
+    const endStopListRowEl = document.getElementById('schemeEndStopListRow');
+    if (endStopListRowEl) endStopListRowEl.style.display = S.endStopListMode ? 'flex' : 'none';
+    const routeAngleNoteEl = document.getElementById('schemeRouteAlignNote');
+    if (routeAngleNoteEl) {
+        if (!S.angleRef) {
+            routeAngleNoteEl.textContent = t('ui.schemes.routeAngleNotePick');
+        } else {
+            const deg = Number.isFinite(Number(S.angleRef.angleDeg)) ? Number(S.angleRef.angleDeg) : 0;
+            routeAngleNoteEl.textContent = t('ui.schemes.routeAngleNoteRef', { angle: deg.toFixed(1) });
+        }
+    }
     const editorCanvasEl = document.getElementById('schemeEditCanvas');
     if (editorCanvasEl) {
         editorCanvasEl.classList.toggle('is-adding-waypoints', !!S.waypointAddMode);
         editorCanvasEl.classList.toggle('is-moving-segments', !!S.segmentMoveMode);
+        editorCanvasEl.classList.toggle('is-equalizing-segments', !!S.equalizeMode);
         editorCanvasEl.classList.toggle('is-reordering-markers', !!S.reorderMarkersMode);
         editorCanvasEl.classList.toggle('is-adding-transfer-links', !!S.transferMode);
-        editorCanvasEl.classList.toggle('is-angle-aligning', !!S.angleAlignMode);
+        editorCanvasEl.classList.toggle('is-angle-aligning', !!S.angleAlignMode || !!S.routeAngleMode);
+        editorCanvasEl.classList.toggle('is-route-angle-aligning', !!S.routeAngleMode);
         editorCanvasEl.classList.toggle('is-direction-arrows', !!S.directionArrowMode);
+        editorCanvasEl.classList.toggle('is-adding-route-pills', !!S.routePillMode);
+        editorCanvasEl.classList.toggle('is-adding-end-stop-list', !!S.endStopListMode);
     }
     if (root && typeof root.querySelectorAll === 'function') {
-        const refId = S.angleAlignMode && S.angleRef ? String(S.angleRef.edgeId || '') : '';
+        const refId = (S.angleAlignMode || S.routeAngleMode) && S.angleRef ? String(S.angleRef.edgeId || '') : '';
         for (const edgeEl of root.querySelectorAll('polyline.metro-edge')) {
             const match = !!refId && String(edgeEl.getAttribute('data-edge-id') || '') === refId;
             edgeEl.classList.toggle('angle-reference-edge', match);
@@ -6130,6 +7973,7 @@ function syncEditUi() {
     }
     renderChangesList();
     paintWaypointMultiSelection(root);
+    paintSegmentSelection(root);
     paintSelectedTransferLink(root);
     paintSelectedRouteMarker(root);
     if (root && typeof root.querySelectorAll === 'function') {
@@ -6138,6 +7982,16 @@ function syncEditUi() {
             el.classList.toggle('edit-transfer-from', !!S.transferFrom && String(k) === String(S.transferFrom));
         }
     }
+    const extraState = sheetExtrasState(S.sheetExtras);
+    const sheetTitleInput = document.getElementById('sheetTitleInput');
+    const sheetSubtitleInput = document.getElementById('sheetSubtitleInput');
+    const sheetShowTitle = document.getElementById('sheetShowTitle');
+    const sheetShowLegend = document.getElementById('sheetShowLegend');
+    if (sheetTitleInput) sheetTitleInput.value = extraState.title;
+    if (sheetSubtitleInput) sheetSubtitleInput.value = extraState.subtitle;
+    if (sheetShowTitle) sheetShowTitle.checked = extraState.showTitle;
+    if (sheetShowLegend) sheetShowLegend.checked = extraState.showLegend;
+    if (S.schemeCheckIssues !== null) renderSchemeCheckList();
     const guidesToggle = document.getElementById('schemeShowGuides');
     if (guidesToggle) guidesToggle.checked = S.showGuides !== false;
     const alignToggle = document.getElementById('schemeAlignEnabled');
@@ -6340,6 +8194,7 @@ export function mountSchemesTab() {
 
 if (typeof window !== 'undefined') {
 
+    window.__flushSchemesJournal = flushSchemeJournalNow;
     window.__schemesDebug = { state: S, render, mountSchemesTab, openSchemeById, saveOpenSchemeSettings, saveCurrentEdits, canEditScheme, renderSchemeSelector, createSchemeSelection, renameOpenScheme, deleteOpenScheme, addSchemeRouteToSelection, removeSchemeRouteFromSelection, autoPlaceNewRouteStops, applyAnchoredSchemeLayout, currentMetroKey: metroCurrentKey, renderAddRoutePicker, renderRemoveRoutePicker, availableAddRouteRows, selectionRouteEntries, missingStopEntries, renderMissingStopsShelf, placeMissingStop };
 
 }
@@ -6608,7 +8463,7 @@ function controlsHtml() {
 
     <div id="schemeThermoRow" class="scheme-field"><span class="scheme-field-label">Route</span>
 
-      <select id="schemeThermoSel" aria-label="Thermometer route"></select>
+      <div class="route-select-line"><select id="schemeThermoSel" aria-label="Thermometer route"></select><span id="schemeThermoMode" class="route-select-mode" hidden></span></div>
 
       <label><input type="checkbox" id="schemeCollapse" checked> Collapse same-place stops, line limited to end stops</label>
 
@@ -6996,11 +8851,114 @@ function editorLineStyleRowsHtml() {
         const color = normalizeRouteColor(r.color) || '0d6efd';
         const picked = S.colorFocusKey === r.key ? ' is-color-target' : '';
         return `<div class="scheme-route-row${picked}" data-editor-route-row="${esc(r.key)}">`
-            + `<span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b></span>`
+            + `<span class="scheme-route-name"><b>${esc(r.op)} · ${esc(r.name)}</b>${modePillHtml(r.route && r.route.mode)}</span>`
             + `<label class="scheme-route-color-label"><span>${esc(t('ui.schemes.color'))}</span>`
             + `<input type="color" data-scheme-color="${esc(r.key)}" value="#${esc(color)}" aria-label="${esc(t('ui.schemes.routeColorAria', { name: r.name }))}"${locked}></label>`
             + `${routeStyleControlHtml(r)}</div>`;
     }).join('');
+}
+
+function editorRouteFilterValue() {
+    return (document.getElementById('schemeEditorRouteFilter')?.value || '').trim().toLowerCase();
+}
+
+function editorRouteMatchesFilter(r, filter) {
+    if (!filter) return true;
+    return [r.op, r.name, r.key, r.route?.number, r.route?.name]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(filter));
+}
+
+function renderEditorRouteChecklist() {
+    const row = document.getElementById('schemeEditorRoutesRow');
+    const item = openSchemeItem();
+    const show = !!item && S.mode !== 'thermometer';
+    if (row) row.hidden = !show;
+    const host = document.getElementById('schemeEditorRouteList');
+    const countEl = document.getElementById('schemeEditorRouteCount');
+    if (!show) {
+        if (host) host.innerHTML = '';
+        if (countEl) countEl.textContent = '';
+        return;
+    }
+    const filter = editorRouteFilterValue();
+    const selectedRefs = Array.isArray(item.routeRefs) ? item.routeRefs : [];
+    const selectedUids = new Set(selectedRefs.map((ref) => String((ref && ref.uid) || '')).filter(Boolean));
+    const selectedKeys = new Set(selectedRefs.map((ref) => routeKeyForSchemeRef(ref)).filter(Boolean));
+    const rows = allRouteRows();
+    const missingAll = selectionRouteEntries().filter((entry) => entry.missing);
+    const live = rows.filter((r) => editorRouteMatchesFilter(r, filter));
+    const missing = missingAll.filter((entry) => !filter || [entry.op, entry.name, entry.key, entry.uid]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(filter)));
+    if (countEl) {
+        const total = rows.length + missingAll.length;
+        countEl.textContent = `${selectedRefs.length} of ${total} selected`
+            + (filter ? ` · ${live.length + missing.length} shown` : '');
+    }
+    if (!host) return;
+    const disabled = canEditScheme() ? '' : ' disabled';
+    const liveHtml = live.map((r) => {
+        const ref = routeRefFor(r.op, r.name, r.route);
+        const checked = selectedUids.has(ref.uid) || selectedKeys.has(r.key);
+        const color = normalizeRouteColor(r.color) || '0d6efd';
+        return `<div class="scheme-route-row" data-editor-route-row="${esc(r.key)}">`
+            + `<span class="scheme-route-swatch" style="background:#${esc(color)}" aria-hidden="true"></span>`
+            + `<label class="scheme-route-name"><input type="checkbox" data-scheme-editor-route="${esc(r.key)}"${checked ? ' checked' : ''}${disabled} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b>${modePillHtml(r.route && r.route.mode)}</label></div>`;
+    }).join('');
+    const missingHtml = missing.map((entry) => {
+        const label = t('ui.schemes.missingRouteOption', { name: entry.op ? `${entry.op} · ${entry.name}` : entry.name });
+        return `<div class="scheme-route-row is-missing" data-editor-route-missing-row="${esc(entry.uid)}">`
+            + `<label class="scheme-route-name"><input type="checkbox" data-scheme-editor-route-missing="${esc(entry.uid)}" checked${disabled} aria-label="${esc(label)}"> ${esc(label)}</label></div>`;
+    }).join('');
+    host.innerHTML = liveHtml + missingHtml || '<div class="scheme-note">No routes match.</div>';
+}
+
+function selectAllEditorRoutes() {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item) return false;
+    const filter = editorRouteFilterValue();
+    const addKeys = allRouteRows().filter((r) => editorRouteMatchesFilter(r, filter)).map((r) => r.key);
+    const result = applySchemeRouteSelection({ addKeys, renderNow: true });
+    if (!result.ok) return false;
+    const count = result.added.length;
+    if (count === 1) setStatus(t('ui.schemes.statusRouteAdded', { name: result.added[0].ref.name }));
+    else setStatus(t('ui.schemes.statusRoutesAdded', { count }));
+    return true;
+}
+
+function clearEditorRoutes() {
+    if (!canEditScheme()) return false;
+    const item = openSchemeItem();
+    if (!item) return false;
+    const filter = editorRouteFilterValue();
+    const liveKeys = new Set(allRouteRows().filter((r) => editorRouteMatchesFilter(r, filter)).map((r) => r.key));
+    const removeTargets = [];
+    let missingCount = 0;
+    for (const ref of Array.isArray(item.routeRefs) ? item.routeRefs : []) {
+        if (!ref || !ref.uid) continue;
+        const key = routeKeyForSchemeRef(ref);
+        if (key) {
+            if (liveKeys.has(key)) removeTargets.push(ref.uid);
+            continue;
+        }
+        const label = [ref.op, ref.name, ref.key].filter(Boolean).join(' ').toLowerCase();
+        if (!filter || label.includes(filter)) {
+            removeTargets.push(ref.uid);
+            missingCount += 1;
+        }
+    }
+    if (!removeTargets.length) return false;
+    if (missingCount && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        if (!window.confirm(t('ui.schemes.removeMissingWarn'))) return false;
+    }
+    const result = applySchemeRouteSelection({ removeTargets, renderNow: true });
+    if (!result.ok) return false;
+    const count = result.removed.length;
+    if (count === 1) setStatus(t('ui.schemes.statusRouteRemoved', { name: result.removed[0].name }));
+    else setStatus(t('ui.schemes.statusRoutesRemoved', { count }));
+    return true;
 }
 
 function routeFilterValue() {
@@ -7039,7 +8997,7 @@ function routeRowHtml(r, destByKey) {
       <div class="scheme-route-row${expanded ? ' is-expanded' : ''}" data-scheme-route-row="${esc(r.key)}">
         <span class="scheme-route-swatch" style="background:#${esc(color)}" aria-hidden="true"></span>
         <div class="scheme-route-summary">
-          <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b></label>
+          <label class="scheme-route-name"><input type="checkbox" data-scheme-route="${esc(r.key)}"${S.checked.has(r.key) ? ' checked' : ''} aria-label="Select ${esc(r.op)} · ${esc(r.name)}"> ${esc(r.op)} · <b>${esc(r.name)}</b>${modePillHtml(r.route && r.route.mode)}</label>
           ${destByKey[r.key] ? `<span class="scheme-dest">→ ${esc(destByKey[r.key])}</span>` : ''}
         </div>
         <span class="scheme-route-style-label">${esc(styleLabel)}${perSegment ? ' · split' : ''}</span>
@@ -7101,6 +9059,7 @@ function renderRouteChecklists() {
 
     const editorList = document.getElementById('schemeEditorLineStyleList');
     if (editorList) editorList.innerHTML = editorLineStyleRowsHtml();
+    renderEditorRouteChecklist();
     syncLineStyleLabels();
 
 }
@@ -7151,9 +9110,13 @@ function renderThermoOptions() {
 
     }
 
-    sel.innerHTML = rows.map((r) => `<option value="${esc(r.key)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`).join('');
+    sel.innerHTML = rows.map((r) => {
+        const mode = normalizeMode(r.route && r.route.mode);
+        return `<option value="${esc(r.key)}" data-mode="${esc(mode)}"${r.key === S.thermoKey ? ' selected' : ''}>${esc(r.op)} · ${esc(r.name)}</option>`;
+    }).join('');
 
     if (S.thermoKey) sel.value = S.thermoKey;
+    bindRouteSelectModePill(sel, document.getElementById('schemeThermoMode'));
 
 }
 

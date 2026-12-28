@@ -124,13 +124,13 @@ if (typeof window !== 'undefined') {
     // with the app. Reads the current workspace, says plainly which of the two forms is on and
     // whether its peak came from an observation or from a placeholder.
     window.calibrationCheck = async ({ tolerancePct = 15 } = {}) => {
-        const [{ state }, { computePlaces }, { getDemandPlaceOD, getDeterrence }] = await Promise.all([
+        const [{ state }, { computePlaces }, { ensureDemandPlaceODAsync, getDeterrence }] = await Promise.all([
             import('./state.js'),
             import('./places.js'),
             import('./demandwiring.js')
         ]);
         const places = computePlaces();
-        const wiring = getDemandPlaceOD({ places });
+        const wiring = await ensureDemandPlaceODAsync({ places });
         const constants = state.modelConstants || {};
         const report = calibrationReport({
             wiring,
