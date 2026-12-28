@@ -226,11 +226,12 @@ window.importWorkspace = function(e) {
     const reader = new FileReader();
     reader.onload = async (event) => {
         try {
-            const parsed = migrateWorkspacePayload(JSON.parse(event.target.result));
+            const rawParsed = JSON.parse(event.target.result);
+            const incomingSchema = Number(rawParsed?.schemaVersion) || 1;
+            const parsed = migrateWorkspacePayload(rawParsed);
             if (!parsed.stopDatabase || !parsed.operators) throw new Error("Invalid workspace JSON format.");
             if (!confirm(t('ui.alert.importConfirm'))) return;
 
-            const incomingSchema = parsed.schemaVersion || 1;
             if (incomingSchema > SCHEMA_VERSION) {
                 console.warn(`Import: file schema v${incomingSchema} is newer than this app (v${SCHEMA_VERSION}). Loading anyway — some features may not work.`);
             }
@@ -370,7 +371,12 @@ window.importWorkspace = function(e) {
 
             try { await computeEffectiveGrids(); } catch (err) { console.warn("Post-import computeEffectiveGrids failed:", err); }
 
-            saveState(true);
+            // Wait for the migrated payload to reach storage before reporting success. A
+            // fire-and-forget save could still be pending when the user closes the page.
+            if (incomingSchema < SCHEMA_VERSION) {
+                console.log(`Import: migrated workspace schema v${incomingSchema} -> v${SCHEMA_VERSION}. Saving...`);
+            }
+            await saveState(true, { immediate: true });
             window.updateUI();
             updateAllLayerVisibilities();
             syncSlidersToDOM();

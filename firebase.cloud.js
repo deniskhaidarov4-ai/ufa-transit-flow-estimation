@@ -527,9 +527,10 @@ export function setupRealtimeListener() {
                     try { await computeEffectiveGrids(); } catch (e) { console.warn("Post-hydration computeEffectiveGrids failed:", e); }
                     if (myGen !== _hydrationGeneration) return;
 
-                    if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0) {
+                    if (result.hasCorruptedStops || result.migratedPaths || result.migratedCount > 0 || result.schemaMigrated) {
                         if (result.hasCorruptedStops) console.warn(`Cleaned corrupted stops from memory. Saving to DB...`);
                         if (result.migratedCount > 0) console.log(`Migrated ${result.migratedCount} stop(s) to 8-category schema. Saving to DB...`);
+                        if (result.schemaMigrated) console.log(`Migrated workspace schema v${result.incomingSchema} -> v${SCHEMA_VERSION}. Saving to DB...`);
                         saveState();
                     }
 

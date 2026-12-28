@@ -397,7 +397,7 @@ async function hydrateFromStore() {
         if (pendingRules) parsed.dutyRules = pendingRules;
         pendingSchemes = readPendingSchemes(WS_ID);
         if (pendingSchemes) parsed.schemes = pendingSchemes;
-        applyHydratedWorkspace(parsed);
+        const hydrateResult = applyHydratedWorkspace(parsed);
         state.isHydrated = false;
 
         await waitForGrids();
@@ -411,6 +411,11 @@ async function hydrateFromStore() {
         window.updateUI?.();
         updateAllLayerVisibilities();
         window.dispatchEvent(new Event('stateUpdated'));
+
+        if (hydrateResult.schemaMigrated || hydrateResult.hasCorruptedStops || hydrateResult.migratedPaths || hydrateResult.migratedCount > 0) {
+            if (hydrateResult.schemaMigrated) console.log(`[dev] migrated workspace schema v${hydrateResult.incomingSchema} -> v${SCHEMA_VERSION}. Saving...`);
+            saveState();
+        }
 
         setTimeout(() => {
             if (state.activeRouteName && state.activeOperatorName) window.updateRoutePaths?.();

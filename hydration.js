@@ -1,4 +1,4 @@
-import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale, normalizeTripPenalty } from './state.js';
+import { state, SCHEMA_VERSION, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale, normalizeTripPenalty } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
@@ -110,6 +110,7 @@ export async function runBeta0MigrationIfNeeded() {
 }
 
 export function applyHydratedWorkspace(parsed) {
+    const incomingSchema = Number(parsed?.schemaVersion) || 1;
     parsed = migrateWorkspacePayload(parsed);
     if (parsed.operators) {
         for (let op in parsed.operators) {
@@ -298,6 +299,10 @@ export function applyHydratedWorkspace(parsed) {
     return {
         hasCorruptedStops: migrationResult.corrupted > 0,
         migratedCount: migrationResult.migrated,
-        migratedPaths
+        migratedPaths,
+        // True when an older payload was migrated. Callers that own storage save it
+        // back, so the next load does not migrate the same old document again.
+        schemaMigrated: incomingSchema < SCHEMA_VERSION,
+        incomingSchema
     };
 }
