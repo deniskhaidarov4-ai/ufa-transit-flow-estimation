@@ -282,6 +282,10 @@ function largestRemainderRound(floatMap, target) {
 // accepts riders can itself become full; the loop stops when no new refusal appears, when no
 // candidate has room, or at the explicit cap. It never invents walking or a transfer.
 const REASSIGNMENT_MAX_ITERATIONS = 12;
+// Minutes of route-choice penalty at a bus that is exactly full. The penalty grows with the square
+// of the load ratio, so light buses are barely affected and overcrowded routes lose riders.
+export const CROWDING_WEIGHT_MIN = 4;
+export const CROWDING_MAX_ITERATIONS = 3;
 
 function flattenAlloc(entry) {
     const flat = {};
@@ -433,14 +437,14 @@ function pairFree(built, legIndex, so, sd, afterMinute = null, soPos = null, sdP
     return entry.untimed + (entry.prefix[entry.minutes.length] - entry.prefix[lo]);
 }
 
-function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false }) {
+function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null }) {
     const pending = new Map();
     const rejected = new Map();
     const changed = new Set();
-    // One solve owns one static cache: profile, track, expanded departures and stop clocks are
-    // rebuilt once per route instead of once per reassignment round. Loads still rebuild when a
-    // route's cells change.
-    const routeStaticCache = new Map();
+    // One static cache serves every solve of a computeAllAllocations() call (dwell and crowding
+    // passes included): profile, track, expanded departures and stop clocks are rebuilt once per
+    // route. Loads still rebuild when a route's cells change.
+    const routeStaticCache = staticCache instanceof Map ? staticCache : new Map();
     let cache = new Map();
     // Riders added to a route since its capacity loads were last built. A placement updates the
     // route's cells at once but leaves the full perDepartureLoads rebuild until the next query
@@ -502,17 +506,19 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
 
     // One origin is one (route, leg, stop) refusal. JSON keeps arbitrary route names safe: the key is
     // parsed only when the UI asks for rows, never used as a display label.
-    function originKey(routeKey, legIndex, stopId) {
-        return JSON.stringify([routeKey, Number(legIndex), String(stopId)]);
+    function originKey(routeKey, legIndex, stopId, stopPosition = null) {
+        return JSON.stringify([routeKey, Number(legIndex), String(stopId), Number.isInteger(stopPosition) ? stopPosition : null]);
     }
 
     function originMapToRows(map) {
         const rows = [];
         for (const [key, count] of map) {
             if (!(count > 1e-9)) continue;
-            let routeKey, legIndex, stopId;
-            try { [routeKey, legIndex, stopId] = JSON.parse(key); } catch (_) { continue; }
-            rows.push({ routeKey, legIndex, stopId: String(stopId), count });
+            let routeKey, legIndex, stopId, stopPosition;
+            try { [routeKey, legIndex, stopId, stopPosition] = JSON.parse(key); } catch (_) { continue; }
+            const row = { routeKey, legIndex, stopId: String(stopId), count };
+            if (Number.isInteger(stopPosition)) row.stopPosition = stopPosition;
+            rows.push(row);
         }
         return rows.sort((a, b) => b.count - a.count);
     }
@@ -671,7 +677,7 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
                 // leaving in the same minute is already gone.
                 const since = Number.isFinite(item.sinceMinute) ? item.sinceMinute : lastClockForStop(built, item.legIndex, item.stopId, item.stopPosition);
                 const afterMinute = since == null ? null : since + 1e-6;
-                const origin = originKey(routeKey, item.legIndex, item.stopId);
+                const origin = originKey(routeKey, item.legIndex, item.stopId, item.stopPosition);
                 let remaining = Number(item.count) || 0;
                 if (remaining > 1e-9 && transferIndex.size) {
                     const records = transferIndex.get(`${routeKey}|${item.legIndex}|${Number.isInteger(item.stopPosition) ? item.stopPosition : item.stopId}`) || [];
@@ -743,6 +749,51 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
         capacityTotalCache.set(loads, total);
         return total;
     };
+    // Peak spill extraction can leave a small weighted tail above the physical route ceiling (a
+    // departure choice weight that sits between two runs). Trim that tail so the route never reports
+    // more boardings than seats across its legs; the trimmed riders go back to the pending queue.
+    const trimRouteToCeiling = (routeKey) => {
+        const entry = perRoute[routeKey];
+        if (!entry) return;
+        const built = builtFor(routeKey);
+        const ceiling = routeCapacityTotal(built);
+        if (!(ceiling > 0)) return;
+        let over = (Number(entry.totalBoardingsFloat) || 0) - ceiling;
+        if (!(over > 1e-7)) return;
+        // entry.legs is the shape with leg.index and the full stopSequence (repeated visits kept),
+        // which is what removeOrigin() and visitCells are keyed by. Route structs carry the deduped
+        // stops only, so reading those here would find no visit rows and trim nothing.
+        for (const leg of entry.legs || []) {
+            if (!(over > 1e-7)) break;
+            const visitLeg = entry.visitCells && entry.visitCells[leg.index];
+            if (!visitLeg) continue;
+            const sequence = Array.isArray(leg.stopSequence) && leg.stopSequence.length
+                ? leg.stopSequence : (leg.stopIds || []);
+            for (let pos = 0; pos < sequence.length && over > 1e-7; pos++) {
+                const row = visitLeg[pos];
+                if (!row) continue;
+                let total = 0;
+                for (const sdPos in row) {
+                    if (Number(sdPos) > pos) total += Number(row[sdPos]) || 0;
+                }
+                if (!(total > 1e-7)) continue;
+                const stopId = sequence[pos];
+                const result = removeOrigin(routeKey, entry, leg, stopId, Math.min(over, total), pos);
+                if (!(result.removed > 1e-7)) continue;
+                // The cells changed: rebuild totals and drop the stale capacity cache like any
+                // other removal, or the route reports more boardings than its ceiling forever.
+                changed.add(routeKey);
+                const origin = originKey(routeKey, leg.index, stopId, pos);
+                for (const [pair, value] of result.byPair) {
+                    const at = pair.indexOf('||');
+                    addPending(routeKey, pair.slice(0, at), pair.slice(at + 2), value, null, origin);
+                }
+                over -= result.removed;
+            }
+        }
+    };
+    for (const routeKey in perRoute) trimRouteToCeiling(routeKey);
+    rebuildChanged();
     let stalled = false;
     while (pending.size && iterations < maxIterations) {
         iterations += 1;
@@ -754,8 +805,8 @@ function constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOf
 
         const routeRoomFor = (routeKey, built) => {
             const capacityTotal = routeCapacityTotal(built);
-            return Math.max(0, capacityTotal - perRoute[routeKey].totalBoardings
-                - (addedByRoute.get(routeKey) || 0));
+            const used = Math.max(perRoute[routeKey].totalBoardings, perRoute[routeKey].totalBoardingsFloat || 0);
+            return Math.max(0, capacityTotal - used - (addedByRoute.get(routeKey) || 0));
         };
 
         // `enough`, when given, lets a dirty route skip its rebuild: return `enough` only when
@@ -1131,12 +1182,11 @@ export function setPeriod(id) {
 }
 
 export function computeAllAllocations(matrixOverride = null, options = {}) {
-    // Two passes, and the reason is the model, not convenience: dwell depends on how many people
-    // board, and boarding depends on journey times, which now include dwell. Pass one solves with
-    // the flat per-hop constant the model used before, pass two re-solves with dwell computed from
-    // pass one's own stop counts. One refinement, not an iteration: the feedback (more riders ->
-    // longer dwell -> fewer riders) is self-limiting, and pretending it converges by looping would
-    // hide a non-convergence nobody measured.
+    // Dwell feedback: dwell depends on how many people board, and boarding depends on journey
+    // times, which include dwell. Pass one solves with the flat per-hop constant; each later pass
+    // re-solves with the dwell map computed from the previous stop counts. The loop stops when the
+    // map stops moving within the tolerance, or at the pass cap, and reports both the residual and
+    // whether it converged instead of assuming it did.
     // A period is applied here, once, so every caller that asks for "the allocation" gets the
     // slice the app is showing. An explicit matrix always wins, and `ignorePeriod` is for the
     // callers that must always describe the whole day (the period report itself).
@@ -1150,17 +1200,159 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
         }
     }
 
+    // One route-static cache (profile, track, departures) for every solve in this call, so the
+    // dwell and crowding passes do not rebuild each route's geometry and timetable from scratch.
+    options = { ...options, staticCache: options.staticCache instanceof Map ? options.staticCache : new Map() };
+    const feedbackStaticCache = options.staticCache;
+    const maxDiff = (a, b) => {
+        let diff = 0;
+        const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+        for (const key of keys) {
+            const d = Math.abs((Number(a && a[key]) || 0) - (Number(b && b[key]) || 0));
+            if (d > diff) diff = d;
+        }
+        return diff;
+    };
+    let current;
+    let dwellMap = null;
+    let dwellReport;
     if (options.skipDwell) {
-        const single = solveAllocations(matrixOverride, options);
-        return { ...single, dwell: { applied: false, reason: 'skipped' } };
+        current = solveAllocations(matrixOverride, options);
+        dwellReport = { applied: false, reason: 'skipped', converged: true, passes: 1 };
+    } else {
+        const maxPasses = Math.max(2, Math.floor(Number(options.dwellMaxPasses) > 0 ? Number(options.dwellMaxPasses) : 4));
+        const tolerance = Number.isFinite(Number(options.dwellToleranceMin))
+            ? Math.max(0, Number(options.dwellToleranceMin))
+            : 0.05;
+        let lastBuilt = null;
+        let passes = 1;
+        let converged = false;
+        let maxChange = null;
+        current = solveAllocations(matrixOverride, options);
+        for (let pass = 1; pass < maxPasses; pass++) {
+            const built = buildDwellMap(current, options);
+            if (!built.map) {
+                lastBuilt = built;
+                converged = true;
+                break;
+            }
+            const change = dwellMap ? maxDiff(built.map, dwellMap) : null;
+            if (change !== null && change <= tolerance) {
+                lastBuilt = built;
+                maxChange = change;
+                converged = true;
+                break;
+            }
+            dwellMap = built.map;
+            lastBuilt = built;
+            current = solveAllocations(matrixOverride, { ...options, dwellMap });
+            passes++;
+        }
+        if (!converged && lastBuilt && lastBuilt.map) {
+            const check = buildDwellMap(current, options);
+            if (check.map) {
+                lastBuilt = check;
+                maxChange = maxDiff(check.map, dwellMap || {});
+                converged = maxChange <= tolerance;
+            } else {
+                converged = true;
+                maxChange = 0;
+            }
+        }
+        const report = lastBuilt ? { ...lastBuilt.report } : { applied: false, reason: 'no dwell map' };
+        dwellReport = {
+            ...report,
+            passes,
+            maxPasses,
+            converged,
+            maxChangeMinutes: maxChange == null ? 0 : maxChange,
+            toleranceMinutes: tolerance
+        };
     }
 
-    const first = solveAllocations(matrixOverride, options);
-    const built = buildDwellMap(first, options);
-    if (!built.map) return { ...first, dwell: built.report };
+    // Crowding feedback: a crowded route pays extra minutes in the next route-choice pass. The
+    // loop is capped and reports whether the penalties settled, so a planner can see the result
+    // rather than assume convergence.
+    const crowdingWeight = Number.isFinite(Number(options.crowdingWeightMin))
+        ? Math.max(0, Number(options.crowdingWeightMin))
+        : CROWDING_WEIGHT_MIN;
+    const crowdingMax = Math.max(0, Math.floor(Number(options.crowdingMaxIterations) >= 0
+        ? Number(options.crowdingMaxIterations) : CROWDING_MAX_ITERATIONS));
+    const crowdingOff = options.crowding === false || options.constraints === false || !(crowdingWeight > 0) || crowdingMax === 0;
+    let crowdingReport = { applied: false, reason: crowdingOff ? 'off' : 'no cap iterations', weightMin: crowdingWeight, iterations: 0, converged: true, maxChangeMinutes: 0, penalties: {} };
+    if (!crowdingOff) {
+        const tolerance = Number.isFinite(Number(options.crowdingToleranceMin))
+            ? Math.max(0, Number(options.crowdingToleranceMin)) : 0.05;
+        let used = {};
+        let iterations = 0;
+        let converged = false;
+        let maxChange = null;
+        for (let i = 0; i < crowdingMax; i++) {
+            const next = routeCrowdingPenalties(current, crowdingWeight, feedbackStaticCache);
+            const change = maxDiff(next, used);
+            if (change <= tolerance) {
+                converged = true;
+                maxChange = change;
+                break;
+            }
+            used = next;
+            current = solveAllocations(matrixOverride, {
+                ...options, dwellMap, crowdingPenalties: used
+            });
+            iterations++;
+        }
+        if (!converged) {
+            const check = routeCrowdingPenalties(current, crowdingWeight, feedbackStaticCache);
+            maxChange = maxDiff(check, used);
+            converged = maxChange <= tolerance;
+        }
+        let maxPenalty = 0;
+        for (const key in used) if ((Number(used[key]) || 0) > maxPenalty) maxPenalty = Number(used[key]);
+        crowdingReport = {
+            applied: true,
+            weightMin: crowdingWeight,
+            iterations,
+            maxIterations: crowdingMax,
+            converged,
+            maxChangeMinutes: maxChange == null ? 0 : maxChange,
+            toleranceMinutes: tolerance,
+            maxPenaltyMinutes: maxPenalty,
+            penalties: used
+        };
+    }
+    return { ...current, dwell: dwellReport, crowding: crowdingReport };
+}
 
-    const second = solveAllocations(matrixOverride, { ...options, dwellMap: built.map });
-    return { ...second, dwell: built.report };
+// Peak load over capacity on each current route, turned into route-choice minutes. Routes with no
+// service or no vehicle are skipped: they already have no finite wait or unknown capacity.
+function routeCrowdingPenalties(result, weightMin, staticCache = null) {
+    const out = {};
+    if (!(weightMin > 0) || !result || !result.perRoute) return out;
+    for (const routeKey in result.perRoute) {
+        const entry = result.perRoute[routeKey];
+        if (!entry || entry.category !== 'current') continue;
+        const at = routeKey.indexOf('||');
+        if (at < 0) continue;
+        const opKey = routeKey.slice(0, at);
+        const rteKey = routeKey.slice(at + 2);
+        let built;
+        try {
+            built = buildRouteCapacity(opKey, rteKey, entry, { loadsOnly: true, staticCache });
+        } catch (_) { built = null; }
+        if (!built || !built.available || !built.loads || !(built.loads.capacityPerRun > 0)) continue;
+        const cap = built.loads.capacityPerRun;
+        let peakRatio = 0;
+        for (const departure of built.loads.departures || []) {
+            for (const leg of departure.legs || []) {
+                for (const stop of leg.stops || []) {
+                    const ratio = (Number(stop.onboard) || 0) / cap;
+                    if (ratio > peakRatio) peakRatio = ratio;
+                }
+            }
+        }
+        if (peakRatio > 0) out[routeKey] = weightMin * peakRatio * peakRatio;
+    }
+    return out;
 }
 
 /**
@@ -1271,6 +1463,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     const transferActive = transferSettings.enabled === true;
     const transferLegs = [];
     const transferFlows = transferActive ? [] : null;
+    const transferStats = { edgeCapHits: 0, labelCapHits: 0, optionCapHits: 0 };
     const stopCoords = {};
     if (transferActive) {
         for (const id in state.stopDatabase) {
@@ -1286,6 +1479,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // Second pass: a map of computed per-stop dwell minutes. Absent on the first pass, where every
     // hop keeps the flat constant, which is what the model did before dwell was modelled.
     const dwellMap = options.dwellMap || null;
+    const crowdingPenalties = options.crowdingPenalties || null;
 
     for (const op in state.operators) {
         for (const rte in state.operators[op].routes) {
@@ -1541,6 +1735,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                             routeKey, legIndex: leg.legIndex,
                             T: entryT,
                             waitPenalty: entryWait,
+                            crowdingPenalty: crowdingPenalties ? Math.max(0, Number(crowdingPenalties[routeKey]) || 0) : 0,
                             // The route's span flag must travel WITH the competitor: the
                             // distribution below runs after the route loop has ended, so a local
                             // there would be out of scope (and threw "spanActive is not defined",
@@ -1583,17 +1778,26 @@ function solveAllocations(matrixOverride = null, options = {}) {
             placeOfStop,
             stopCoords,
             demandOD,
-            maxTransfers: MAX_TRANSFERS
+            maxTransfers: MAX_TRANSFERS,
+            stats: transferStats
         });
         for (const pk in transferByPair) {
             if (!pairCompetitors[pk]) pairCompetitors[pk] = [];
             for (const option of transferByPair[pk]) {
+                let crowdingPenalty = 0;
+                if (crowdingPenalties) {
+                    for (const leg of option.legs || []) {
+                        const value = Math.max(0, Number(crowdingPenalties[leg.routeKey]) || 0);
+                        if (value > crowdingPenalty) crowdingPenalty = value;
+                    }
+                }
                 pairCompetitors[pk].push({
                     transfer: true,
                     routeKey: option.legs[0].routeKey,
                     legIndex: option.legs[0].legIndex,
                     T: option.cost,
                     waitPenalty: 0,
+                    crowdingPenalty,
                     pairs: null,
                     legs: option.legs,
                     transfers: option.transfers
@@ -1630,7 +1834,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                 continue;
             }
 
-            const probs = logitShares(competitors.map(c => c.T + c.waitPenalty), beta);
+            const probs = logitShares(competitors.map(c => c.T + c.waitPenalty + (Number(c.crowdingPenalty) || 0)), beta);
 
             for (let k = 0; k < competitors.length; k++) {
                 const c = competitors[k];
@@ -1810,13 +2014,18 @@ function solveAllocations(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations })
+        ? constrainAllocations({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
             rejectedByPair: {}, rejectedPairs: 0, unresolved: 0, unresolvedByPair: {},
             reassignmentByStop: [], rejectionByStop: [], unattributed: 0 };
     const unresolved = Math.max(0, Number(constraints.unresolved) || 0);
     const servedAfterCapacity = Math.max(0, totalServed - constraints.rejected - unresolved);
-    const transferReport = { enabled: transferActive, maxTransfers: MAX_TRANSFERS, walkSpeedKmH: WALK_SPEED_KMH, walkDetourFactor: WALK_DETOUR_FACTOR, passengers: 0, boardings: 0, byTransfers: { 1: 0, 2: 0 } };
+    const transferReport = {
+        enabled: transferActive, maxTransfers: MAX_TRANSFERS,
+        walkSpeedKmH: WALK_SPEED_KMH, walkDetourFactor: WALK_DETOUR_FACTOR,
+        passengers: 0, boardings: 0, byTransfers: { 1: 0, 2: 0 },
+        search: { ...transferStats, truncated: (transferStats.edgeCapHits + transferStats.labelCapHits + transferStats.optionCapHits) > 0 }
+    };
     if (transferActive) {
         for (const record of transferFlows || []) {
             const amount = Math.max(0, Number(record.amount) || 0);
@@ -1837,6 +2046,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
             totalRawAll, totalServed: servedAfterCapacity, totalUnserved,
             transferPassengers: transferReport.passengers,
             transferBoardings: transferReport.boardings,
+            transferSearch: transferReport.search,
             rejected: constraints.rejected,
             rejectedByPair: constraints.rejectedByPair,
             rejectedPairs: constraints.rejectedPairs,

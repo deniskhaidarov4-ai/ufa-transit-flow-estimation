@@ -218,6 +218,21 @@ export function defaultModelConstants() {
     return { speedKmH: 18.0, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
 }
 
+// Trip penalty: the short-trip ramp (minKm/fullKm) and the separate place-clustering radius
+// (placeKm). A workspace saved before placeKm existed keeps its old clustering radius: it copied
+// its minKm. Every load path uses this so an imported old file cannot silently tie the place
+// radius back to a later minKm edit.
+export function normalizeTripPenalty(raw) {
+    const next = { ...(raw && typeof raw === 'object' ? raw : {}) };
+    const minKm = Number(next.minKm);
+    next.minKm = Number.isFinite(minKm) && minKm >= 0 ? minKm : 0.4;
+    const fullKm = Number(next.fullKm);
+    next.fullKm = Number.isFinite(fullKm) && fullKm > 0 ? fullKm : 1.0;
+    const placeKm = Number(next.placeKm);
+    next.placeKm = Number.isFinite(placeKm) && placeKm >= 0 ? placeKm : next.minKm;
+    return next;
+}
+
 // v6: how many non-residential people one unit of building of a given category
 // accounts for. Eight divisors, not one: a person in a factory catchment implies a
 // different amount of destination attraction than the same person in an office
@@ -341,7 +356,7 @@ export const state = {
     _cloudStopCount: 0,
     _chunkCount: 0,  // stored chunk count of the loaded workspace (0 = single document)
     sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
-    tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+    tripPenalty: { minKm: 0.4, fullKm: 1.0, placeKm: 0.4 },
     modelConstants: defaultModelConstants(),
     weights: { office: 3.5, retail: 2.0, factory: 2.0, health: 3.0, edu: 4.0, park: 1.0, culture: 2.0, transport: 5.0 },
     // v6: eight divisors, one per POI category (was a single global 200 before v6).

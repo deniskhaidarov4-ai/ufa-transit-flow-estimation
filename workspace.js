@@ -1,4 +1,4 @@
-import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence } from './state.js';
+import { state, SCHEMA_VERSION, defaultGhostPopScale, normalizeGhostPopScale, defaultModelConstants, defaultDeterrence, normalizeTripPenalty } from './state.js';
 import { t } from './i18n.js';
 import { defaultOperatingModel, applyPersistedOperatingModel } from './operatingModel.js';
 import { saveState, buildWorkspacePayload, migrateStopDatabase, getWorkspaceDoc, setWorkspaceDoc, deleteWorkspaceDoc, writeWorkspacePayload, backendName } from './firebase.js';
@@ -45,7 +45,7 @@ function blankWorkspacePayload(name, currentUserEmail) {
         globalColorMode: 'flow',
         showCatchment: false,
         sliders: { b0: 1.5, b1: 1.0, b2: 1.3 },
-        tripPenalty: { minKm: 0.4, fullKm: 1.0 },
+        tripPenalty: { minKm: 0.4, fullKm: 1.0, placeKm: 0.4 },
         modelConstants: defaultModelConstants(),
         // v15: a blank workspace pins the shipped decay form; the peak stays anchored to whatever
         // trip length is entered later (null = follow the measurement, else the 15-minute default).
@@ -269,7 +269,7 @@ window.importWorkspace = function(e) {
             state.schemes = normalizeSchemeLibrary(parsed.schemes);
             clearPendingSchemes(state.activeWorkspaceId);
             state.sliders = parsed.sliders || { b0: 1.5, b1: 1.0, b2: 1.3 };
-            state.tripPenalty = parsed.tripPenalty || { minKm: 0.4, fullKm: 1.0 };
+            state.tripPenalty = normalizeTripPenalty(parsed.tripPenalty);
             state.modelConstants = parsed.modelConstants || defaultModelConstants();
             // v15: a workspace that carries its own decay wins over the session setting; an older
             // file has no opinion and leaves whatever is active in place.

@@ -77,7 +77,8 @@ export function buildTransferOptions({
     demandOD = {},
     maxTransfers = MAX_TRANSFERS,
     walkSpeedKmH = WALK_SPEED_KMH,
-    maxOptionsPerPair = MAX_TRANSFER_OPTIONS_PER_PAIR
+    maxOptionsPerPair = MAX_TRANSFER_OPTIONS_PER_PAIR,
+    stats = null
 } = {}) {
     const transferLimit = Math.min(MAX_TRANSFERS, Math.max(0, Math.floor(Number(maxTransfers) || 0)));
     if (!(transferLimit > 0) || !Array.isArray(legs) || !legs.length) return {};
@@ -125,9 +126,12 @@ export function buildTransferOptions({
         for (const edge of bucket) {
             const stopKey = `${edge.so}||${edge.sd}`;
             if (seenStops.has(stopKey)) continue;
+            if (kept.length >= MAX_EDGES_PER_LEG_PLACE_PAIR) {
+                if (stats) stats.edgeCapHits = (stats.edgeCapHits || 0) + 1;
+                break;
+            }
             seenStops.add(stopKey);
             kept.push(edge);
-            if (kept.length >= MAX_EDGES_PER_LEG_PLACE_PAIR) break;
         }
         for (const edge of kept) {
             if (!edgesFromPlace.has(edge.fromPlace)) edgesFromPlace.set(edge.fromPlace, []);
@@ -204,9 +208,12 @@ export function buildTransferOptions({
                 const seen = new Set();
                 for (const label of list) {
                     if (seen.has(label.signature)) continue;
+                    if (kept.length >= MAX_LABELS_PER_PLACE) {
+                        if (stats) stats.labelCapHits = (stats.labelCapHits || 0) + 1;
+                        break;
+                    }
                     seen.add(label.signature);
                     kept.push(label);
-                    if (kept.length >= MAX_LABELS_PER_PLACE) break;
                 }
                 next.set(place, kept);
                 if (rideCount >= 2 && destinations.has(place)) {
@@ -225,10 +232,13 @@ export function buildTransferOptions({
         const seen = new Set();
         for (const option of list) {
             if (seen.has(option.signature)) continue;
+            if (kept.length >= maxOptionsPerPair) {
+                if (stats) stats.optionCapHits = (stats.optionCapHits || 0) + 1;
+                break;
+            }
             seen.add(option.signature);
             const { signature, ...rest } = option;
             kept.push(rest);
-            if (kept.length >= maxOptionsPerPair) break;
         }
         if (kept.length) result[key] = kept;
     }

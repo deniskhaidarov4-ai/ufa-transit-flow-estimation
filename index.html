@@ -1230,8 +1230,10 @@
                     <div class="weight-grid">
                         <span data-i18n="ui.calib.minCutoff">Min cutoff (km)</span><input type="number" id="tp_minKm" value="0.4" step="0.05" min="0">
                         <span data-i18n="ui.calib.fullDemandAt">Full demand at (km)</span><input type="number" id="tp_fullKm" value="1.0" step="0.1" min="0.05">
+                        <span data-i18n="ui.calib.placeRadius">Place radius (km)</span><input type="number" id="tp_placeKm" value="0.4" step="0.05" min="0">
                     </div>
                     <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.penaltyHint">O-D trips shorter than the cutoff carry no load; between cutoff and full demand, load ramps smoothly (smoothstep).</div>
+                    <div class="hint" style="font-size: 11px; padding: 8px;" data-i18n="ui.calib.placeRadiusHint">Stops within this radius group into one place. It is separate from the trip-length cutoff.</div>
                     <div class="weight-grid" style="margin-top: 6px;">
                         <span data-i18n="ui.calib.walkLabel">Walk to stop (km)</span><input type="number" id="model_walkAccessKm" value="" step="0.1" min="0" placeholder="follows full demand" data-i18n-placeholder="ui.calib.walkPlaceholder">
                     </div>

@@ -170,8 +170,15 @@ function judgeRow(row, route, report) {
     if (!stops.length) {
         return refuse(`${row.stopId} is not a stop the model visits on leg ${row.legIndex + 1} of that departure`);
     }
-    // An observed row names a stop, not which visit of a loop it is; join the first visit.
-    const stop = stops[0];
+    // A visit-position row names the exact loop visit. An older row has no position and joins the first.
+    let stop = stops[0];
+    if (Number.isInteger(row.stopPosition)) {
+        const atPosition = stops.find(s => s.stopPosition === row.stopPosition);
+        if (!atPosition) {
+            return refuse(`${row.stopId} is not visited at position ${row.stopPosition + 1} on leg ${row.legIndex + 1} of that departure`);
+        }
+        stop = atPosition;
+    }
 
     const vehicle = report.vehicle || null;
     const capacityKnown = report.capacityKnown !== false;
@@ -202,6 +209,7 @@ function judgeRow(row, route, report) {
             routeKey: row.routeKey,
             legIndex: row.legIndex,
             stopId: row.stopId,
+            ...(Number.isInteger(row.stopPosition) ? { stopPosition: row.stopPosition } : {}),
             departureMin: row.departureMin,
             observed,
             predicted,

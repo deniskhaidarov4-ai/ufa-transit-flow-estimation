@@ -1,4 +1,4 @@
-import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale } from './state.js';
+import { state, POI_CATEGORIES, zeroPoiFields, normalizeGhostPopScale, normalizeTripPenalty } from './state.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
@@ -195,7 +195,7 @@ export function applyHydratedWorkspace(parsed) {
     state.baselineGridOffset = parsed.baselineGridOffset || { x: 0, y: 0 };
 
     if (parsed.sliders) state.sliders = parsed.sliders;
-    if (parsed.tripPenalty) state.tripPenalty = parsed.tripPenalty;
+    if (parsed.tripPenalty) state.tripPenalty = normalizeTripPenalty(parsed.tripPenalty);
     if (parsed.modelConstants) state.modelConstants = parsed.modelConstants;
     // v15: only a workspace that carries its own decay sets it. An older payload leaves the session
     // setting (URL / remembered preference / default) in place, and the next save pins whatever was

@@ -517,6 +517,13 @@ document.getElementById('tp_minKm')?.addEventListener('change', (e) => {
     state.tripPenalty.minKm = v;
     drawAllRoutes(); recalculateModel(); saveState();
 });
+document.getElementById('tp_placeKm')?.addEventListener('change', (e) => {
+    const v = parseFloat(e.target.value);
+    const previous = Number(state.tripPenalty?.placeKm ?? state.tripPenalty?.minKm ?? 0.4);
+    if (isNaN(v) || v < 0) { e.target.value = previous; return; }
+    state.tripPenalty.placeKm = v;
+    drawAllRoutes(); recalculateModel(); saveState();
+});
 document.getElementById('tp_fullKm')?.addEventListener('change', (e) => {
     const v = parseFloat(e.target.value);
     if (isNaN(v) || v <= state.tripPenalty.minKm) { e.target.value = state.tripPenalty.fullKm; return; }

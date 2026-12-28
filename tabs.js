@@ -2799,7 +2799,7 @@ export function placeTableHtml(data) {
         const stopsTitle = `${fmtInt(stopCount)} stop${stopCount === 1 ? '' : 's'} in this place:`
             + ` ${row.stopNames.length ? row.stopNames.join(' · ') : 'none named'}.`
             + ' Membership comes from places.js computePlaces(): a stop joins the place whose spread stays'
-            + ' inside twice the trip-penalty minimum (state.tripPenalty.minKm). A geometry rule typed into'
+            + ' inside twice the place radius (state.tripPenalty.placeKm). A geometry rule typed into'
             + ' the workspace, not a measurement.';
         const tradeTitle = (row.toursOut === null || row.toursIn === null)
             ? row.toursNote
@@ -2867,7 +2867,7 @@ export function placeTableHtml(data) {
     }).join('');
 
     const note = `<b>Places</b> are the model's own clusters, not city districts: places.js groups stops`
-        + ` whose pairwise spread stays inside twice the trip-penalty minimum (state.tripPenalty.minKm, a`
+        + ` whose pairwise spread stays inside twice the place radius (state.tripPenalty.placeKm, a`
         + ` value typed in the workspace), which is why a place can group several stops or one.`
         + ` <b>Stops</b> is how many stops it groups, and <b>Routes</b> how many routes call at any of them`
         + ` (read from each route's own stop list). <b>Tours out</b> and <b>Tours in</b> are the demand`
@@ -2890,7 +2890,7 @@ export function placeTableHtml(data) {
         name: "The place as the model clusters it (places.js computePlaces / getPlaceName). The name is a"
             + ' label taken from its highest-population member stop unless a planner renamed it — not a measurement.',
         stops: 'How many stops the clustering puts in this place. Membership is a geometry rule typed into'
-            + ' the workspace (state.tripPenalty.minKm), so it is assumed by construction, not measured.',
+            + ' the workspace (state.tripPenalty.placeKm), so it is assumed by construction, not measured.',
         trade: "The demand model's per-place trade in the selected window, from placeTradeFlows() — the same"
             + ' read-out the Places popup prints. Uncalibrated: calibration is Phase 3/4.',
         routes: "How many routes call at any stop in this place, read from each route's own stop list"

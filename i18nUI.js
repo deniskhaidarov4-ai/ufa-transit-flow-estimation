@@ -1558,6 +1558,8 @@ export const UI_PAIRS = [
     ["ui.calib.walkLabel", "Walk to stop (km)", "Пешее расстояние до остановки (км)", 'markup'],
     ["ui.calib.walkPlaceholder", "follows full demand", "как полный спрос", 'markup'],
     ["ui.calib.walkHintHtml", "How far a resident will walk to reach a stop. Leave empty to follow the <b>Full demand at</b> distance above, so the reach of every stop is derived from a number you can see rather than a hidden constant. Setting it makes the choice explicit, and it travels with an export.", "Как далеко житель готов идти до остановки. Оставьте пустым, чтобы следовать расстоянию <b>«Полный спрос при»</b> выше: тогда охват каждой остановки выводится из видимого числа, а не из скрытой константы. Явное значение делает выбор открытым и сохраняется в экспорте.", 'markup'],
+    ["ui.calib.placeRadius", "Place radius (km)", "Радиус места (км)", 'markup'],
+    ["ui.calib.placeRadiusHint", "Stops within this radius group into one place. It is separate from the trip-length cutoff.", "Остановки в пределах этого радиуса объединяются в одно место. Это не зависит от отсечения длины поездки.", 'markup'],
     ["ui.calib.allocationHeading", "🎯 Allocation Sensitivity", "🎯 Чувствительность распределения", 'markup'],
     ["ui.calib.sensitivityLabel", "Sensitivity (1–10)", "Чувствительность (1–10)", 'markup'],
     ["ui.calib.allocationHint", "Higher = passengers more strongly prefer faster routes (softmax β = sensitivity × 0.03).", "Чем выше, тем сильнее пассажиры предпочитают более быстрые маршруты (softmax β = чувствительность × 0.03).", 'markup'],

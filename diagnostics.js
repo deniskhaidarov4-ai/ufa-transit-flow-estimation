@@ -381,6 +381,10 @@ function render() {
     const nonConvergedHtml = summary.reassignmentConverged === false
         ? `<div class="diag-note" style="color:#842029;background:#f8d7da;border:1px solid #f5c2c7;border-radius:5px;padding:4px 6px;"><b>Reassignment did not converge.</b> The iteration cap stopped the retry before every rider was tested; ${fmt(unresolved)} rider${unresolved === 1 ? '' : 's'} remain unresolved and are not counted as rejected.</div>`
         : '';
+    const transferSearch = summary.transferSearch || null;
+    const transferCapHtml = transferSearch && transferSearch.truncated === true
+        ? `<div class="diag-note" style="color:#664d03;background:#fff3cd;border:1px solid #ffecb5;border-radius:5px;padding:4px 6px;"><b>Transfer search stopped at a cap.</b> ${fmt(transferSearch.edgeCapHits || 0)} edge cap hit${Number(transferSearch.edgeCapHits) === 1 ? '' : 's'}, ${fmt(transferSearch.labelCapHits || 0)} label cap hit${Number(transferSearch.labelCapHits) === 1 ? '' : 's'}, ${fmt(transferSearch.optionCapHits || 0)} option cap hit${Number(transferSearch.optionCapHits) === 1 ? '' : 's'}. Some longer transfer itineraries may be missing.</div>`
+        : '';
     const rejectedTableHtml = rejectedRows
         ? `<h4 class="diag-heading">Rejected demand by place pair</h4>
            <div class="diag-table-wrap">
@@ -391,17 +395,18 @@ function render() {
            </div>
            <div class="diag-note">Riders with no route, no later departure and no same-place-pair alternative left in this period. They are counted as walking, cycling or taking a taxi; the pair is the unmet-demand signal.</div>`
         : '';
-    const rejectedHtml = nonConvergedHtml + rejectedTableHtml;
+    const rejectedHtml = nonConvergedHtml + transferCapHtml + rejectedTableHtml;
     // Wave 8 remainder: the network retry happens after the per-departure queue, so a planner
     // needs a stop-level answer beside the place-pair answer. One row per (route, leg, stop):
     // "moved" riders were carried by another same-pair route, "abandoned" had no way left.
     const stopRowsByKey = new Map();
     const addStopRows = (rows, field) => {
         for (const row of rows || []) {
-            const key = row.routeKey + '|' + row.legIndex + '|' + row.stopId;
+            const position = Number.isInteger(row.stopPosition) ? row.stopPosition : null;
+            const key = row.routeKey + '|' + row.legIndex + '|' + row.stopId + '|' + (position == null ? '' : position);
             let current = stopRowsByKey.get(key);
             if (!current) {
-                current = { routeKey: row.routeKey, legIndex: row.legIndex, stopId: row.stopId, reassigned: 0, abandoned: 0 };
+                current = { routeKey: row.routeKey, legIndex: row.legIndex, stopId: row.stopId, stopPosition: position, reassigned: 0, abandoned: 0 };
                 stopRowsByKey.set(key, current);
             }
             current[field] += Number(row.count) || 0;
@@ -414,7 +419,8 @@ function render() {
         .sort((a, b) => (b.abandoned + b.reassigned) - (a.abandoned + a.reassigned));
     const stopRowsHtml = stopRows.map(row => {
         const routeName = row.routeKey.split('||')[1] || row.routeKey;
-        const stopName = state.stopDatabase?.[row.stopId]?.name || row.stopId;
+        const baseName = state.stopDatabase?.[row.stopId]?.name || row.stopId;
+        const stopName = Number.isInteger(row.stopPosition) ? `${baseName} (visit ${row.stopPosition + 1})` : baseName;
         return `<tr>
             <td>${esc(routeName)}</td>
             <td class="diag-muted">${esc('leg ' + (Number(row.legIndex) + 1))}</td>

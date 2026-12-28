@@ -21,6 +21,7 @@ import { buildOriginTours, buildOriginWeights, streamOriginTours, resolveTripRat
 import { placePeriodShareTable, periodSignature, journeyShiftSlots, departureSlotShares } from './demandPeriods.js';
 import { anchorPeakMinutes } from './calibration.js';
 import { state } from './state.js';
+import { networkPlaceTravelTime } from './networkImpedance.js';
 
 export const DEMAND_WIRING_VERSION = 1;
 
@@ -359,7 +360,8 @@ function wireSignature(places, zones) {
     const wait = Math.max(0, Number(constants.waitTimeMin) || 0);
     const minKm = state?.tripPenalty?.minKm ?? 0.4;
     const fullKm = state?.tripPenalty?.fullKm ?? 1.0;
-    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|ramp=${minKm}:${fullKm}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}`;
+    const network = networkPlaceTravelTime(places);
+    return `v${DEMAND_WIRING_VERSION}|rate=${getDemandRate()}|e=${decayExponent()}|walk=${walkAccessKmInForce()}|ramp=${minKm}:${fullKm}|shift=${speed}|wait=${wait}|z=${zones?.signature || 'none'}|p=${placeSignature(places)}|${periodSignature()}|d=${observedAnchorSignature()}|net=${network.signature}`;
 }
 
 /**
@@ -451,9 +453,27 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
 
     const resolvedRate = resolveTripRate(rate);
     if (list.length && resolvedRate == null) throw new Error('A positive one-way trip rate is required.');
-    const noAccessOptions = { rate, elasticity, deterrence, eligible: () => false };
+    const network = networkPlaceTravelTime(placeList);
+    const speedKmH = Number(state?.modelConstants?.speedKmH) > 0 ? Number(state.modelConstants.speedKmH) : 18;
+    const waitTimeMin = Number.isFinite(Number(state?.modelConstants?.waitTimeMin))
+        ? Math.max(0, Number(state.modelConstants.waitTimeMin)) : 1.5;
+    const zonePlaceId = new WeakMap();
+    for (let i = 0; i < list.length; i++) zonePlaceId.set(list[i], access[i]?.[0]?.placeId || null);
+    const impedance = (origin, destination) => {
+        const from = zonePlaceId.get(origin);
+        const to = zonePlaceId.get(destination);
+        const routed = from && to ? network.matrix?.[from]?.[to] : null;
+        if (Number.isFinite(routed) && routed > 0) return routed;
+        const a = origin?.centroid;
+        const b = destination?.centroid;
+        if (!a || !b) return null;
+        const km = getDistance(a.lat, a.lon, b.lat, b.lon);
+        return Number.isFinite(km) ? (km / speedKmH) * 60 + waitTimeMin : null;
+    };
+    const demandOptions = { rate, elasticity, deterrence, speedKmH, waitTimeMin, impedance };
+    const noAccessOptions = { ...demandOptions, eligible: () => false };
     const optionsKey = typeof zones?.signature === 'string' && zones.signature.length > 0
-        ? `${zones.signature}|n=${list.length}|${resolvedRate}|${JSON.stringify(resolveDeterrence(deterrence, elasticity))}`
+        ? `${zones.signature}|n=${list.length}|${resolvedRate}|${JSON.stringify(resolveDeterrence(deterrence, elasticity))}|walk=${maxAccessWalkKm}|net=${network.signature}`
         : null;
     // Origin tours depend only on zones/options and each zone's reachable place ID set. A place
     // edit that keeps the same IDs (different distances) can reuse them; a custom `eligible`
@@ -659,9 +679,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         originWeights = weightEntry.byOrigin;
     }
     const summary = streamOriginTours(list, {
-        rate,
-        elasticity,
-        deterrence,
+        ...demandOptions,
         eligible: eligibleFn,
         skipOrigin: (origin, i) => {
             if (originToursCache && originToursCache[i] !== undefined) return originToursCache[i];
@@ -687,7 +705,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         weightsFor: originWeights ? (origin, i) => {
             let cached = originWeights[i];
             if (!cached) {
-                cached = buildOriginWeights(origin, list, { rate, elasticity, deterrence });
+                cached = buildOriginWeights(origin, list, demandOptions);
                 originWeights[i] = cached;
             }
             return cached;
@@ -742,6 +760,7 @@ export function buildDemandPlaceOD({ places, zones, rate = getDemandRate(), maxA
         zoneAttractionTours: Array.from(eligibleAttractionToursByZone),
         zoneAttractionToursAll: Array.from(attractionToursByZone),
         zoneProductionTours: list.map(z => (Number(z.population) || 0) * rate / 2),
+        network: { ready: network.ready, signature: network.signature },
         signature: wireSignature(placeList, zones),
         stats: {
             zoneCount: list.length,
