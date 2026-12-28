@@ -13,11 +13,12 @@
 
 import { state } from './state.js';
 import { computePlaces, computeRawOD } from './places.js';
-import { computeRouteOD, getNetworkSummary, getProposedMaximalDemand } from './allocation.js';
+import { computeRouteOD, getNetworkSummary, getProposedMaximalDemand, allocationSignature } from './allocation.js';
 import { computeDemandZones, isDemandZoneReady } from './demandzones.js';
-import { computeCoverageCapture } from './allocation.js';
+import { computeCoverageCapture, computeCoverageCaptureAsync, getNetworkSummaryAsync } from './allocation.js';
 import {
     getDemandPlaceOD,
+    ensureDemandPlaceODAsync,
     getDemandRate,
     getDemandWiringSettings,
     isDemandModelEnabled,
@@ -62,7 +63,7 @@ function routeLabel(op, rte) {
     return `${op || 'Operator'} / ${rte || 'Route'}`;
 }
 
-function buildSnapshot() {
+function buildSnapshot(coverageCapture = null) {
     const places = computePlaces();
     const { matrix: rawOD, totalTrips } = computeRawOD();
     const summary = getNetworkSummary();
@@ -73,7 +74,7 @@ function buildSnapshot() {
     // here must not take the ladder down, so it degrades to "no middle rung" rather than throwing.
     let captureByRoute = {};
     try {
-        const capture = computeCoverageCapture({});
+        const capture = coverageCapture || computeCoverageCapture({});
         if (capture && capture.ready && capture.daily) captureByRoute = capture.daily.perRoute;
     } catch (e) {
         console.warn('Coverage capture unavailable:', e);
@@ -184,6 +185,7 @@ function buildSnapshot() {
         observedTotal,
         routeCoverageTotal,
         routeCoverageCurrent,
+        capturedCurrent,
         zoneLayer,
         zoneControlPopulation: zoneLayer?.ready ? zoneLayer.controlPopulation : null,
         demandLayer
@@ -309,6 +311,7 @@ function render() {
     const observed = s.observedTotal;
     const routeCoverage = s.routeCoverageTotal;
     const routeCoverageCurrent = s.routeCoverageCurrent;
+    const capturedCurrent = Number(s.capturedCurrent) || 0;
 
     const unservedNote = demandOn
         ? `${fmt(summary.unservedNoRoute || 0)} no route in either direction; `
@@ -551,6 +554,24 @@ function render() {
     if (statusEl) statusEl.textContent = '';
 }
 
+async function buildSnapshotAsync() {
+    // Warm demand and the shared allocation with the yielding solvers, then compute the coverage
+    // solve the same way. buildSnapshot itself stays synchronous and reads all three from cache.
+    let capture = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const sig = allocationSignature();
+        if (isDemandModelEnabled()) {
+            try { await ensureDemandPlaceODAsync(); } catch (e) {
+                console.warn('Demand wiring unavailable:', e);
+            }
+        }
+        await getNetworkSummaryAsync();
+        capture = await computeCoverageCaptureAsync({});
+        if (allocationSignature() === sig) return buildSnapshot(capture);
+    }
+    return buildSnapshot(capture);
+}
+
 function recompute() {
     applyDemandControls({ redraw: false });
     const statusEl = $('diagStatus');
@@ -560,10 +581,10 @@ function recompute() {
     if (netEl) netEl.innerHTML = '';
     if (routesEl) routesEl.innerHTML = '';
     setBusyLabel('diagnostics', 'Computing demand ladder');
-    // Let the modal paint before the synchronous model pass.
-    setTimeout(() => {
+    // Let the modal paint before the model pass.
+    setTimeout(async () => {
         try {
-            _snapshot = buildSnapshot();
+            _snapshot = await buildSnapshotAsync();
             render();
         } catch (e) {
             console.error('Diagnostics failed:', e);

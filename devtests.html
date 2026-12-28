@@ -229,7 +229,7 @@ function withoutRouteIdentity(operators) {
         if (!routes || typeof routes !== 'object') continue;
         for (const routeKey of Object.keys(routes)) {
             const route = routes[routeKey];
-            if (route && typeof route === 'object') { delete route.number; delete route.name; }
+            if (route && typeof route === 'object') { delete route.number; delete route.name; delete route.scope; }
         }
     }
     return copy;

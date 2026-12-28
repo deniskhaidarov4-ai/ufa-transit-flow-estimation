@@ -2,7 +2,7 @@ import { state, getAttractionMass } from './state.js';
 import { getRoadDistance } from './geo.js';
 import { computePlaces, computeRawOD, computeRawODSignature } from './places.js';
 import { getSegmentGeometry } from './api.js';
-import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled } from './demandwiring.js';
+import { getDemandPlaceOD, getDemandWiringSignature, isDemandModelEnabled, ensureDemandPlaceODAsync } from './demandwiring.js';
 import { logitShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
 import { findVehicle, resolveService } from './operatingModel.js';
 import { vehicleCapacities } from './demandLevels.js';
@@ -18,6 +18,7 @@ import { routeCurveCapKmH, customRoutePathResolver } from './trackCurves.js';
 import { isCustomGeometryMode } from './transitModes.js';
 import { dutyRulesForMode } from './modeDutyRules.js';
 import { modelRevisionKey } from './invalidation.js';
+import { runPlanSync, runPlanAsync } from './asyncPlan.js';
 import { buildTransferOptions, normalizeTransferRouting, MAX_TRANSFERS, WALK_SPEED_KMH, WALK_DETOUR_FACTOR } from './transferRouting.js';
 
 export function getValidSegments(routeStopRefs, route = null) {
@@ -1181,7 +1182,9 @@ export function setPeriod(id) {
     return state.period;
 }
 
-export function computeAllAllocations(matrixOverride = null, options = {}) {
+// One allocation call as a plan of solve passes. Both the synchronous and the UI-facing async
+// entry points run this same plan, so they cannot drift apart.
+function* allocationPassPlan(matrixOverride, options) {
     // Dwell feedback: dwell depends on how many people board, and boarding depends on journey
     // times, which include dwell. Pass one solves with the flat per-hop constant; each later pass
     // re-solves with the dwell map computed from the previous stop counts. The loop stops when the
@@ -1217,7 +1220,7 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
     let dwellMap = null;
     let dwellReport;
     if (options.skipDwell) {
-        current = solveAllocations(matrixOverride, options);
+        current = yield () => solveAllocations(matrixOverride, options);
         dwellReport = { applied: false, reason: 'skipped', converged: true, passes: 1 };
     } else {
         const maxPasses = Math.max(2, Math.floor(Number(options.dwellMaxPasses) > 0 ? Number(options.dwellMaxPasses) : 4));
@@ -1228,7 +1231,7 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
         let passes = 1;
         let converged = false;
         let maxChange = null;
-        current = solveAllocations(matrixOverride, options);
+        current = yield () => solveAllocations(matrixOverride, options);
         for (let pass = 1; pass < maxPasses; pass++) {
             const built = buildDwellMap(current, options);
             if (!built.map) {
@@ -1245,7 +1248,7 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
             }
             dwellMap = built.map;
             lastBuilt = built;
-            current = solveAllocations(matrixOverride, { ...options, dwellMap });
+            current = yield () => solveAllocations(matrixOverride, { ...options, dwellMap });
             passes++;
         }
         if (!converged && lastBuilt && lastBuilt.map) {
@@ -1296,7 +1299,7 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
                 break;
             }
             used = next;
-            current = solveAllocations(matrixOverride, {
+            current = yield () => solveAllocations(matrixOverride, {
                 ...options, dwellMap, crowdingPenalties: used
             });
             iterations++;
@@ -1321,6 +1324,19 @@ export function computeAllAllocations(matrixOverride = null, options = {}) {
         };
     }
     return { ...current, dwell: dwellReport, crowding: crowdingReport };
+}
+
+export function computeAllAllocations(matrixOverride = null, options = {}) {
+    return runPlanSync(allocationPassPlan(matrixOverride, options));
+}
+
+// Async entry for UI paths: same result as computeAllAllocations, but each solve pass runs in its
+// own task so the browser tab can repaint and handle input between passes.
+export async function computeAllAllocationsAsync(matrixOverride = null, options = {}) {
+    // A cold demand matrix is the largest single piece of work. Build it in slices first when the
+    // caller did not hand us an explicit matrix, so this call cannot lock the tab on that step.
+    if (!matrixOverride) await ensureDemandPlaceODAsync();
+    return runPlanAsync(allocationPassPlan(matrixOverride, options));
 }
 
 // Peak load over capacity on each current route, turned into route-choice minutes. Routes with no
@@ -1810,10 +1826,10 @@ function solveAllocations(matrixOverride = null, options = {}) {
     let unservedNoRoute = 0, unservedOneWay = 0, unservedNoService = 0;
     const servedPairs = new Set();
 
-    for (const oPlace in demandOD) {
-        for (const dPlace in demandOD[oPlace]) {
-            const raw = demandOD[oPlace][dPlace];
-            if (raw <= 0) continue;
+    // Coverage capture only needs pairs some route can serve. Walking the whole dense raw matrix
+    // just to count unserved pairs makes one solve pass much slower than the route shares need.
+    const servedOnly = options.servedOnly === true;
+    const processCell = (oPlace, dPlace, raw) => {
             totalRawAll += raw;
             const pk = `${oPlace}||${dPlace}`;
             const allCompetitors = pairCompetitors[pk] || [];
@@ -1831,7 +1847,7 @@ function solveAllocations(matrixOverride = null, options = {}) {
                     if (reverseServed) unservedOneWay += raw;
                     else unservedNoRoute += raw;
                 }
-                continue;
+                return;
             }
 
             const probs = logitShares(competitors.map(c => c.T + c.waitPenalty + (Number(c.crowdingPenalty) || 0)), beta);
@@ -1886,6 +1902,33 @@ function solveAllocations(matrixOverride = null, options = {}) {
             }
             servedPairs.add(pk);
             totalServed += raw;
+    };
+    if (servedOnly) {
+        const servedByOrigin = new Map();
+        for (const pk in pairCompetitors) {
+            const at = pk.indexOf('||');
+            if (at < 0) continue;
+            const oPlace = pk.slice(0, at);
+            const dPlace = pk.slice(at + 2);
+            let destinations = servedByOrigin.get(oPlace);
+            if (!destinations) { destinations = new Set(); servedByOrigin.set(oPlace, destinations); }
+            destinations.add(dPlace);
+        }
+        for (const [oPlace, destinations] of servedByOrigin) {
+            const row = demandOD[oPlace];
+            if (!row) continue;
+            for (const dPlace of destinations) {
+                const raw = row[dPlace];
+                if (raw > 0) processCell(oPlace, dPlace, raw);
+            }
+        }
+    } else {
+        for (const oPlace in demandOD) {
+            const row = demandOD[oPlace];
+            for (const dPlace in row) {
+                const raw = row[dPlace];
+                if (raw > 0) processCell(oPlace, dPlace, raw);
+            }
         }
     }
 
@@ -2073,31 +2116,72 @@ function solveAllocations(matrixOverride = null, options = {}) {
     };
 }
 
-function getAllocationResult(op, rte) {
+function cacheAllocationResult(sig, result) {
+    state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
+}
+
+function ensureAllocationCacheSync() {
     const sig = computeAllocationSig();
     if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
+        cacheAllocationResult(sig, computeAllAllocations());
     }
-    return state.allocatedCache.perRoute[`${op}||${rte}`] || null;
+    return state.allocatedCache;
+}
+
+let _allocationAsyncPromise = null;
+
+async function solveAllocationCacheAsync() {
+    // A model edit can land between yielded passes. Recheck the signature before caching and solve
+    // again when it changed, so the cache never stores a result under a signature it did not use.
+    let lastResult = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const sig = computeAllocationSig();
+        if (state.allocatedCache?.sig === sig) return state.allocatedCache;
+        const result = await computeAllAllocationsAsync();
+        lastResult = result;
+        if (computeAllocationSig() === sig) {
+            cacheAllocationResult(sig, result);
+            return state.allocatedCache;
+        }
+    }
+    return lastResult
+        ? { source: lastResult.source, perRoute: lastResult.perRoute, summary: lastResult.summary }
+        : state.allocatedCache;
+}
+
+async function ensureAllocationCacheAsync() {
+    // Share one solve between concurrent callers: each pass yields, so two callers could otherwise
+    // run the whole allocation chain at the same time and fight over the shared result.
+    if (_allocationAsyncPromise) return _allocationAsyncPromise;
+    const promise = solveAllocationCacheAsync();
+    _allocationAsyncPromise = promise;
+    try {
+        return await promise;
+    } finally {
+        if (_allocationAsyncPromise === promise) _allocationAsyncPromise = null;
+    }
+}
+
+function getAllocationResult(op, rte) {
+    const cache = ensureAllocationCacheSync();
+    return cache.perRoute[`${op}||${rte}`] || null;
 }
 
 export function getAllocationSource() {
-    const sig = computeAllocationSig();
-    if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
-    }
-    return state.allocatedCache?.source || 'coverage';
+    return ensureAllocationCacheSync().source || 'coverage';
 }
 
 export function getNetworkSummary() {
-    const sig = computeAllocationSig();
-    if (state.allocatedCache?.sig !== sig) {
-        const result = computeAllAllocations();
-        state.allocatedCache = { sig, source: result.source, perRoute: result.perRoute, summary: result.summary };
-    }
-    return state.allocatedCache.summary;
+    return ensureAllocationCacheSync().summary;
+}
+
+export async function getNetworkSummaryAsync() {
+    return (await ensureAllocationCacheAsync()).summary;
+}
+
+export async function computeRouteODAsync(op, rte, view = 'allocated') {
+    const cache = await ensureAllocationCacheAsync();
+    return routeODFromBase(cache.perRoute[`${op}||${rte}`] || null, view);
 }
 
 // The cached summary only. A sidebar note uses this so painting it never starts a full solve.
@@ -2128,31 +2212,34 @@ const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Da
  * Always runs on the COVERAGE matrix, whatever the app is assigning with, so the figures stay in the
  * same unit as `potential`.
  */
-export function computeCoverageCapture({ waitWindow = null, periods = false } = {}) {
-    const raw = computeRawOD();
-    if (!raw || !raw.matrix) return { ready: false, reason: 'no coverage matrix' };
+let _coverageCaptureCache = { key: null, result: null };
 
-    const describe = (result) => {
-        const perRoute = {};
-        for (const key in result.perRoute) {
-            const entry = result.perRoute[key];
-            let potential = 0;
-            for (const pk of entry.servedPlacePairs || []) {
-                const [o, d] = pk.split('||');
-                potential += raw.matrix[o]?.[d] || 0;
-            }
-            const captured = entry.totalBoardingsFloat || 0;
-            perRoute[key] = {
-                potential,
-                captured,
-                lostToCompetition: Math.max(0, potential - captured),
-                share: potential > 0 ? captured / potential : null
-            };
+function describeCoverageCapture(raw, result) {
+    const perRoute = {};
+    for (const key in result.perRoute) {
+        const entry = result.perRoute[key];
+        let potential = 0;
+        for (const pk of entry.servedPlacePairs || []) {
+            const [o, d] = pk.split('||');
+            potential += raw.matrix[o]?.[d] || 0;
         }
-        return { perRoute, summary: result.summary, source: 'coverage' };
-    };
+        const captured = entry.totalBoardingsFloat || 0;
+        perRoute[key] = {
+            potential,
+            captured,
+            lostToCompetition: Math.max(0, potential - captured),
+            share: potential > 0 ? captured / potential : null
+        };
+    }
+    return { perRoute, summary: result.summary, source: 'coverage' };
+}
 
-    const daily = describe(computeAllAllocations(raw.matrix, { waitWindow, constraints: false }));
+function coverageCacheKey(waitWindow, periods) {
+    return `${computeAllocationSig()}|window=${JSON.stringify(waitWindow)}|periods=${periods ? 1 : 0}`;
+}
+
+function* coverageCapturePlan(raw, waitWindow, periods, solve) {
+    const daily = describeCoverageCapture(raw, yield () => solve(raw.matrix, { waitWindow, constraints: false, servedOnly: true }));
     if (!periods) return { ready: true, daily };
 
     const windows = [];
@@ -2161,10 +2248,35 @@ export function computeCoverageCapture({ waitWindow = null, periods = false } = 
         const to = Number(period.to);
         if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
         const lengthMin = (((to - from) % 1440) + 1440) % 1440 || 1440;
-        const result = computeAllAllocations(raw.matrix, { waitWindow: { startMin: from, lengthMin }, constraints: false });
-        windows.push({ id: period.id, label: period.label, window: { startMin: from, lengthMin }, ...describe(result) });
+        const window = { startMin: from, lengthMin };
+        const result = yield () => solve(raw.matrix, { waitWindow: window, constraints: false, servedOnly: true });
+        windows.push({ id: period.id, label: period.label, window, ...describeCoverageCapture(raw, result) });
     }
     return { ready: true, daily, periods: windows };
+}
+
+function* coverageCaptureRun({ waitWindow = null, periods = false } = {}, solve, recheckKey) {
+    const raw = computeRawOD();
+    if (!raw || !raw.matrix) return { ready: false, reason: 'no coverage matrix' };
+    const cacheKey = coverageCacheKey(waitWindow, periods);
+    if (_coverageCaptureCache.key === cacheKey && _coverageCaptureCache.result) return _coverageCaptureCache.result;
+
+    const result = yield* coverageCapturePlan(raw, waitWindow, periods, solve);
+    // A model edit can land between async solves. Store only a result that still describes the
+    // current signature; the next call then recomputes instead of serving an old cache entry.
+    if (!recheckKey || coverageCacheKey(waitWindow, periods) === cacheKey) {
+        _coverageCaptureCache = { key: cacheKey, result };
+    }
+    return result;
+}
+
+export function computeCoverageCapture(options = {}) {
+    return runPlanSync(coverageCaptureRun(options, computeAllAllocations, false));
+}
+
+// Async version for the Diagnostics panel: yields between solve passes so the tab stays responsive.
+export async function computeCoverageCaptureAsync(options = {}) {
+    return runPlanAsync(coverageCaptureRun(options, computeAllAllocationsAsync, true));
 }
 
 function sumBoardingsFloat(perRoute) {
@@ -2177,6 +2289,7 @@ let _periodAllocCache = { sig: null, result: null };
 
 export function clearAllocationCaches() {
     _periodAllocCache = { sig: null, result: null };
+    _coverageCaptureCache = { key: null, result: null };
     _routeWindowCache.clear();
 }
 
@@ -2192,60 +2305,59 @@ export function clearAllocationCaches() {
  * numbers cannot add up to the rounded daily number. Use `boardingsFloat` to check conservation
  * and `routes[key].boardings` (the integer the readouts show) for display.
  */
-export function getPeriodAllocations({ force = false } = {}) {
+function periodAllocationSig(demand) {
+    return `${computeAllocationSig()}|demand=${demand.signature || ''}|periods=${demand.periods.map(p => p.id).join(',')}`;
+}
+
+function periodAllocationContext({ force = false, demand = null } = {}) {
     if (!isDemandModelEnabled()) return { ready: false, reason: 'Demand model is disabled.' };
-    const places = computePlaces();
-    const demand = getDemandPlaceOD({ places });
-    if (!demand.ready || !Array.isArray(demand.periods) || demand.periods.length === 0) {
-        return { ready: false, reason: demand.reason || 'No period split available.' };
+    const resolvedDemand = demand || getDemandPlaceOD({ places: computePlaces() });
+    if (!resolvedDemand.ready || !Array.isArray(resolvedDemand.periods) || resolvedDemand.periods.length === 0) {
+        return { ready: false, reason: resolvedDemand.reason || 'No period split available.' };
     }
-    const sig = `${computeAllocationSig()}|periods=${demand.periods.map(p => p.id).join(',')}`;
-    if (!force && _periodAllocCache.sig === sig) return _periodAllocCache.result;
+    const sig = periodAllocationSig(resolvedDemand);
+    if (!force && _periodAllocCache.sig === sig) return { ready: true, cached: _periodAllocCache.result };
+    return { ready: true, sig, demand: resolvedDemand };
+}
 
-    const dailyStart = nowMs();
-    // Always the whole day, whatever the selector shows: this report exists to prove that the
-    // periods add back up to it, and a period-shaped "daily" would make that proof vacuous.
-    const daily = computeAllAllocations(null, { ignorePeriod: true });
-    const dailyMs = nowMs() - dailyStart;
-    const dailyFloat = sumBoardingsFloat(daily.perRoute);
+function periodWaitWindow(period) {
+    // The period's own clock window: this is what makes the peaks differ. Waiting is measured
+    // for arrivals spread across THIS window, from each route's own departures, so a corridor
+    // can prefer one route in the morning and another in the evening (owner's ruling, §8d(4)).
+    const fromMin = Number(period.from);
+    const toMin = Number(period.to);
+    const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
+        ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
+        : MINUTES_PER_DAY;
+    return Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
+}
 
-    const periods = demand.periods.map(period => {
-        const start = nowMs();
-        // The period's own clock window: this is what makes the peaks differ. Waiting is measured
-        // for arrivals spread across THIS window, from each route's own departures, so a corridor
-        // can prefer one route in the morning and another in the evening (owner's ruling, §8d(4)).
-        const fromMin = Number(period.from);
-        const toMin = Number(period.to);
-        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
-            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
-            : MINUTES_PER_DAY;
-        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
-        const result = computeAllAllocations(period.matrix, { waitWindow });
-        const ms = nowMs() - start;
-        const routes = {};
-        for (const key in result.perRoute) {
-            const entry = result.perRoute[key];
-            routes[key] = { boardings: entry.totalBoardings, boardingsFloat: entry.totalBoardingsFloat };
-        }
-        return {
-            id: period.id,
-            label: period.label,
-            from: period.from,
-            to: period.to,
-            matrixSum: period.matrixSum,
-            boardingsFloat: sumBoardingsFloat(result.perRoute),
-            summary: result.summary,
-            wait: result.wait,
-            dwell: result.dwell,
-            routes,
-            ms
-        };
-    });
+function periodAllocationEntry(period, result, ms) {
+    const routes = {};
+    for (const key in result.perRoute) {
+        const entry = result.perRoute[key];
+        routes[key] = { boardings: entry.totalBoardings, boardingsFloat: entry.totalBoardingsFloat };
+    }
+    return {
+        id: period.id,
+        label: period.label,
+        from: period.from,
+        to: period.to,
+        matrixSum: period.matrixSum,
+        boardingsFloat: sumBoardingsFloat(result.perRoute),
+        summary: result.summary,
+        wait: result.wait,
+        dwell: result.dwell,
+        routes,
+        ms
+    };
+}
 
+function periodAllocationResult(daily, dailyMs, periods) {
     const periodMs = periods.reduce((total, p) => total + p.ms, 0);
-    const result = {
+    return {
         ready: true,
-        dailyFloat,
+        dailyFloat: sumBoardingsFloat(daily.perRoute),
         dailyMs,
         periodMs,
         costRatio: dailyMs > 0 ? periodMs / dailyMs : null,
@@ -2253,8 +2365,62 @@ export function getPeriodAllocations({ force = false } = {}) {
         dailyDwell: daily.dwell,
         periods
     };
-    _periodAllocCache = { sig, result };
+}
+
+// One period report as a plan. Both entry points run the same daily and window solves with one
+// shared route cache, so the number of solves and their inputs cannot drift apart.
+function* periodAllocationPlan(context, solve) {
+    // Route geometry, tracks and departures do not change between periods: one static cache serves
+    // the daily solve and every period, so each route is built once for the whole report.
+    const staticCache = new Map();
+    const dailyStart = nowMs();
+    // Always the whole day, whatever the selector shows: this report exists to prove that the
+    // periods add back up to it, and a period-shaped "daily" would make that proof vacuous.
+    const daily = yield () => solve(null, { ignorePeriod: true, staticCache });
+    const dailyMs = nowMs() - dailyStart;
+
+    const periods = [];
+    for (const period of context.demand.periods) {
+        const start = nowMs();
+        const result = yield () => solve(period.matrix, { waitWindow: periodWaitWindow(period), staticCache });
+        periods.push(periodAllocationEntry(period, result, nowMs() - start));
+    }
+    return periodAllocationResult(daily, dailyMs, periods);
+}
+
+export function getPeriodAllocations({ force = false } = {}) {
+    const context = periodAllocationContext({ force });
+    if (!context.ready) return context;
+    if (context.cached) return context.cached;
+
+    const result = runPlanSync(periodAllocationPlan(context, computeAllAllocations));
+    _periodAllocCache = { sig: context.sig, result };
     return result;
+}
+
+// Async version for the Stats pivot: yields between solve passes so solving every period does not
+// lock the browser tab.
+export async function getPeriodAllocationsAsync({ force = false } = {}) {
+    let lastResult = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const demand = await ensureDemandPlaceODAsync();
+        if (demand.ready && demand.signature && demand.signature !== getDemandWiringSignature(computePlaces())) {
+            continue;
+        }
+        const context = periodAllocationContext({ force, demand });
+        if (!context.ready) return context;
+        if (context.cached) return context.cached;
+
+        const result = await runPlanAsync(periodAllocationPlan(context, computeAllAllocationsAsync));
+        lastResult = result;
+        // A model edit can land between yielded solves. Cache and return only a result that still
+        // describes the state it was solved for; otherwise rebuild for the current state.
+        if (periodAllocationSig(context.demand) === context.sig) {
+            _periodAllocCache = { sig: context.sig, result };
+            return result;
+        }
+    }
+    return lastResult;
 }
 
 export function getProposedMaximalDemand(op, rte) {
@@ -2476,6 +2642,7 @@ if (typeof window !== 'undefined') {
     window.periodWindows = periodWindows;
     // Read by the period selector and by cost measurement; the daily readouts never need it.
     window.getPeriodAllocations = getPeriodAllocations;
+    window.getPeriodAllocationsAsync = getPeriodAllocationsAsync;
     window.clearAllocationCaches = clearAllocationCaches;
     window.getTransferRoutingSettings = getTransferRoutingSettings;
     window.setTransferRoutingEnabled = setTransferRoutingEnabled;

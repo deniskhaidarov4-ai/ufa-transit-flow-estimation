@@ -3475,12 +3475,19 @@ async function loadPeriodRiders(force = false) {
     if (typeof window.getPeriodAllocations !== 'function') {
         return { ready: false, reason: 'The period report is not available on this page.' };
     }
-    const key = dataKey();
+    let allocSig = '';
+    try {
+        const allocation = await import('./allocation.js');
+        if (typeof allocation.allocationSignature === 'function') allocSig = allocation.allocationSignature();
+    } catch (e) { /* the period call below will report a missing solver */ }
+    const key = `${dataKey()}|alloc=${allocSig}`;
     if (!force && _periodRiders.key === key && _periodRiders.value) return _periodRiders.value;
     setBusyLabel('pivot', 'Solving every reporting period');
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
-        const result = window.getPeriodAllocations({ force });
+        const result = typeof window.getPeriodAllocationsAsync === 'function'
+            ? await window.getPeriodAllocationsAsync({ force })
+            : window.getPeriodAllocations({ force });
         if (!result || !result.ready) {
             return { ready: false, reason: (result && result.reason) || 'No period split is available for this workspace.' };
         }
@@ -3512,7 +3519,7 @@ async function loadPeriodRiders(force = false) {
             note: `${(result.periods || []).length} windows solved in ${Math.round(result.periodMs || 0)} ms` +
                 (result.costRatio ? ` (${result.costRatio.toFixed(1)}× the whole-day solve)` : '') +
                 `. Each window is solved and rounded on its own, so the column total can differ from the whole day` +
-                ` (${fmtInt(result.dailyFloat)}) by a head or two.`
+                ` (${fmtInt(result.dailyFloat)}): waiting, route choice and capacity are priced for each window, and rounding adds a head or two.`
         };
         _periodRiders = { key, value };
         return value;
