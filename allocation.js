@@ -2171,6 +2171,10 @@ export function getAllocationSource() {
     return ensureAllocationCacheSync().source || 'coverage';
 }
 
+export async function getAllocationSourceAsync() {
+    return (await ensureAllocationCacheAsync()).source || 'coverage';
+}
+
 export function getNetworkSummary() {
     return ensureAllocationCacheSync().summary;
 }
@@ -2565,43 +2569,54 @@ function routeODFromBase(base, view = 'allocated') {
 const _routeWindowCache = new Map();
 const ROUTE_WINDOW_CACHE_LIMIT = 4;
 
-function perRouteForWindow(id) {
+function resolveWindowPeriod(id) {
     // Resolve the window first: its bounds and label are part of what the cached
     // solve was computed FROM. computeAllocationSig already carries the bounds
     // (periodSignature's id@from-to), but the label travelled in the cached
     // entry alone, so a relabel would have served the old name. The demand
     // lookup itself is cached upstream, so resolving here costs no solve.
-    let period = null;
-    if (id !== 'daily' && isDemandModelEnabled()) {
-        const demand = getDemandPlaceOD({ places: computePlaces() });
-        period = demand.ready && Array.isArray(demand.periods)
-            ? demand.periods.find(p => p.id === id) : null;
-    }
-    const windowKey = id === 'daily'
+    if (id === 'daily' || !isDemandModelEnabled()) return null;
+    const demand = getDemandPlaceOD({ places: computePlaces() });
+    return demand.ready && Array.isArray(demand.periods)
+        ? demand.periods.find(p => p.id === id) : null;
+}
+
+function windowKeyFor(id, period) {
+    return id === 'daily'
         ? 'daily'
         : period ? `${id}@${period.from}-${period.to}:${period.label || id}` : id;
+}
+
+function* perRouteForWindowPlan(id, period, solve) {
+    const windowKey = windowKeyFor(id, period);
     const sig = `${computeAllocationSig()}|window=${windowKey}`;
     const hit = _routeWindowCache.get(sig);
-    if (hit) return hit;
+    if (hit) return { windowKey, sig, solved: hit, hit: true };
     let solved = null;
     if (id === 'daily') {
-        solved = { perRoute: computeAllAllocations(null, { ignorePeriod: true }).perRoute, label: null };
+        const result = yield () => solve(null, { ignorePeriod: true });
+        solved = { perRoute: result.perRoute, label: null };
     } else if (period) {
-        const fromMin = Number(period.from);
-        const toMin = Number(period.to);
-        const lengthMin = Number.isFinite(fromMin) && Number.isFinite(toMin)
-            ? (((toMin - fromMin) % MINUTES_PER_DAY) + MINUTES_PER_DAY) % MINUTES_PER_DAY || MINUTES_PER_DAY
-            : MINUTES_PER_DAY;
-        const waitWindow = Number.isFinite(fromMin) ? { startMin: fromMin, lengthMin } : null;
-        solved = {
-            perRoute: computeAllAllocations(period.matrix, { waitWindow }).perRoute,
-            label: period.label || id
-        };
+        const result = yield () => solve(period.matrix, { waitWindow: periodWaitWindow(period) });
+        solved = { perRoute: result.perRoute, label: period.label || id };
     }
     if (!solved) return null;
+    return { windowKey, sig, solved, hit: false };
+}
+
+function cacheWindowSolve(sig, solved) {
     if (_routeWindowCache.size >= ROUTE_WINDOW_CACHE_LIMIT) _routeWindowCache.clear();
     _routeWindowCache.set(sig, solved);
-    return solved;
+}
+
+function routeODFromWindow(op, rte, id, out) {
+    const solved = out ? out.solved : null;
+    const od = routeODFromBase(solved ? solved.perRoute[`${op}||${rte}`] : null);
+    // The report labels its window from this, not from the app's selector: the OD here is the
+    // asked-for window, and a label of "Whole day" over a 07:00–10:00 window is the exact bug the
+    // panel already fixed once.
+    od.windowLabel = id === 'daily' ? null : (solved ? solved.label : null);
+    return od;
 }
 
 /**
@@ -2612,13 +2627,31 @@ function perRouteForWindow(id) {
 export function computeRouteODInPeriod(op, rte, periodId) {
     const id = !periodId || String(periodId) === 'daily' ? 'daily' : String(periodId);
     if (id === activePeriodId()) return computeRouteOD(op, rte);
-    const solved = perRouteForWindow(id);
-    const od = routeODFromBase(solved ? solved.perRoute[`${op}||${rte}`] : null);
-    // The report labels its window from this, not from the app's selector: the OD here is the
-    // asked-for window, and a label of "Whole day" over a 07:00–10:00 window is the exact bug the
-    // panel already fixed once.
-    od.windowLabel = id === 'daily' ? null : (solved ? solved.label : null);
-    return od;
+    const period = resolveWindowPeriod(id);
+    const out = runPlanSync(perRouteForWindowPlan(id, period, computeAllAllocations));
+    if (out && !out.hit) cacheWindowSolve(out.sig, out.solved);
+    return routeODFromWindow(op, rte, id, out);
+}
+
+// Async twin for the charts and other UI callers: same plan and cache, but each window solve yields.
+export async function computeRouteODInPeriodAsync(op, rte, periodId) {
+    const id = !periodId || String(periodId) === 'daily' ? 'daily' : String(periodId);
+    if (id === activePeriodId()) return computeRouteODAsync(op, rte);
+    let last = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        await ensureDemandPlaceODAsync();
+        const period = resolveWindowPeriod(id);
+        const out = await runPlanAsync(perRouteForWindowPlan(id, period, computeAllAllocationsAsync));
+        last = out;
+        if (!out) return routeODFromWindow(op, rte, id, null);
+        if (out.hit) return routeODFromWindow(op, rte, id, out);
+        // Do not cache or return a window solved while the model was changing under it.
+        if (`${computeAllocationSig()}|window=${out.windowKey}` === out.sig) {
+            cacheWindowSolve(out.sig, out.solved);
+            return routeODFromWindow(op, rte, id, out);
+        }
+    }
+    return routeODFromWindow(op, rte, id, last);
 }
 
 export function getTransferRoutingSettings() {

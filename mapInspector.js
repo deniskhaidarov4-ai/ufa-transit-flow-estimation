@@ -12,7 +12,7 @@ import { getPaintedCellIndexAt, getMercatorY, getLatFromMercatorY, cellAreaKm2 }
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
-import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
+import { getDemandRate, peekDemandPlaceOD, ensureDemandPlaceODAsync, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
 import { computePlaces } from './places.js';
 import { activePeriodId } from './allocation.js';
 import { isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
@@ -96,7 +96,7 @@ map.on('popupclose', clearOutlineForClosedPopup);
 
 // A10: defensive toast if user somehow enters inspect mode with no layer.
 // ─────────────────────────────────────────────────────────────
-export function openDemandZoneInspector(latlng) {
+export async function openDemandZoneInspector(latlng) {
     const zones = computeDemandZones();
     if (!zones.ready || !baselineGrid) {
         L.popup().setLatLng(latlng).setContent('<b>Demand zones</b><br>Grids or zone layer not ready.').openOn(map);
@@ -117,9 +117,20 @@ export function openDemandZoneInspector(latlng) {
     const density = zone.areaKm2 > 0 ? zone.population / zone.areaKm2 : 0;
     const attrDensity = zone.areaKm2 > 0 ? zone.attractionMass / zone.areaKm2 : 0;
     const zoneIndex = zones.zones.indexOf(zone);
-    const wiring = isDemandModelEnabled()
-        ? getDemandPlaceOD({ places: computePlaces() })
-        : null;
+    const places = computePlaces();
+    let wiring = null;
+    if (isDemandModelEnabled()) {
+        wiring = peekDemandPlaceOD({ places, zones });
+        if (!wiring) {
+            L.popup().setLatLng(latlng).setContent('<b>Demand zone</b><br>Calculating demand details…').openOn(map);
+            try {
+                wiring = await ensureDemandPlaceODAsync();
+            } catch (e) {
+                console.warn('Demand details could not be built:', e);
+                wiring = null;
+            }
+        }
+    }
     const productionOneWay = zone.population * getDemandRate();
     const attractionTours = wiring?.zoneAttractionToursAll
         ?? wiring?.zoneAttractionTours;
@@ -136,7 +147,6 @@ export function openDemandZoneInspector(latlng) {
     // legend's total are the MOVED figures, so they are printed here from the same function - two
     // numbers computed from different bases were being compared with each other, which is why the
     // legend and this popup could never agree no matter how the flow aggregation was fixed.
-    const places = computePlaces();
     // The name of a partner comes from the geometry, not from whichever layer happens to be painted.
     const placesPartition = places.length
         ? placePartitionFor(zones.zones, places, { maxAccessKm: Number(getDemandWiringSettings()?.maxAccessWalkKm) || 1 })
@@ -347,7 +357,7 @@ function openPlacesInspector(latlng) {
     })).openOn(map);
 }
 
-export function openGridInspector(latlng) {
+export async function openGridInspector(latlng) {
     if (state.activeGridLayer === 'none') {
         showInspectorHint();
         return;
@@ -357,7 +367,7 @@ export function openGridInspector(latlng) {
         return;
     }
     if (isDemandLayer(state.activeGridLayer)) {
-        openDemandZoneInspector(latlng);
+        await openDemandZoneInspector(latlng);
         return;
     }
 

@@ -2651,7 +2651,7 @@ export async function buildPlaceRows() {
     let wiring = null;
     if (mods.wiring.isDemandModelEnabled()) {
         try {
-            wiring = mods.wiring.getDemandPlaceOD({ places });
+            wiring = await mods.wiring.ensureDemandPlaceODAsync({ places });
         } catch (e) {
             notes.trade = `The demand model could not produce a place matrix: ${e && e.message ? e.message : e}`;
         }
@@ -5578,7 +5578,7 @@ export function pairRecoveryColor(recovery, worst, best) {
 let _allocationMod = null;
 async function _reportForWindow(opKey, routeKey, windowId) {
     if (!_allocationMod) _allocationMod = await import('./allocation.js');
-    const od = _allocationMod.computeRouteODInPeriod(opKey, routeKey, windowId);
+    const od = await _allocationMod.computeRouteODInPeriodAsync(opKey, routeKey, windowId);
     if (!od) return null;
     const rc = await import('./routeCapacity.js');
     return rc.routeCapacityReport(opKey, routeKey, od);
@@ -5594,22 +5594,25 @@ const WINDOW_REPORT_CACHE_LIMIT = 4;
 async function _reportsForWindow(data, windowId) {
     const wanted = windowId || 'daily';
     if (wanted === (state.period || 'daily')) return data.capacityReports;
-    const key = `${dataKey()}|alloc=${(state.allocatedCache && state.allocatedCache.sig) || ''}|window=${wanted}`;
+    if (!_allocationMod) _allocationMod = await import('./allocation.js');
+    const key = `${dataKey()}|alloc=${_allocationMod.allocationSignature()}|window=${wanted}`;
     const hit = _windowReportCache.get(key);
     if (hit) return hit;
-    if (!_allocationMod) _allocationMod = await import('./allocation.js');
     const rc = await import('./routeCapacity.js');
     const reports = new Map();
     for (const route of (data.routes || [])) {
         if (!route.available) continue;
         try {
-            const od = _allocationMod.computeRouteODInPeriod(route.opKey, route.routeKey, wanted);
+            const od = await _allocationMod.computeRouteODInPeriodAsync(route.opKey, route.routeKey, wanted);
             const report = od ? rc.buildRouteCapacity(route.opKey, route.routeKey, od, { loadsOnly: true }) : null;
             if (report && report.available) reports.set(`${route.opKey}||${route.routeKey}`, report);
         } catch (e) { /* this route has no figures in this window */ }
     }
-    if (_windowReportCache.size >= WINDOW_REPORT_CACHE_LIMIT) _windowReportCache.clear();
-    _windowReportCache.set(key, reports);
+    const afterKey = `${dataKey()}|alloc=${_allocationMod.allocationSignature()}|window=${wanted}`;
+    if (afterKey === key) {
+        if (_windowReportCache.size >= WINDOW_REPORT_CACHE_LIMIT) _windowReportCache.clear();
+        _windowReportCache.set(key, reports);
+    }
     return reports;
 }
 

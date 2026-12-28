@@ -8,7 +8,7 @@
 
 import { state } from './state.js';
 import { t } from './i18n.js';
-import { computeRouteOD, getLegStopSequence, getAllocationSource } from './allocation.js';
+import { computeRouteODAsync, getLegStopSequence, getAllocationSourceAsync } from './allocation.js';
 import { legLabel } from './utils.js';
 
 function resolveFilter(legs) {
@@ -91,12 +91,22 @@ function renderCell(od, so, sd, sequences) {
 }
 
 let _matrixOpen = false;
+let _matrixRenderSeq = 0;
 
 function renderMatrix() {
+    const seq = ++_matrixRenderSeq;
+    renderMatrixAsync(seq).catch((e) => { console.error('Matrix render failed:', e); });
+}
+
+async function renderMatrixAsync(seq) {
     const container = document.getElementById('matrixContainer');
     if (!container) return;
 
-    const source = getAllocationSource();
+    const [source, od] = await Promise.all([
+        getAllocationSourceAsync(),
+        computeRouteODAsync(state.activeOperatorName, state.activeRouteName, state.matrixView)
+    ]);
+    if (seq !== _matrixRenderSeq) return;
     const sourceLabel = source === 'demand'
         ? t('ui.matrixDemandModel')
         : source === 'coverage-fallback'
@@ -105,7 +115,6 @@ function renderMatrix() {
     const titleEl = document.getElementById('matrixTitle');
     if (titleEl) titleEl.textContent = t('ui.matrix.titleWithSource', { source: sourceLabel });
 
-    const od = computeRouteOD(state.activeOperatorName, state.activeRouteName, state.matrixView);
     if (!od || od.orderedIds.length === 0) {
         container.innerHTML = `<div class="hint">${t('ui.matrixNoSegments')}</div>`;
         const viewToggle = document.getElementById('matrixViewToggle');

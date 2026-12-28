@@ -12,7 +12,7 @@ import { getDistance, getDataRowForCanvasRow, getCanvasRowForDataRow, getMercato
 import { populationGrid } from './grid.js';
 import { baselineGrid, rawPoiGrid, attractionPoiGrid } from './baseline.js';
 import { computeDemandZones } from './demandzones.js';
-import { getDemandRate, getDemandPlaceOD, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
+import { getDemandRate, peekDemandPlaceOD, ensureDemandPlaceODAsync, isDemandModelEnabled, getDemandWiringSettings } from './demandwiring.js';
 import { TRIP_COLORS, demandBinThresholds, tripBin } from './demandBins.js';
 import { partnerZoneFlows, partnerCellColour } from './desireLines.js';
 import { computePlaces, getPlaceName, placeKey } from './places.js';
@@ -395,6 +395,27 @@ function showPlacesLegend(rows, partition, tradeMode) {
     demandLegendControl.addTo(map);
 }
 
+let _demandLayerWarm = null;
+function demandWiringForLayer(places, zones) {
+    // Use only a fresh cached wiring here. A stale cache must not start a full demand build
+    // inside a map repaint; warm it asynchronously and redraw the active layer when it is ready.
+    const cached = peekDemandPlaceOD({ places, zones });
+    if (cached) return cached;
+    if (!_demandLayerWarm) {
+        _demandLayerWarm = ensureDemandPlaceODAsync().then((result) => {
+            _demandLayerWarm = null;
+            if (!result || !result.ready) return;
+            if (state.activeGridLayer && state.activeGridLayer !== 'none') {
+                try { drawActiveGridLayer(); } catch (e) { console.warn('Demand layer redraw failed:', e); }
+            }
+        }, (e) => {
+            _demandLayerWarm = null;
+            console.warn('Demand layer warm failed:', e);
+        });
+    }
+    return null;
+}
+
 function drawPlacesLayer() {
     clearPlacesLayer();
     const zones = computeDemandZones();
@@ -417,7 +438,9 @@ function drawPlacesLayer() {
     // The roles come from the model's trade when it can run - raw magnitudes classify every stop
     // as "both" on real data. `state.period` is honoured for the same reason the partner view
     // honours it: inside a window a leg's direction is the traveller's direction.
-    const wiring = isDemandModelEnabled() ? getDemandPlaceOD({ places }) : null;
+    const demandOn = isDemandModelEnabled();
+    const wiring = demandOn ? demandWiringForLayer(places, zones) : null;
+    if (demandOn && !wiring) { hideDemandLegend(); return; }
     const periodId = state.period && state.period !== 'daily' ? state.period : null;
     const trade = wiring?.ready ? placeTradeFlows(wiring, periodId) : new Map();
     const rows = placeRows(places, partition, trade);
@@ -534,9 +557,9 @@ function drawDemandZoneLayer(layerType) {
     // Origin production is available from population × rate alone. The
     // destination and total views need the streamed demand matrix for zone
     // attraction, so avoid that work when only origins are selected.
-    const wiring = layerMeta.metric !== 'origin' && isDemandModelEnabled()
-        ? getDemandPlaceOD({ places: computePlaces() })
-        : null;
+    const needsWiring = layerMeta.metric !== 'origin' && isDemandModelEnabled();
+    const wiring = needsWiring ? demandWiringForLayer(computePlaces(), zones) : null;
+    if (needsWiring && !wiring) { hideDemandLegend(); return; }
     const values = zones.zones
         .map((zone, i) => demandTripDensity(zone, i, wiring, layerMeta.metric))
         .filter(v => v > 0);

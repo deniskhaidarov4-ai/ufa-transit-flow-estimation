@@ -3,7 +3,7 @@ import { initLayerGroups, drawAllRoutes } from './map.js';
 import { modeLabel, normalizeMode } from './transitModes.js';
 import { syncRouteSelectModePill } from './routeModePill.js';
 import { routeTitle } from './routeIdentity.js';
-import { recalculateModel, computeRouteOD, solveBeta0 } from './math.js';
+import { recalculateModel, solveBeta0Async } from './math.js';
 import { t, applyI18n } from './i18n.js';
 import { setBusyLabel } from './busy.js';
 
@@ -317,10 +317,20 @@ function updateCalibRowMeta(op, rte, metaEl) {
     if (derivedEl) derivedEl.innerText = annual > 0 ? `≈ ${Math.round(daily).toLocaleString()} / weekday` : '—';
 }
 
-export function updateCalibSummary(solvedOverride) {
+let _calibSummarySeq = 0;
+
+export async function updateCalibSummary(solvedOverride) {
     const summaryEl = document.getElementById('calibSummary');
     if (!summaryEl) return;
-    const result = solvedOverride !== undefined ? solvedOverride : solveBeta0();
+    const seq = ++_calibSummarySeq;
+    let result = solvedOverride;
+    if (result === undefined) {
+        try { result = await solveBeta0Async(); } catch (e) {
+            console.warn('Calibration summary failed:', e);
+            result = null;
+        }
+        if (seq !== _calibSummarySeq) return;
+    }
     if (result === null || (result && result.solved === null)) {
         summaryEl.style.display = 'none';
         return;

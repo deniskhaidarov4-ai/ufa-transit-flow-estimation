@@ -4,7 +4,7 @@ import { normalizeFareCollection } from './dwellModel.js';
 import { normalizeObservations } from './observations.js';
 import { normalizeCostAssumptions, normalizeActiveRouteBySubview, normalizeDutyRulesByMode } from './workspaceMigrations.js';
 import { normalizeCurveRules, normalizeTrackLines } from './trackModel.js';
-import { solveBeta0 } from './math.js';
+import { solveBeta0Async } from './math.js';
 import { newRouteUid, normalizeSchemeLibrary } from './schemeLibrary.js';
 
 export function migrateStopDatabase(stops) {
@@ -78,27 +78,34 @@ import { normalizeScenarioBase, normalizeScenarios, normalizeScenarioBar, normal
 import { applyPersistedOperatingModel } from './operatingModel.js';
 export { migrateWorkspacePayload };
 
-export function runBeta0MigrationIfNeeded() {
-    if (state._migratedBeta0_2_3_1) return;
-    let hasRidership = false;
-    for (const op in state.operators) {
-        for (const rte in state.operators[op].routes) {
-            if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
-        }
-        if (hasRidership) break;
-    }
-    if (hasRidership) {
-        try {
-            const result = solveBeta0();
-            if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
-                const clamped = Math.max(0.1, Math.min(10, result.solved));
-                state.sliders.b0 = clamped;
-                console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
+let _beta0MigrationRunning = false;
+
+export async function runBeta0MigrationIfNeeded() {
+    if (state._migratedBeta0_2_3_1 || _beta0MigrationRunning) return;
+    _beta0MigrationRunning = true;
+    try {
+        let hasRidership = false;
+        for (const op in state.operators) {
+            for (const rte in state.operators[op].routes) {
+                if ((state.operators[op].routes[rte].annualRidership || 0) > 0) { hasRidership = true; break; }
             }
-        } catch (e) { console.error("β0 migration failed:", e); }
+            if (hasRidership) break;
+        }
+        if (hasRidership) {
+            try {
+                const result = await solveBeta0Async();
+                if (result && typeof result.solved === 'number' && isFinite(result.solved)) {
+                    const clamped = Math.max(0.1, Math.min(10, result.solved));
+                    state.sliders.b0 = clamped;
+                    console.log(`v2.3.1 migration: β0 auto-solved to ${clamped.toFixed(2)} (${result.count} routes, ${result.servedPairs} place pairs).`);
+                }
+            } catch (e) { console.error("β0 migration failed:", e); }
+        }
+        state._migratedBeta0_2_3_1 = true;
+        setTimeout(() => window.saveState?.(true), 100);
+    } finally {
+        _beta0MigrationRunning = false;
     }
-    state._migratedBeta0_2_3_1 = true;
-    setTimeout(() => window.saveState?.(true), 100);
 }
 
 export function applyHydratedWorkspace(parsed) {

@@ -819,8 +819,10 @@ check('capacity', 'a window\'s riders become a head count per departure, and the
                 'both small routes report their own refusal origin');
 
             const roomy = solve('small', 'big');
-            assert(close(roomy.result.constraints.reassigned, 86.3636363636, 1e-6),
-                `A's 86 refused riders move to B: ${roomy.result.constraints.reassigned}`);
+            // Crowding feedback prices A's full bus against B, so A starts with fewer riders and its
+            // unmet (non-tail) riders are the ones that move to B in the final pass.
+            assert(close(roomy.result.constraints.reassigned, 54.81343357604375, 1e-6),
+                `A's unmet riders move to B: ${roomy.result.constraints.reassigned}`);
             assert(close(roomy.A, 50, 1e-6), `A still carries its 50 places: ${roomy.A}`);
             assert(close(roomy.BFloat, 222.7272727272, 1e-6), `B carries its own plus the moved: ${roomy.BFloat}`);
             assert(close(roomy.result.constraints.rejected, 27.2727272727, 1e-6),

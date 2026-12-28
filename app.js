@@ -6,7 +6,7 @@ import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
 import './busy.js';
 import { map, drawAllRoutes } from './map.js';
-import { recalculateModel, solveBeta0 } from './math.js';
+import { recalculateModel, solveBeta0Async } from './math.js';
 import { initTabs, refreshRolesTab, refreshHistoryTab } from './tabs.js';
 import { workspaceHref } from './workspaceUrl.js';
 import { renderRolesUsers } from './rolesUsers.js';
@@ -277,9 +277,9 @@ function closeGlobalCalibrationModal() {
 
 document.getElementById('closeGlobalCalibrationBtn')?.addEventListener('click', closeGlobalCalibrationModal);
 
-document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
+document.getElementById('calibPreviewBtn')?.addEventListener('click', async () => {
     if (state.isViewingShared) return;
-    const result = solveBeta0();
+    const result = await solveBeta0Async();
     if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;
@@ -288,9 +288,9 @@ document.getElementById('calibPreviewBtn')?.addEventListener('click', () => {
     updateCalibSummary(result);
 });
 
-document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', () => {
+document.getElementById('calibrateWorkspaceBtn')?.addEventListener('click', async () => {
     if (state.isViewingShared) return;
-    const result = solveBeta0();
+    const result = await solveBeta0Async();
     if (!result) return alert(t('ui.alert.ridershipNeeded'));
     const clamped = Math.max(0.1, Math.min(10, result.solved));
     state.sliders.b0 = clamped;

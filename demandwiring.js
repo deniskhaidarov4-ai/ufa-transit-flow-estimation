@@ -793,6 +793,21 @@ export function buildDemandPlaceOD(options = {}) {
     return runPlanSync(buildDemandPlaceODPlan(options));
 }
 
+// Async builder for read-only panels that need a specific rate without changing the workspace rate.
+export async function buildDemandPlaceODAsync(options = {}) {
+    return runPlanAsync(buildDemandPlaceODPlan(options));
+}
+
+// The cached demand result only when it matches the current state; returns null instead of
+// starting a blocking build. Rendering code uses this to schedule an async refresh.
+export function peekDemandPlaceOD({ places, zones = null } = {}) {
+    if (!_enabled || !_cache.result) return null;
+    const placeList = places || computePlaces();
+    const zoneResult = zones || computeDemandZones();
+    if (!zoneResult || !zoneResult.ready) return null;
+    return _cache.sig === wireSignature(placeList, zoneResult) ? _cache.result : null;
+}
+
 /**
  * Current enabled wiring result, or {ready:false} when disabled/unavailable.
  * The result is cached by zone signature, places, rate and access threshold.

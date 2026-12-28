@@ -93,7 +93,7 @@ map.on('click', async (e) => {
     }
 
     if (getInteractionMode() === 'inspectGrid') {
-        openGridInspector(e.latlng);
+        await openGridInspector(e.latlng);
         return;
     }
 
