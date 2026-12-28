@@ -289,6 +289,10 @@ function run() {
         // Node choices of the first line include the end node with its connection label.
         const exitOptions = [...selectsOf(rowsNow[0]).exit.options].map(o => o.textContent);
         assert(exitOptions.some(t => /Point 2 — end/.test(t)), `the end node must be named, got ${JSON.stringify(exitOptions)}`);
+        // Line A's end node has no stored connection of its own, but Line B's first node connects
+        // to it: the point selector must still mark it as connected to Line B.
+        assert(exitOptions.some(t => /Point 2 — end — connects to Line B/.test(t)),
+            `a host point connected from another line must name that line, got ${JSON.stringify(exitOptions)}`);
         const enterOptions = [...selectsOf(rowsNow[1]).enter.options].map(o => o.textContent);
         assert(enterOptions.some(t => /connects to Line A/.test(t)), `the connected node must name Line A, got ${JSON.stringify(enterOptions)}`);
         // Pick the exit of line 1 only: still a missing switch point.

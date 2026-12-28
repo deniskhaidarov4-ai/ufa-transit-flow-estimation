@@ -223,6 +223,7 @@ export function syncSlidersToDOM() {
 
     if (document.getElementById('tp_minKm')) document.getElementById('tp_minKm').value = state.tripPenalty.minKm;
     if (document.getElementById('tp_fullKm')) document.getElementById('tp_fullKm').value = state.tripPenalty.fullKm;
+    if (document.getElementById('tp_placeKm')) document.getElementById('tp_placeKm').value = state.tripPenalty.placeKm ?? state.tripPenalty.minKm ?? 0.4;
     if (document.getElementById('allocation_sensitivity')) document.getElementById('allocation_sensitivity').value = state.allocationSensitivity;
     if (document.getElementById('transferRoutingToggle')) document.getElementById('transferRoutingToggle').checked = state.transferRouting?.enabled === true;
 
@@ -279,7 +280,7 @@ export function populateGlobalCalibration() {
             row.className = 'calib-row';
             const nameEl = document.createElement('div');
             nameEl.className = 'calib-row-name';
-            nameEl.innerText = rte;
+            nameEl.innerText = routeTitle(route, rte);
             const inputEl = document.createElement('input');
             inputEl.type = 'number'; inputEl.className = 'calib-row-input';
             inputEl.placeholder = 'Annual ridership';

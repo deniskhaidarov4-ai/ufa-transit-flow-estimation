@@ -1,6 +1,6 @@
 import { state, normalizeGhostPopScale } from './state.js';
 import { normalizeMode, routeModeLocked } from './transitModes.js';
-import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeNumberConflict, freeRouteKey } from './routeIdentity.js';
 import { openGeometryEditor, closeGeometryEditor, hasUnsavedTrackDraft } from './trackEditor.js';
 import { normalizeDeterrence } from './demandmodel.js';
 import { getInteractionMode, onInteractionModeChange } from './interactionMode.js';
@@ -417,14 +417,6 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     const cleanColor = newColor.replace(/^#/, '');
     if (!newName) { alert(t('ui.alert.routeNumberEmpty')); return; }
     if (!state.operators[newOperator]) { alert(t('ui.alert.targetOperatorGone')); return; }
-    const nameChanged = newName !== rte;
-    const opChanged = newOperator !== op;
-    if (nameChanged || opChanged) {
-        if (state.operators[newOperator]?.routes[newName]) {
-            alert(t('ui.alert.routeNumberExists'));
-            return;
-        }
-    }
     const route = state.operators[op].routes[rte];
     const previousMode = normalizeMode(route.mode);
     const requestedMode = normalizeMode(document.getElementById('rs_mode')?.value);
@@ -432,6 +424,20 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
         alert(t('ui.alert.routeModeLocked'));
         return;
     }
+    const storedNumber = normalizeRouteNumber(route.number, rte);
+    const nameChanged = newName !== storedNumber;
+    const opChanged = newOperator !== op;
+    const targetRoutes = state.operators[newOperator].routes;
+    if (nameChanged || opChanged || requestedMode !== previousMode) {
+        if (routeNumberConflict(targetRoutes, newName, requestedMode, opChanged ? null : rte)) {
+            alert(t('ui.alert.routeNumberExists'));
+            return;
+        }
+    }
+    // A number change keeps the number as the key. When another route already holds that key
+    // (the other mode with the same number), the key gets a mode suffix instead.
+    const keepKey = !opChanged && !nameChanged;
+    const newKey = keepKey ? rte : freeRouteKey(targetRoutes, newName, requestedMode, opChanged ? null : rte);
     // Travel inputs before the edit: a label-only Apply must not invalidate travel caches.
     const travelBefore = [previousMode, JSON.stringify(route.lines || null), JSON.stringify(route.stopPositions || null)].join('|');
     route.mode = requestedMode;
@@ -445,26 +451,26 @@ document.getElementById('applyRouteSettingsBtn')?.addEventListener('click', () =
     invalidate(KINDS.LABEL, 'route');
     if (travelBefore !== travelAfter) invalidate(KINDS.ROUTE_TRAVEL, 'route-settings');
 
-    const oldKey = `${op}||${rte}`;
-    const newKey = `${newOperator}||${newName}`;
-    if (oldKey !== newKey && state.routeLayerGroups[oldKey]) {
-        const oldGroup = state.routeLayerGroups[oldKey];
+    const oldLayerKey = `${op}||${rte}`;
+    const newLayerKey = `${newOperator}||${newKey}`;
+    if (oldLayerKey !== newLayerKey && state.routeLayerGroups[oldLayerKey]) {
+        const oldGroup = state.routeLayerGroups[oldLayerKey];
         if (map.hasLayer(oldGroup)) map.removeLayer(oldGroup);
         try { oldGroup.clearLayers(); } catch (_) {}
-        delete state.routeLayerGroups[oldKey];
+        delete state.routeLayerGroups[oldLayerKey];
     }
 
     if (opChanged) {
         delete state.operators[op].routes[rte];
-        state.operators[newOperator].routes[newName] = route;
+        targetRoutes[newKey] = route;
         if (state.activeOperatorName === op && state.activeRouteName === rte) {
-            state.activeOperatorName = newOperator; state.activeRouteName = newName;
+            state.activeOperatorName = newOperator; state.activeRouteName = newKey;
             // _activeRouteMine stays as-is: a rename by this user keeps the route 'mine'.
         }
-    } else if (nameChanged) {
-        state.operators[op].routes[newName] = route;
+    } else if (newKey !== rte) {
+        state.operators[op].routes[newKey] = route;
         delete state.operators[op].routes[rte];
-        if (state.activeOperatorName === op && state.activeRouteName === rte) state.activeRouteName = newName;
+        if (state.activeOperatorName === op && state.activeRouteName === rte) state.activeRouteName = newKey;
     }
 
     saveState(); window.updateUI();

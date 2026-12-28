@@ -4,9 +4,9 @@ import { map, updateAllLayerVisibilities, drawAllRoutes } from './map.js';
 import { saveState, queueHistoryAction } from './firebase.js';
 import { normalizeRouteService } from './operatingModel.js';
 import { TRANSIT_MODES, MODE_LABELS, DEFAULT_TRANSIT_MODE, normalizeMode, routeModeLocked } from './transitModes.js';
-import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope } from './routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeNumberConflict, freeRouteKey } from './routeIdentity.js';
 import { TRACK_MODES, normalizeCurveRules, RULE_MODES, routeDesignSpeedKmH, normalizeRouteLineSequence, normalizeRouteStopPositions, lineStopOf } from './trackModel.js';
-import { projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems } from './trackCurves.js';
+import { buildTrackGeometry, projectStopOnLine, routeLineSequenceOf, routeStopPositionsOf, routeSwitchProblems, CLOSED_LOOP_TOLERANCE_M } from './trackCurves.js';
 import { newRouteUid } from './schemeLibrary.js';
 
 function fillModeSelect(select, selected) {
@@ -106,12 +106,52 @@ function findLineById(lineId) {
     return (Array.isArray(state.trackLines) ? state.trackLines : []).find(l => l && l.id === lineId) || null;
 }
 
-function nodeOptionLabel(line, node, index) {
+function lineNodeChainages(line, rule, speed) {
+    const nodes = Array.isArray(line && line.nodes) ? line.nodes : [];
+    const segments = Array.isArray(line && line.segments) ? line.segments : [];
+    const geometry = buildTrackGeometry({ nodes, segments }, rule, speed);
+    if (!geometry.ok) return null;
+    return nodes.map((_, index) => {
+        if (index === 0) return 0;
+        const segment = geometry.segments && geometry.segments[index - 1];
+        return segment && Number.isFinite(segment.endChainageM) ? segment.endChainageM : null;
+    });
+}
+
+// Every line that touches this node: its own stored connection, and any other line whose node
+// connects to this line at the same start/end/interior point. The second case covers junction
+// nodes added to the host line when another line was connected to it.
+function connectedLineNames(line, node, index, chainages, allLines, mode) {
+    const names = [];
+    const add = (name) => { if (name && !names.includes(name)) names.push(name); };
+    const direct = node && node.connection ? findLineById(node.connection.lineId) : null;
+    if (direct) add(direct.name || direct.id);
+    if (!line || !node) return names;
+    const nodeCount = Array.isArray(line.nodes) ? line.nodes.length : 0;
+    for (const other of Array.isArray(allLines) ? allLines : []) {
+        if (!other || other.id === line.id || normalizeMode(other.mode) !== mode) continue;
+        for (const otherNode of Array.isArray(other.nodes) ? other.nodes : []) {
+            const connection = otherNode && otherNode.connection;
+            if (!connection || connection.lineId !== line.id) continue;
+            let matches = false;
+            if (connection.at === 'start') matches = index === 0;
+            else if (connection.at === 'end') matches = index === nodeCount - 1;
+            else if (connection.at === 'interior') {
+                const chainage = chainages ? chainages[index] : null;
+                matches = Number.isFinite(chainage) && Number.isFinite(Number(connection.chainageM))
+                    && Math.abs(chainage - Number(connection.chainageM)) <= CLOSED_LOOP_TOLERANCE_M;
+            }
+            if (matches) add(other.name || other.id);
+        }
+    }
+    return names;
+}
+
+function nodeOptionLabel(line, node, index, connectedNames = []) {
     const parts = [t('ui.routeLines.pointLabel', { number: index + 1 })];
     if (index === 0) parts.push(t('ui.geom.pointStart'));
     else if (index === line.nodes.length - 1) parts.push(t('ui.geom.pointEnd'));
-    const target = node.connection ? findLineById(node.connection.lineId) : null;
-    if (target) parts.push(t('ui.routeLines.pointConnectsTo', { line: target.name || target.id }));
+    if (connectedNames.length) parts.push(t('ui.routeLines.pointConnectsTo', { line: connectedNames.join(', ') }));
     return parts.join(' — ');
 }
 
@@ -130,6 +170,9 @@ function renderRouteSequenceEditor() {
     if (!host || !draft) return;
     const mode = draft.mode;
     const lines = lineOptionsForMode(mode);
+    const draftRoute = state.operators?.[draft.op]?.routes?.[draft.rte];
+    const rule = RULE_MODES.includes(mode) ? normalizeCurveRules(state.curveRules)[mode] : null;
+    const speed = routeDesignSpeedKmH(draftRoute, state.modelConstants?.speedKmH);
     host.innerHTML = '';
     if (!draft.lines.length) {
         const empty = document.createElement('span');
@@ -202,6 +245,7 @@ function renderRouteSequenceEditor() {
         row.appendChild(lineSelect);
 
         const line = lines.find(l => l.id === item.lineId) || null;
+        const chainages = line ? lineNodeChainages(line, rule, speed) : null;
         const nodeSelect = (field, emptyText) => {
             const sel = document.createElement('select');
             sel.dataset.rsSeq = field;
@@ -212,7 +256,8 @@ function renderRouteSequenceEditor() {
             nodes.forEach((node, ni) => {
                 const opt = document.createElement('option');
                 opt.value = node.id;
-                opt.innerText = nodeOptionLabel(line, node, ni);
+                const names = connectedLineNames(line, node, ni, chainages, lines, mode);
+                opt.innerText = nodeOptionLabel(line, node, ni, names);
                 sel.appendChild(opt);
             });
             const current = item[field] || '';
@@ -612,13 +657,15 @@ window.confirmNewRoute = function() {
     if (!targetOp || !state.operators[targetOp]) return alert(t('ui.alert.operatorGone'));
     const newName = normalizeRouteNumber(document.getElementById('nr_name')?.value || '');
     if (!newName) return alert(t('ui.alert.routeNumberEmpty'));
-    if (state.operators[targetOp].routes[newName]) {
-        return alert(t('ui.alert.routeExistsInOp', { route: newName, operator: targetOp }));
-    }
     const newLabel = normalizeRouteName(document.getElementById('nr_label')?.value || '');
     const newMode = normalizeMode(document.getElementById('nr_mode')?.value);
+    const routes = state.operators[targetOp].routes;
+    if (routeNumberConflict(routes, newName, newMode)) {
+        return alert(t('ui.alert.routeExistsInOp', { route: newName, operator: targetOp }));
+    }
+    const routeKey = freeRouteKey(routes, newName, newMode);
     
-    state.operators[targetOp].routes[newName] = {
+    routes[routeKey] = {
         uid: newRouteUid(),
         stopRefs: [],
         visible: true,
@@ -637,7 +684,7 @@ window.confirmNewRoute = function() {
     };
     
     state.activeOperatorName = targetOp;
-    state.activeRouteName = newName;
+    state.activeRouteName = routeKey;
     state._insertAfterStopId = null;
     state._insertAfterIndex = null;
     state._manageStopsSig = null;
@@ -645,7 +692,7 @@ window.confirmNewRoute = function() {
     document.getElementById('newRouteModal')?.classList.remove('show');
     window.newRouteContext = null;
     
-    queueHistoryAction('route_create', { routeKey: newName, operator: targetOp });    saveState();
+    queueHistoryAction('route_create', { routeKey, operator: targetOp });    saveState();
     window.updateUI();
 };
 

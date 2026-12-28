@@ -18,7 +18,7 @@ import {
     normalizeVehicle, validateVehicle, vehiclesForMode, defaultVehicleForMode,
     vehicleMatchesMode, vehicleModeProblem
 } from '../../operatingModel.js';
-import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeTitle } from '../../routeIdentity.js';
+import { normalizeRouteNumber, normalizeRouteName, normalizeRouteScope, routeTitle, routeNumberConflict, freeRouteKey } from '../../routeIdentity.js';
 import { segmentKey, splitSegmentKey, normalizeSegmentTimes } from '../../segmentTimes.js';
 
 let passed = 0;
@@ -314,6 +314,24 @@ check('schema v42: old routes become municipal, intermunicipal survives at v42, 
     assert.equal(current.operators.Op.routes.C.scope, 'municipal', 'missing scope on v42 becomes municipal');
     assert.equal(current.scenarioBase.operators.Op.routes.A.scope, 'intermunicipal', 'scenario base intermunicipal survives at v42');
     return 'v41 -> v42: all live, scenario base, scenario and rollback routes become municipal; v42 keeps intermunicipal and repairs junk; idempotent';
+});
+
+check('a route number can repeat in one operator when the mode differs', () => {
+    const routes = {
+        '5': { number: '5', name: 'Tram 5', mode: 'tram' },
+        '5 (trolleybus)': { number: '5', name: 'Trolleybus 5', mode: 'trolleybus' },
+        '7': { name: 'Legacy seven', mode: 'bus' }
+    };
+    assert.equal(routeNumberConflict(routes, '5', 'tram'), '5', 'same number and same mode conflicts');
+    assert.equal(routeNumberConflict(routes, '5', 'trolleybus'), '5 (trolleybus)', 'same number and same mode conflicts on a suffixed key');
+    assert.equal(routeNumberConflict(routes, '5', 'bus'), null, 'same number on another mode is allowed');
+    assert.equal(routeNumberConflict(routes, '5', 'tram', '5'), null, 'a route does not conflict with itself');
+    assert.equal(routeNumberConflict(routes, '7', 'bus'), '7', 'an old route with no stored number reads its key');
+    assert.equal(freeRouteKey(routes, '5', 'tram'), '5 (tram)', 'a taken number gets a mode suffix');
+    assert.equal(freeRouteKey(routes, '5', 'bus'), '5 (bus)', 'another mode gets its own suffix');
+    assert.equal(freeRouteKey({ '5': {}, '5 (bus)': {} }, '5', 'bus'), '5 (bus 2)', 'a taken suffix gets a counter');
+    assert.equal(freeRouteKey(routes, '9', 'tram'), '9', 'a free number stays the key');
+    return 'conflicts only on number + mode; extra keys carry the mode suffix and a counter';
 });
 
 if (!passed && process.exitCode) console.log('\nFAILED');
