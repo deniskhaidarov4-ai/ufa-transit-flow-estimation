@@ -85,7 +85,13 @@ export function ensureAllocationFresh(options = {}) {
             // solve. A restored cache never reaches this branch, so opening a saved workspace
             // does not write back a cache it already has.
             try {
-                if (hasFreshDailyAllocationCache() && typeof window.saveState === 'function') {
+                // The cache is derived data. Do not start this opportunistic save while another
+                // save is pending or writing: a newer save cancels the older write, and an editor
+                // save that loses that race reports a failure for a line that is already saved
+                // and, for a new line, pushes a second copy of the same geometry on the retry.
+                if (!state._isSavingDebounced && state.isHydrated
+                    && hasFreshDailyAllocationCache()
+                    && typeof window.saveState === 'function') {
                     window.saveState();
                 }
             } catch (e) { console.warn('Allocation cache save failed:', e); }

@@ -1926,6 +1926,42 @@ check('dragging connector handles writes depth/offset or chainage and keeps the 
     return 'loop drag writes depth/offset with 1 m minimum; crossover drag writes clamped chainage; flare and length stay';
 });
 
+check('a failing allocation cache block cannot block saving the track lines', () => {
+    const id = 'cache_fail_line';
+    const line = {
+        id, name: 'Cache fault line', mode: 'ferry',
+        nodes: [node(0, 0, 'a'), node(500, 0, 'b')],
+        segments: [straight('a', 'b', 's1')]
+    };
+    const saved = {
+        trackLines: state.trackLines, curveRules: state.curveRules, operators: state.operators,
+        stopDatabase: state.stopDatabase, period: state.period, allocatedCache: state.allocatedCache
+    };
+    try {
+        state.trackLines = [line];
+        state.curveRules = defaultCurveRules();
+        state.stopDatabase = {};
+        state.period = 'daily';
+        // A route without stopRefs makes the allocation signature throw. The save payload must
+        // still carry the geometry instead of aborting the whole workspace save.
+        state.operators = { op: { visible: true, routes: { broken: { mode: 'bus', number: 'broken' } } } };
+        state.allocatedCache = { sig: 'stale', perRoute: {}, summary: null };
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        assert.equal(payload.trackLines && payload.trackLines.length, 1, 'the line must still be in the payload');
+        assert.equal(payload.trackLines[0].id, id);
+        assert.equal('allocationCache' in payload, false, 'no cache block is written when packing fails');
+        assert.equal(payload.operators.op.routes.broken.number, 'broken', 'the rest of the workspace is still written');
+    } finally {
+        state.trackLines = saved.trackLines;
+        state.curveRules = saved.curveRules;
+        state.operators = saved.operators;
+        state.stopDatabase = saved.stopDatabase;
+        state.period = saved.period;
+        state.allocatedCache = saved.allocatedCache;
+    }
+    return 'cache fault omitted; track lines and the rest of the payload still saved';
+});
+
 function cloneJson(value) { return JSON.parse(JSON.stringify(value)); }
 
 if (failed) console.log(`\n${failed} FAILED`);

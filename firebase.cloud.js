@@ -165,6 +165,18 @@ let _pendingFlush = null;
 // Writes run one after another. An immediate editor save must not race a later save and overwrite
 // the newer payload with the older one when both reach Firestore out of order.
 let _cloudWriteChain = Promise.resolve();
+// Content hash (sha256) of the payload this tab wrote last. The realtime listener skips the
+// Firestore echo of that write: state already holds it, and re-hydrating it would replace edits
+// made after the save was captured (track lines included) and block saves while it runs.
+let _lastCommittedSha = null;
+
+function envelopeSha(raw) {
+    if (typeof raw !== 'string') return null;
+    try {
+        const env = JSON.parse(raw);
+        return env && typeof env.sha256 === 'string' ? env.sha256 : null;
+    } catch (e) { return null; }
+}
 
 export async function saveState(force = false, options = {}) {
     if (state.isViewingShared || !state.isFirebaseReady || !state.activeWorkspaceId) return false;
@@ -221,6 +233,7 @@ export async function saveState(force = false, options = {}) {
                 access: state.currentWorkspaceAccess,
                 name: workspaceName
             });
+            _lastCommittedSha = encoded.sha256 || null;
             if (seq === _saveSeq) clearPendingDutyRules(savedWorkspaceId);
             clearPendingSchemesIfOlder(savedWorkspaceId, capturedAt);
             // --- Wave 13: record history ---
@@ -369,11 +382,20 @@ export function setupRealtimeListener() {
     state.activeUnsubscribe = onSnapshot(doc(db, "workspaces", state.activeWorkspaceId), async (docSnap) => {
         if (state.isSavingLocally) return;
         if (!docSnap.exists()) return;
+        // Local optimistic writes and the server echo of the payload this tab wrote last are not
+        // news: state already holds them. Re-hydrating them would replace in-memory edits made
+        // after the save was captured and refuse saves ("Workspace is not hydrated yet") while
+        // the decode runs. Only a document written by someone else is applied here.
+        if (docSnap.metadata && docSnap.metadata.hasPendingWrites) return;
+        const docData = docSnap.data();
+        const docSha = isChunkedManifest(docData.manifest)
+            ? (docData.manifest.sha256 || null)
+            : envelopeSha(docData.data);
+        if (docSha && docSha === _lastCommittedSha) return;
         try {
             state.isHydrated = false;
 
             state.isWorkspaceApplied = false;
-            const docData = docSnap.data(); 
             state.currentWorkspaceOwnerId = docData.ownerId;
             // Wave 13: top-level history field (legacy access.history adopted on read).
             state.workspaceHistory = Array.isArray(docData.history) ? docData.history
@@ -1068,6 +1090,7 @@ export async function replaceWorkspacePayload(id, payloadStr, meta) {
         encoded = await encodeWorkspaceForStorage(payloadStr, SCHEMA_VERSION);
         if (seq !== _saveSeq) return null;
         await writeWorkspaceRecord(id, encoded, meta);
+        _lastCommittedSha = encoded.sha256 || null;
         clearPendingDutyRules(id);
         clearPendingSchemes(id);
         updateStorageMeter(encoded.bytes, 'saved', {
