@@ -1,5 +1,5 @@
 import { state, stopPoiCount, getAttractionMass } from './state.js';
-import { computeRouteOD, computeRouteODAsync, computeRouteGeometry, getNetworkSummary, getNetworkSummaryAsync, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches, hasFreshDailyAllocationCache } from './allocation.js';
+import { computeRouteOD, computeRouteODAsync, computeRouteGeometry, getNetworkSummary, getNetworkSummaryAsync, allocationIsFresh, getProposedMaximalDemand, clearAllocationCaches, hasFreshDailyAllocationCache, setAllocationProgressListener } from './allocation.js';
 import { routeCapacityReport, clearRouteCapacityCache } from './routeCapacity.js';
 import { clearDemandWiringCache } from './demandwiring.js';
 import { clearDemandZoneCache } from './demandzones.js';
@@ -11,6 +11,9 @@ import { formatLevel } from './demandLevels.js';
 import { legLabel, escapeHtml } from './utils.js';
 import { t, translateUi } from './i18n.js';
 import { setBusyLabel } from './busy.js';
+
+// A cold solve reports its stage and round here, so the corner flag shows live progress.
+setAllocationProgressListener((text) => setBusyLabel('allocation', text));
 
 let _allocationSolvePromise = null;
 let _manualRecalcPromise = null;

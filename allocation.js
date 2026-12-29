@@ -186,19 +186,25 @@ function addVisitFlow(store, routeKey, legIndex, soPos, sdPos, flow) {
     row[sdPos] = (row[sdPos] || 0) + flow;
 }
 
+// Every writer of an entry's cells bumps cellsRev; routeCapacity caches its cell matrices on it.
+function bumpCellsRev(entry) {
+    if (entry) entry.cellsRev = (typeof entry.cellsRev === 'number' ? entry.cellsRev : 0) + 1;
+}
+
 function addEntryVisitFlow(entry, legIndex, soPos, sdPos, flow) {
     if (!(flow > 0) || !(soPos >= 0) || !(sdPos > soPos)) return;
     if (!entry.visitCells) entry.visitCells = {};
     const legCells = entry.visitCells[legIndex] || (entry.visitCells[legIndex] = {});
     const row = legCells[soPos] || (legCells[soPos] = {});
     row[sdPos] = (row[sdPos] || 0) + flow;
+    bumpCellsRev(entry);
 }
 
 function subtractEntryVisitFlow(entry, legIndex, soPos, sdPos, delta) {
     if (!(delta > 0) || soPos == null || sdPos == null) return;
     const legCells = entry.visitCells && entry.visitCells[legIndex];
     const row = legCells && legCells[soPos];
-    if (row && row[sdPos] != null) row[sdPos] = Math.max(0, row[sdPos] - delta);
+    if (row && row[sdPos] != null) { row[sdPos] = Math.max(0, row[sdPos] - delta); bumpCellsRev(entry); }
 }
 
 function syncVisitFlows(entry) {
@@ -297,6 +303,7 @@ function rebuildRouteDerived(entry, struct) {
     const intMap = largestRemainderRound(flat, target);
 
     entry.allocFloat = nestedFromFlat(flat);
+    bumpCellsRev(entry);
     entry.bestAlloc = {};
     for (const key in intMap) {
         const at = key.indexOf('||');
@@ -346,7 +353,7 @@ function routeBuiltLoads(routeKey, perRoute, staticCache) {
     if (at < 0) return null;
     const opKey = routeKey.slice(0, at);
     const routeKey2 = routeKey.slice(at + 2);
-    const built = buildRouteCapacity(opKey, routeKey2, entry, { loadsOnly: true, staticCache });
+    const built = buildRouteCapacity(opKey, routeKey2, entry, { loadsOnly: true, staticCache, omitOdCells: true, compactLoads: true });
     return built && built.available ? built : null;
 }
 
@@ -415,8 +422,10 @@ function pairFree(built, legIndex, so, sd, afterMinute = null, soPos = null, sdP
     return entry.untimed + (entry.prefix[entry.minutes.length] - entry.prefix[lo]);
 }
 
-function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null }) {
+function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows = null, maxIterations = REASSIGNMENT_MAX_ITERATIONS, rebuildEachPlacement = false, staticCache = null, solveLabel = null }) {
     const slice = { t: nowMs() };
+    const progressBase = progressBaseFor({ solveLabel });
+    reportAllocationProgress(`${progressBase} · taking refused riders off routes`);
     const pending = new Map();
     const rejected = new Map();
     const changed = new Set();
@@ -591,6 +600,7 @@ function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, pl
                 const pair = oPlace + '||' + placeOfStop[cell.sd];
                 byPair.set(pair, (byPair.get(pair) || 0) + delta);
             }
+            bumpCellsRev(entry);
             return { leftover: amount - take, removed: take, byPair };
         }
 
@@ -624,6 +634,7 @@ function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, pl
             byPair.set(oPlace + '||' + placeOfStop[cell.sd],
                 (byPair.get(oPlace + '||' + placeOfStop[cell.sd]) || 0) + delta);
         }
+        bumpCellsRev(entry);
         return { leftover: amount - take, removed: take, byPair };
     }
 
@@ -785,6 +796,9 @@ function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, pl
         yield;
         iterations += 1;
         let movedThisRound = 0;
+        let roundDone = 0;
+        let lastProgressAt = nowMs();
+        reportAllocationProgress(`${progressBase} · capacity round ${iterations}/${maxIterations} · ${pending.size} pairs waiting`);
         // Boardings added this round are not in the route total until the round ends, so keep a
         // running count as they are placed; routeRoomFor() subtracts it. Otherwise two chunks in
         // the same round could each spend the same spare seat.
@@ -882,6 +896,7 @@ function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, pl
                     addEntryVisitFlow(entry, leg.legIndex, leg.soPos, leg.sdPos, add);
                     if (!entry.allocFloat[leg.so]) entry.allocFloat[leg.so] = {};
                     entry.allocFloat[leg.so][leg.sd] = (entry.allocFloat[leg.so][leg.sd] || 0) + add;
+                    bumpCellsRev(entry);
                     const board = entry.stopBoardings && entry.stopBoardings[leg.legIndex];
                     if (board) board[leg.so] = (board[leg.so] || 0) + add;
                     const alight = entry.stopAlightings && entry.stopAlightings[leg.legIndex];
@@ -913,8 +928,14 @@ function* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, pl
             moved += placed;
             movedThisRound += placed;
             if (chunk.amount <= 1e-9) pending.delete(key);
+            roundDone += 1;
+            if (nowMs() - lastProgressAt > 250) {
+                lastProgressAt = nowMs();
+                reportAllocationProgress(`${progressBase} · capacity round ${iterations}/${maxIterations} · ${roundDone} checked · ${pending.size} pairs waiting`);
+            }
             yield* slicePause(slice);
         }
+        reportAllocationProgress(`${progressBase} · capacity round ${iterations}/${maxIterations} · ${roundDone} checked · ${pending.size} pairs waiting`);
         yield* rebuildChanged();
         if (!movedThisRound) { stalled = true; break; }
     }
@@ -1369,7 +1390,7 @@ function* allocationPassPlan(matrixOverride, options) {
         let passes = 1;
         let converged = false;
         let maxChange = null;
-        current = yield* solveAllocationsPlan(matrixOverride, options);
+        current = yield* solveAllocationsPlan(matrixOverride, { ...options, solveLabel: 'pass 1' });
         for (let pass = 1; pass < maxPasses; pass++) {
             const built = buildDwellMap(current, options);
             if (!built.map) {
@@ -1386,7 +1407,7 @@ function* allocationPassPlan(matrixOverride, options) {
             }
             dwellMap = built.map;
             lastBuilt = built;
-            current = yield* solveAllocationsPlan(matrixOverride, { ...options, dwellMap });
+            current = yield* solveAllocationsPlan(matrixOverride, { ...options, dwellMap, solveLabel: `pass ${passes + 1}` });
             passes++;
         }
         if (!converged && lastBuilt && lastBuilt.map) {
@@ -1438,7 +1459,7 @@ function* allocationPassPlan(matrixOverride, options) {
             }
             used = next;
             current = yield* solveAllocationsPlan(matrixOverride, {
-                ...options, dwellMap, crowdingPenalties: used
+                ...options, dwellMap, crowdingPenalties: used, solveLabel: `crowding pass ${i + 1}/${crowdingMax}`
             });
             iterations++;
         }
@@ -1491,7 +1512,7 @@ function routeCrowdingPenalties(result, weightMin, staticCache = null) {
         const rteKey = routeKey.slice(at + 2);
         let built;
         try {
-            built = buildRouteCapacity(opKey, rteKey, entry, { loadsOnly: true, staticCache });
+            built = buildRouteCapacity(opKey, rteKey, entry, { loadsOnly: true, staticCache, omitOdCells: true, compactLoads: true });
         } catch (_) { built = null; }
         if (!built || !built.available || !built.loads || !(built.loads.capacityPerRun > 0)) continue;
         const cap = built.loads.capacityPerRun;
@@ -1579,6 +1600,7 @@ function* slicePause(slice) {
 function* solveAllocationsPlan(matrixOverride = null, options = {}) {
     const slice = { t: nowMs() };
     yield;
+    reportAllocationProgress(`${progressBaseFor(options)} · assigning riders`);
     const places = computePlaces();
     const active = getActiveDemandMatrix(places, matrixOverride);
     const demandOD = active.matrix;
@@ -2195,7 +2217,8 @@ function* solveAllocationsPlan(matrixOverride = null, options = {}) {
             stopAlightings,
             visitCells,
             visitBoardings: {},
-            visitAlightings: {}
+            visitAlightings: {},
+            cellsRev: 0
         };
         syncVisitFlows(perRoute[routeKey]);
         yield* slicePause(slice);
@@ -2208,7 +2231,7 @@ function* solveAllocationsPlan(matrixOverride = null, options = {}) {
     // bus to competition would mix the two losses the ladder exists to separate.
     const applyCapacity = options.constraints !== false;
     const constraints = applyCapacity
-        ? yield* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache })
+        ? yield* constrainAllocationsPlan({ perRoute, routeStructs, pairCompetitors, placeOfStop, transferFlows: transferActive ? transferFlows : null, rebuildEachPlacement: options.rebuildEachPlacement === true, maxIterations: options.reassignmentMaxIterations, staticCache: options.staticCache, solveLabel: options.solveLabel })
         : { maxIterations: 0, iterations: 0, converged: true, reassigned: 0, rejected: 0,
             rejectedByPair: {}, rejectedPairs: 0, unresolved: 0, unresolvedByPair: {},
             reassignmentByStop: [], rejectionByStop: [], unattributed: 0 };
@@ -2349,6 +2372,20 @@ export function cachedNetworkSummary() {
 }
 
 const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+// The UI listens for plain-text progress while a cold solve runs, so a long reassignment pass
+// reads as work in progress instead of a frozen label. A listener that throws never breaks a solve.
+let _allocationProgress = null;
+export function setAllocationProgressListener(listener) {
+    _allocationProgress = typeof listener === 'function' ? listener : null;
+}
+function reportAllocationProgress(text) {
+    if (!_allocationProgress) return;
+    try { _allocationProgress(text); } catch (e) { /* progress text is never part of the result */ }
+}
+function progressBaseFor(options) {
+    return `Computing figures${options && options.solveLabel ? ' · ' + options.solveLabel : ''}`;
+}
 
 /**
  * Coverage, captured by competition.
@@ -2634,7 +2671,8 @@ export function computeRouteGeometry(op, rte) {
         category: route.category || 'current',
         capacityWindow: null, departureMinutes: null, runs: null,
         stopBoardings: {}, stopAlightings: {},
-        visitCells: {}, visitBoardings: {}, visitAlightings: {}
+        visitCells: {}, visitBoardings: {}, visitAlightings: {},
+        cellsRev: 0
     };
 }
 
