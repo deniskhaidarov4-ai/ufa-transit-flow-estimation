@@ -2798,8 +2798,26 @@ function addHostJunctionNodes(activeLine) {
     return problems;
 }
 
+// The Firestore listener re-hydrates the workspace when another tab or user saves: state.trackLines
+// is replaced and saveState refuses writes for that moment. Wait for it to settle BEFORE this save
+// changes state, so an editor save is not refused after it already moved lines and stops.
+async function waitForWorkspaceApplied(timeoutMs = 15000) {
+    const started = Date.now();
+    while (!state.isHydrated && !state.isWorkspaceApplied && Date.now() - started < timeoutMs) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return state.isHydrated || state.isWorkspaceApplied;
+}
+
 async function saveTrackEditor(options = {}) {
     if (!editor) return { ok: false, reason: 'no editor open' };
+    if (!state.isHydrated && !state.isWorkspaceApplied) {
+        const ready = await waitForWorkspaceApplied();
+        if (!ready) {
+            setStatusText(t('ui.geom.saveNotSaved'), '#c92a2a');
+            return { ok: false, reason: 'the workspace is still loading' };
+        }
+    }
     const asBlueprint = options.blueprint === true;
     const mode = editor.mode;
     const name = String(editor.name || '').trim() || defaultEditorLineName(mode);
@@ -3057,32 +3075,38 @@ async function saveTrackEditor(options = {}) {
         return moved;
     };
     // Attached stops move with the line shape while keeping their sideways offset to the track.
-    if (previousLine && Array.isArray(line.stops) && line.stops.length) {
-        const oldLineMode = normalizeMode(previousLine.mode);
+    const moveAttachedStops = (previousShape, nextLine) => {
+        if (!previousShape || !Array.isArray(nextLine.stops) || !nextLine.stops.length) return;
+        const oldLineMode = normalizeMode(previousShape.mode);
         const oldLineRule = RULE_MODES.includes(oldLineMode) ? ruleFor(oldLineMode) : null;
-        const newLineMode = normalizeMode(line.mode);
+        const newLineMode = normalizeMode(nextLine.mode);
         const newLineRule = RULE_MODES.includes(newLineMode) ? ruleFor(newLineMode) : null;
         const oldSpeed = defaultSpeed(oldLineMode);
         const newSpeed = defaultSpeed(newLineMode);
-        for (const row of line.stops) {
+        for (const row of nextLine.stops) {
             const stop = row && state.stopDatabase && state.stopDatabase[row.id];
             if (!stop) continue;
-            const oldPoint = pointAtChainage(previousLine, oldLineRule, row.chainageM, oldSpeed);
-            const newPoint = pointAtChainage(line, newLineRule, row.chainageM, newSpeed);
+            const oldPoint = pointAtChainage(previousShape, oldLineRule, row.chainageM, oldSpeed);
+            const newPoint = pointAtChainage(nextLine, newLineRule, row.chainageM, newSpeed);
             if (oldPoint.ok && newPoint.ok) {
                 stop.lat = Number(stop.lat) + (newPoint.lat - oldPoint.lat);
                 stop.lon = Number(stop.lon) + (newPoint.lon - oldPoint.lon);
             }
         }
-    }
+    };
+    moveAttachedStops(previousLine, line);
     refreshLineStopChainages(line);
     let movedStops = moveStopsOnLine(line);
     syncLineStopsIntoRoutes(line);
-    // A connected line whose shared point moved with this host line must move its own stops too.
+    // A connected line whose shared point moved with this host line must move its own stops too:
+    // the route stops by their chainage and the stops attached to the line by the shape change.
     if (sync.changed) {
         for (const other of state.trackLines) {
             if (!other || other.id === line.id || !Array.isArray(other.nodes)) continue;
             if (!other.nodes.some(n => n && n.connection && n.connection.lineId === line.id)) continue;
+            const previousOther = Array.isArray(previousLines) ? previousLines.find(p => p && p.id === other.id) : null;
+            moveAttachedStops(previousOther, other);
+            refreshLineStopChainages(other);
             movedStops += moveStopsOnLine(other);
         }
     }
@@ -3110,6 +3134,10 @@ async function saveTrackEditor(options = {}) {
         saved = false;
     }
     if (saved === false) {
+        // The line is already in state.trackLines under savedId. Keep the editor bound to it so
+        // the next Save updates this line instead of pushing a second copy of the same geometry.
+        editor.lineId = savedId;
+        syncDeleteLineButton();
         setStatusText(t('ui.geom.saveNotSaved'), '#c92a2a');
         return { ok: false, reason: 'the workspace did not save this line', lineId: savedId, line };
     }

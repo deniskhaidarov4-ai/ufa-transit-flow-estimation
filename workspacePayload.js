@@ -160,7 +160,13 @@ export function buildWorkspacePayload() {
     if (schemes) payload.schemes = schemes;
     // v43: the compact daily allocation cache is derived data, written only when a fresh
     // whole-day solve exists in memory. A fresh workspace, or one on another window, omits it.
-    const allocationCache = getPersistedDailyAllocationCache();
-    if (allocationCache) payload.allocationCache = allocationCache;
+    // It must never block a save: if packing the cache fails, the workspace, its track lines
+    // and every model input are still written, just without the derived block.
+    try {
+        const allocationCache = getPersistedDailyAllocationCache();
+        if (allocationCache) payload.allocationCache = allocationCache;
+    } catch (e) {
+        console.warn('Daily allocation cache omitted from save:', e);
+    }
     return payload;
 }
