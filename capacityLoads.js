@@ -167,7 +167,7 @@ function legRows(leg) {
  *
  * Returns floats for conservation and never rounds: the display rounds, the arithmetic does not.
  */
-export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells, stopIndices, spanStarts, spanEnds } = {}) {
+export function perDepartureLoads({ legs, departures, window, vehicle, stopOffsets, cells, stopIndices, spanStarts, spanEnds, compact = false } = {}) {
     const caps = vehicleCapacities(vehicle);
     const capacityKnown = caps.total > 0;
     // The vehicle's band table is fixed for this call: build it once, not at every stop and stop
@@ -336,8 +336,49 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
     // them on a departure strictly after that clock; using the route's LAST departure would refuse a
     // rider who has been standing at the stop since the morning. Cleared when the queue empties.
     const waitingSinceGrid = legsInOrder.map(leg => new Array(leg.rows.length).fill(null));
-    // One destination map reused across departures and legs; cleared where a leg starts.
-    const carried = new Map();
+    // Destination shares flattened per leg: a slot index per destination key and the proportion,
+    // in the same order the [dest, share] pairs were built. The hot per-stop loop then walks typed
+    // arrays instead of a string-keyed Map per share, which is what 1.26 B share steps cost.
+    const legTables = legsInOrder.map((leg, legPosition) => {
+        const rows = leg.rows;
+        const rowCount = rows.length;
+        const slotOfKey = new Map();
+        const slotKeys = [];
+        const slotOfRow = new Int32Array(rowCount);
+        for (let i = 0; i < rowCount; i++) {
+            const key = rows[i].key;
+            let slot = slotOfKey.get(key);
+            if (slot === undefined) { slot = slotKeys.length; slotOfKey.set(key, slot); slotKeys.push(key); }
+            slotOfRow[i] = slot;
+        }
+        const offsets = new Int32Array(rowCount + 1);
+        let totalShares = 0;
+        const sharesPerRow = destinationShares[legPosition];
+        for (let i = 0; i < rowCount; i++) {
+            offsets[i] = totalShares;
+            totalShares += sharesPerRow[i].shares.length;
+        }
+        offsets[rowCount] = totalShares;
+        const shareSlots = new Int32Array(totalShares);
+        const shareProps = new Float64Array(totalShares);
+        let at = 0;
+        for (let i = 0; i < rowCount; i++) {
+            const shares = sharesPerRow[i].shares;
+            for (let s = 0; s < shares.length; s++) {
+                const dest = shares[s][0];
+                let slot = slotOfKey.get(dest);
+                if (slot === undefined) { slot = slotKeys.length; slotOfKey.set(dest, slot); slotKeys.push(dest); }
+                shareSlots[at] = slot;
+                shareProps[at] = shares[s][1];
+                at++;
+            }
+        }
+        return { slotOfKey, slotKeys, slotOfRow, offsets, shareSlots, shareProps, slotCount: slotKeys.length };
+    });
+    let maxCarriedSlots = 0;
+    for (const t of legTables) if (t.slotCount > maxCarriedSlots) maxCarriedSlots = t.slotCount;
+    // Carried riders by destination slot; zeroed where a leg starts.
+    const carriedArr = new Float64Array(maxCarriedSlots);
     const departureRows = [];
 
 
@@ -358,7 +399,8 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             // to a rider refused upstream still "gets off" and drains the bus before the end of the
             // run: on route 39 the tail then read "0 on board" while the segment table reported 394
             // riders crossing the last link. With it, an alighting is the people who actually boarded.
-            carried.clear();
+            const table = legTables[legPosition];
+            carriedArr.fill(0, 0, table.slotCount);
             const stopsOut = [];
             for (let stopPosition = 0; stopPosition < leg.rows.length; stopPosition++) {
                 const row = leg.rows[stopPosition];
@@ -374,7 +416,8 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     : entry.weight;
                 // The riders who planned to get off here: the ones actually carried, when the solver's
                 // cells are available; otherwise the stop's own demand, clipped to the head count.
-                const destinedHere = carried.get(row.key) || 0;
+                const rowSlot = table.slotOfRow[stopPosition];
+                const destinedHere = legCells ? (carriedArr[rowSlot] || 0) : 0;
                 // A leg ends at an end stop and the solver builds no pair across it, so nobody rides
                 // past the last stop: the bus is empty there by construction, and saying so also
                 // catches anyone the cells failed to place. A run that ends mid-route is the same
@@ -385,7 +428,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 const alight = lastStopOfLeg || lastStopOfRun
                     ? onboard
                     : Math.min(onboard, legCells ? destinedHere : row.alight * weight);
-                if (legCells) carried.delete(row.key);
+                if (legCells) carriedArr[rowSlot] = 0;
                 const arriving = onboard - alight;
                 const offset = Array.isArray(offsets) ? offsets[stopPosition] : null;
                 const stopMinute = Number.isFinite(offset) ? entry.minute + offset : null;
@@ -412,19 +455,23 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                 if (!queued) {
                     // The common case: no backlog at this stop. Walk the fixed destination shares
                     // directly instead of building a Map first.
-                    if (newWants > 0 && wants > 0 && shareInfo.shares.length) {
+                    const shareStart = table.offsets[stopPosition];
+                    const shareEnd = table.offsets[stopPosition + 1];
+                    if (newWants > 0 && wants > 0 && shareEnd > shareStart) {
                         const boardFactor = got / wants;
                         const refusedFactor = refused / wants;
-                        const shares = shareInfo.shares;
-                        for (let s = 0; s < shares.length; s++) {
-                            const dest = shares[s][0];
-                            const count = newWants * shares[s][1];
+                        const shareSlots = table.shareSlots;
+                        const shareProps = table.shareProps;
+                        for (let s = shareStart; s < shareEnd; s++) {
+                            const slot = shareSlots[s];
+                            const count = newWants * shareProps[s];
                             const boardedHere = count * boardFactor;
-                            if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
+                            if (boardedHere > 0) carriedArr[slot] += boardedHere;
                             placedBoarded += boardedHere;
                             const refusedHere = count * refusedFactor;
                             if (refusedHere > 0) {
                                 if (!nextQueue) nextQueue = new Map();
+                                const dest = table.slotKeys[slot];
                                 nextQueue.set(dest, (nextQueue.get(dest) || 0) + refusedHere);
                                 placedRefused += refusedHere;
                             }
@@ -434,9 +481,11 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     const byDest = new Map();
                     for (const [dest, count] of queued) byDest.set(dest, (byDest.get(dest) || 0) + count);
                     if (newWants > 0) {
-                        for (let s = 0; s < shareInfo.shares.length; s++) {
-                            const dest = shareInfo.shares[s][0];
-                            const count = newWants * shareInfo.shares[s][1];
+                        const shareStart = table.offsets[stopPosition];
+                        const shareEnd = table.offsets[stopPosition + 1];
+                        for (let s = shareStart; s < shareEnd; s++) {
+                            const dest = table.slotKeys[table.shareSlots[s]];
+                            const count = newWants * table.shareProps[s];
                             byDest.set(dest, (byDest.get(dest) || 0) + count);
                         }
                     }
@@ -447,7 +496,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                         const refusedFactor = refused / wants;
                         for (const [dest, count] of byDest) {
                             const boardedHere = count * boardFactor;
-                            if (boardedHere > 0) carried.set(dest, (carried.get(dest) || 0) + boardedHere);
+                            if (boardedHere > 0) carriedArr[table.slotOfKey.get(dest)] += boardedHere;
                             placedBoarded += boardedHere;
                             const refusedHere = count * refusedFactor;
                             if (refusedHere > 0) {
@@ -481,6 +530,11 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     worstUnmet = { stopId: row.stopId, count: refused };
                 }
 
+                // `compact` is the solver's private shape: only the fields the reassignment loop
+                // reads (who is on board, at which stop, at what clock). The report keeps the full row.
+                if (compact) {
+                    stopsOut.push({ stopId: row.stopId, minute: stopMinute, onboard });
+                } else {
                 stopsOut.push({
                     stopId: row.stopId,
                     stopPosition: stopPosition,
@@ -497,17 +551,21 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
                     level: capacityKnown ? levelFor(onboard) : null,
                     passUp: capacityKnown && refused > 0
                 });
+                }
             }
             legRowsOut.push({ legIndex: leg.legIndex, stops: stopsOut });
         }
 
         boarded += depBoarded;
-        const depLevel = capacityKnown ? levelFor(depPeak) : null;
+        const depLevel = !compact && capacityKnown ? levelFor(depPeak) : null;
         if (depPeak > peakLoad) { peakLoad = depPeak; peakMinute = entry.minute; peakLevel = depLevel; }
         if (capacityKnown) {
             if (depPeak >= caps.total) saturated++;
             if (depUnmet > 0) passUps++;
         }
+        if (compact) {
+            departureRows.push({ legs: legRowsOut });
+        } else {
         departureRows.push({
             minute: entry.minute,
             weight: entry.weight,
@@ -519,6 +577,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             passUp: capacityKnown && depUnmet > 0,
             worstUnmet
         });
+        }
     }
 
     // A refusal is not yet a rejection: the queue carries it to the next run that calls at the same
@@ -578,7 +637,7 @@ export function perDepartureLoads({ legs, departures, window, vehicle, stopOffse
             peakLevel,
             saturated: capacityKnown ? saturated : null,
             passUps: capacityKnown ? passUps : null,
-            departuresWithRiders: departureRows.filter(d => d.boarded > 0).length,
+            departuresWithRiders: compact ? null : departureRows.filter(d => d.boarded > 0).length,
             repeatedStops
         },
         assumptions: [ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE]

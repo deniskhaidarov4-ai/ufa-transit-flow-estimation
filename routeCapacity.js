@@ -408,46 +408,75 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
     // only the per-stop totals, a rider refused at stop 5 still "alighted" at stop 20 and drained the
     // bus a leg early (owner spotted the consequence: "why does the segment list below show flow for
     // the segments you show as 0?"). Cells change no boarding total — they only say who is who.
+    // Both cell matrices are copies of the solver's cells, and the reassignment loop rebuilds the
+    // loads for the same route many times while only a few cells changed. Cache them on the entry's
+    // cellsRev (bumped by every writer of visitCells/allocFloat) and the shape key. Loads-only
+    // callers that never read odCells skip the stop-keyed copy entirely when visit cells are used.
+    const cellsRev = typeof od.cellsRev === 'number' ? od.cellsRev : null;
+    const omitOdCells = options.omitOdCells === true;
+    let cachedCells = null;
+    if (staticCache && cellsRev != null) {
+        if (!statics.cellCache) statics.cellCache = new WeakMap();
+        const hit = statics.cellCache.get(od);
+        if (hit && hit.rev === cellsRev && hit.shapeKey === shapeKey && hit.useVisit === useVisit) cachedCells = hit;
+    }
     const floatCells = od.allocFloat || {};
-    const legacyCells = od.legs.map((leg, position) => {
-        const order = shape.legOrders[position];
-        const out = {};
-        for (const [so, row] of Object.entries(floatCells)) {
-            const i = order.first.get(so);
-            if (i == null) continue;
-            for (const [sd, flow] of Object.entries(row || {})) {
-                const j = order.last.get(sd);
-                if (j == null || j <= i) continue;
-                out[so] = out[so] || {};
-                out[so][sd] = (out[so][sd] || 0) + (Number(flow) || 0);
-            }
-        }
-        return out;
-    });
-    // Capacity reads the solver's visit-position cells when it has them, so A-B-A-C keeps the direct
-    // second-A boarding apart from the first. Only an old/hand-built od falls back to stop-id cells.
-    const cellMatrix = useVisit
-        ? od.legs.map(leg => {
-            const source = (od.visitCells && od.visitCells[leg.index]) || {};
+    let legacyCells = cachedCells ? cachedCells.legacyCells : null;
+    if (!legacyCells && (!useVisit || !omitOdCells)) {
+        legacyCells = od.legs.map((leg, position) => {
+            const order = shape.legOrders[position];
             const out = {};
-            for (const soPos in source) {
-                const i = Number(soPos);
-                for (const sdPos in source[soPos] || {}) {
-                    const j = Number(sdPos);
-                    const flow = Number(source[soPos][sdPos]) || 0;
-                    if (!(flow > 0) || !(j > i)) continue;
-                    const soKey = String(i);
-                    if (!out[soKey]) out[soKey] = {};
-                    out[soKey][String(j)] = (out[soKey][String(j)] || 0) + flow;
+            for (const so in floatCells) {
+                const i = order.first.get(so);
+                if (i == null) continue;
+                const row = floatCells[so];
+                if (!row) continue;
+                for (const sd in row) {
+                    const j = order.last.get(sd);
+                    if (j == null || j <= i) continue;
+                    const dest = out[so] || (out[so] = {});
+                    dest[sd] = (dest[sd] || 0) + (Number(row[sd]) || 0);
                 }
             }
             return out;
-        })
-        : legacyCells;
+        });
+    }
+    // Capacity reads the solver's visit-position cells when it has them, so A-B-A-C keeps the direct
+    // second-A boarding apart from the first. Only an old/hand-built od falls back to stop-id cells.
+    let cellMatrix;
+    if (useVisit) {
+        cellMatrix = cachedCells ? cachedCells.cellMatrix : null;
+        if (!cellMatrix) {
+            cellMatrix = od.legs.map(leg => {
+                const source = (od.visitCells && od.visitCells[leg.index]) || {};
+                const out = {};
+                for (const soPos in source) {
+                    const i = Number(soPos);
+                    const row = source[soPos];
+                    if (!row) continue;
+                    for (const sdPos in row) {
+                        const j = Number(sdPos);
+                        const flow = Number(row[sdPos]) || 0;
+                        if (!(flow > 0) || !(j > i)) continue;
+                        const soKey = String(i);
+                        const dest = out[soKey] || (out[soKey] = {});
+                        const sdKey = String(j);
+                        dest[sdKey] = (dest[sdKey] || 0) + flow;
+                    }
+                }
+                return out;
+            });
+        }
+    } else {
+        cellMatrix = legacyCells;
+    }
     // The trip-ladder chart keys its arcs by stop ID and a deduped stop list, so it keeps the
     // stop-keyed cells even when capacity uses visit positions.
     const cellByLeg = {};
-    od.legs.forEach((leg, position) => { cellByLeg[leg.index] = legacyCells[position] || {}; });
+    od.legs.forEach((leg, position) => { cellByLeg[leg.index] = (legacyCells && legacyCells[position]) || {}; });
+    if (staticCache && cellsRev != null) {
+        statics.cellCache.set(od, { rev: cellsRev, shapeKey, useVisit, legacyCells, cellMatrix });
+    }
     const loads = perDepartureLoads({
         legs,
         departures: inWindow,
@@ -457,7 +486,8 @@ export function buildRouteCapacity(opKey, routeKey, od, options = {}) {
         cells: cellMatrix,
         stopIndices: shape.stopIndices,
         spanStarts: shape.spanStarts,
-        spanEnds: shape.spanEnds
+        spanEnds: shape.spanEnds,
+        compact: options.compactLoads === true
     });
     const capacity = windowCapacity(loads.runs, vehicle);
     // 2.4.5's reassignment loop needs the loads and the physical vehicle, not the fleet/duty report.
