@@ -79,7 +79,7 @@ what refuses a bad list. No map, no Leaflet, no demand model.</div>
 <script type="module">
 import { state } from "./state.js";
 import { registerSaveState } from "./persistence.js";
-import { openDepartureEditor, parseCells, legsOf, boundaryChoices } from "./departureEditor.js";
+import { openDepartureEditor, parseCells, legsOf, boundaryChoices, timetableTemplateCsv, parseTimetableCsv } from "./departureEditor.js";
 import { openScheduleEditor } from "./scheduleEditor.js";
 import { normalizeService, validateService, expandDepartures, fleetService, departureSlotOf, timeAtStopOf, runsServingStop, MAX_START_BOUNDARIES, MAX_END_BOUNDARIES, boundaryRefusal } from "./serviceSchedule.js";
 import { buildTrack, stopOffsetsOfRoute } from "./vehiclePositions.js";
@@ -502,6 +502,119 @@ async function run() {
         assert(values().join(",") === "08:05,08:20,08:35", `the pasted list must replace the table, got ${values().join(",")}`);
         assert(cells().length === 3, `three times must make three rows, got ${cells().length}`);
         return "\"08:05, 0820 08:35\" → 3 rows, colons normalised";
+    });
+
+    // ── CSV template and import ──────────────────────────────────
+    await record("CSV template lists duties, stops and current runs, and imports back with the same times and spans", () => {
+        ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        const choices = boundaryChoices(ROUTE_MID);
+        const csv = timetableTemplateCsv(ROUTE_MID, [
+            { time: "07:00", fromId: null, toId: null },
+            { time: "08:00", fromId: "a2", toId: "a3" }
+        ], choices);
+        assert(csv.includes("DUTIES — reference list"), "the whole-route template must show the duties block");
+        assert(csv.includes("Duty,Runs,First departs,Last arrives"), "the duties block must name its columns");
+        assert(csv.includes("Stop ID,Stop name,Can start,Can end"), "the template must list the stops");
+        assert(/a1,Alpha,yes,no/.test(csv), `Alpha must be a start only, got: ${csv.slice(0, 220)}`);
+        assert(/a2,Beta,yes,no/.test(csv), "Beta must be listed as a legal start only");
+        assert(/a3,Gamma,no,yes/.test(csv), "Gamma must be listed as an end only");
+        assert(csv.includes("Duty,From stop,Leaves From,To stop"), "the run table must carry Duty, From, Leaves From and To");
+        assert(csv.includes(",Alpha,07:00,Delta"), "a full-route run must name the first and last stops");
+        assert(csv.includes(",Beta,08:00,Gamma"), "a mid-route run must name its own From and To stops");
+        const parsed = parseTimetableCsv(csv, ROUTE_MID);
+        assert(parsed.ok, `the template must import back, got: ${parsed.errors.join("; ")}`);
+        assert(parsed.rows.length === 2, `two runs expected, got ${parsed.rows.length}`);
+        assert(!parsed.duties, "a template with blank Duty cells stays a plain timetable");
+        const offset = stopOffsetsOfRoute(ROUTE_MID).offsets[1];
+        assert(parsed.rows[0].minute === 420 && parsed.rows[0].start === null && parsed.rows[0].end === null,
+            `full-route 07:00 must be 420/null/null, got ${JSON.stringify(parsed.rows[0])}`);
+        assert(parsed.rows[1].start === "a2" && parsed.rows[1].end === "a3" && parsed.rows[1].minute === departureSlotOf(480, offset),
+            `Beta 08:00 to Gamma must keep its span, got ${JSON.stringify(parsed.rows[1])}`);
+        const dutyRows = [
+            { dutyId: "D1", time: "07:00", fromId: null, toId: null },
+            { dutyId: "D2", time: "08:00", fromId: "a2", toId: "a3" }
+        ];
+        const dutyCsv = timetableTemplateCsv(ROUTE_MID, dutyRows, choices, { duties: [{ id: "D1" }, { id: "D2" }] });
+        assert(dutyCsv.includes("DUTIES — reference list"), "the duty template must keep the duties block");
+        assert(dutyCsv.includes("D1,Alpha,07:00,Delta"), `D1 must carry its run, got: ${dutyCsv.slice(-240)}`);
+        assert(dutyCsv.includes("D2,Beta,08:00,Gamma"), "D2 must carry its own mid-route run");
+        const parsedDuty = parseTimetableCsv(dutyCsv, ROUTE_MID);
+        assert(parsedDuty.ok && parsedDuty.duties && parsedDuty.duties.length === 2,
+            `duty rows must regroup into two duties, got: ${JSON.stringify(parsedDuty.duties)} / ${parsedDuty.errors.join("; ")}`);
+        assert(parsedDuty.duties[0].id === "D1" && parsedDuty.duties[1].id === "D2", "duty order must survive the round trip");
+        assert(parsedDuty.duties[1].runs[0].from === "a2" && parsedDuty.duties[1].runs[0].to === "a3",
+            "D2 must keep its a2→a3 span, got " + JSON.stringify(parsedDuty.duties[1].runs[0]));
+        return "duties + stops + runs listed; plain and duty-grouped files round-trip";
+    });
+
+    await record("CSV import reads the generic table export and refuses a bad stop before changing the table", () => {
+        const generic = "#,From,Leaves From,To,Arrives,Row\n1,Alpha,07:00,Gamma,07:20,×\n";
+        const good = parseTimetableCsv(generic, ROUTE_MID);
+        assert(good.ok && good.rows.length === 1, `the generic table export must be readable, got: ${good.errors.join("; ")}`);
+        assert(good.rows[0].minute === 420 && good.rows[0].end === "a3",
+            `Alpha to Gamma must keep its 07:00 slot and a3 end, got ${JSON.stringify(good.rows[0])}`);
+        const bad = parseTimetableCsv("From stop,Leaves From,To stop\nNowhere,07:00,Gamma\n", ROUTE_MID);
+        assert(!bad.ok && bad.rows.length === 0, "an unknown stop must reject the whole import");
+        assert(/Nowhere/.test(bad.errors[0]), `the error must name the bad stop, got ${bad.errors[0]}`);
+        const upstreamRoute = { ...ROUTE_MID, startBoundaries: ["a3"], endBoundaries: ["a2"] };
+        const upstream = parseTimetableCsv("From stop,Leaves From,To stop\nGamma,07:00,Beta\n", upstreamRoute);
+        assert(!upstream.ok && /before it starts/.test(upstream.errors[0]),
+            `an end before its start must be refused, got ${upstream.errors[0]}`);
+        return "generic table headers read; Nowhere and Gamma→Beta refused";
+    });
+
+    await record("importing an Excel CSV file replaces the table with the stops and times it names", async () => {
+        state.activeDayTypeId = null;
+        ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        mount("Route Mid");
+        const input = host.querySelector("#departureCsvInput");
+        assert(input, "the table must carry the hidden CSV file input");
+        assert(byAct("csv-template") && !byAct("csv-template").disabled, "the CSV template button must be available");
+        assert(byAct("import-csv") && !byAct("import-csv").disabled, "the CSV import button must be available");
+        const csv = "From stop;Leaves From;To stop\r\nBeta;08:15:00;Gamma\r\nAlpha;08:45;Delta\r\n";
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([csv], "runs.csv", { type: "text/csv" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        for (let i = 0; i < 50 && cells().length !== 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert(cells().length === 2, `two imported runs must make two rows, got ${cells().length}`);
+        assert(values().join(",") === "08:15,08:45", `the cells must show the imported clocks, got ${values().join(",")}`);
+        const from = host.querySelector('[data-field="start"][data-index="0"]');
+        const to = host.querySelector('[data-field="end"][data-index="0"]');
+        assert(from && from.value === "a2", `row 1 must start at a2, got ${from && from.value}`);
+        assert(to && to.value === "a3", `row 1 must end at a3, got ${to && to.value}`);
+        assert(/Imported 2 run/.test(host.querySelector("#departureCsvStatus").textContent), "the status must say how many runs came in");
+        saveButton().click();
+        const day = state.operators.Op.routes["Route Mid"].service.byDayType[state.activeDayTypeId || "default"];
+        const offset = stopOffsetsOfRoute(ROUTE_MID).offsets[1];
+        assert(day && day.departures.length === 2, `the save must keep both imported runs, got ${day && day.departures.length}`);
+        assert(day.departures[0] === departureSlotOf(495, offset), `08:15 at a2 must save as slot ${departureSlotOf(495, offset)}, got ${day.departures[0]}`);
+        assert(day.departureStarts[0] === "a2" && day.departureEnds[0] === "a3", "row 1 must keep its saved a2→a3 span");
+        assert(day.departures[1] === 525, `08:45 full route must save as 525, got ${day.departures[1]}`);
+        return "semicolon CSV with HH:MM:SS → 2 rows, a2→a3 span kept, saved 08:15/08:45";
+    });
+
+    await record("a whole-route CSV with a Duty column saves a duty-driven precise timetable", async () => {
+        state.activeDayTypeId = null;
+        ROUTE_MID.service = { base: { mode: "timetable", departures: [420], span: [420, 1380], vehicleId: "v1" }, byDayType: {} };
+        mount("Route Mid");
+        const input = host.querySelector("#departureCsvInput");
+        const csv = "Duty;From stop;Leaves From;To stop\r\nD1;Alpha;07:00;Delta\r\nD2;Beta;08:15:00;Gamma\r\n";
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([csv], "duties.csv", { type: "text/csv" }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        for (let i = 0; i < 50 && cells().length !== 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert(cells().length === 2, `two duty runs must import, got ${cells().length}`);
+        assert(cells().every(el => el.disabled), "an imported duty timetable must be read-only like the Shifts source");
+        assert(/Imported 2 run/.test(host.querySelector("#departureCsvStatus").textContent), "the status must report the import");
+        saveButton().click();
+        const day = state.operators.Op.routes["Route Mid"].service.byDayType[state.activeDayTypeId || "default"];
+        assert(day && day.dutiesMode === true, "the saved service must be duty-driven");
+        assert(day.duties.length === 2 && day.duties[0].id === "D1" && day.duties[1].id === "D2",
+            `both duties must be saved, got ${JSON.stringify(day.duties)}`);
+        assert(day.departures.length === 2, `both runs must become departures, got ${JSON.stringify(day.departures)}`);
+        return "D1 07:00 Alpha→Delta and D2 08:15 Beta→Gamma saved as two duties";
     });
 
     // ── Saving ──────────────────────────────────────────────────

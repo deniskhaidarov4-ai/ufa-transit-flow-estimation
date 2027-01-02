@@ -37,6 +37,13 @@ import { openScheduleEditor } from './scheduleEditor.js';
 import { routeTitle } from './routeIdentity.js';
 import { normalizeMode } from './transitModes.js';
 import { bindRouteSelectModePill } from './routeModePill.js';
+import {
+    timetableTemplateCsv as sharedTimetableTemplateCsv,
+    parseTimetableCsv as sharedParseTimetableCsv,
+    rowsFromDuties,
+    downloadCsvFile,
+    csvSafeFilename
+} from './timetableCsv.js';
 
 // A guard on what the DOM is asked to build: the model allows 2000 departures per direction, and a
 // table of 2000 inputs is not an editor. Above this the pane keeps the paste path and refuses to
@@ -70,7 +77,13 @@ function stopName(id) {
 function clockToMinutes(text) {
     const t = String(text == null ? '' : text).trim();
     if (!t) return NaN;
-    if (t.indexOf(':') >= 0) return timeToMinutes(t);
+    if (t.indexOf(':') >= 0) {
+        // Excel writes a time cell as HH:MM or HH:MM:SS. Seconds other than 00 are not a timetable minute.
+        const m = t.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+        if (!m) return NaN;
+        if (m[3] != null && Number(m[3]) !== 0) return NaN;
+        return timeToMinutes(m[1] + ':' + m[2]);
+    }
     const digits = t.split('').filter(ch => ch >= '0' && ch <= '9').join('');
     if (digits.length !== t.length) return NaN;
     if (digits.length === 3) return timeToMinutes(digits.slice(0, 1) + ':' + digits.slice(1));
@@ -138,6 +151,44 @@ function offsetForStop(choices, stopId, kind) {
     if (index < 0) return null;
     const offset = choices.offsets[index];
     return Number.isFinite(offset) ? offset : null;
+}
+
+// ── CSV template and import ─────────────────────────────────────────────────
+// The template is a normal CSV Excel can open: a stop reference block on top and one run table below.
+// Import reads that table (or the generic table export) back by its column names, so a planner can
+// fill runs in Excel without knowing stop ids. Every row becomes one departure record with its own
+// From/To span; the draft is replaced and nothing is written until Save.
+function routeStopName(id, route) {
+    const fromDb = state.stopDatabase && state.stopDatabase[String(id)] && state.stopDatabase[String(id)].name;
+    if (fromDb) return fromDb;
+    const ref = (Array.isArray(route && route.stopRefs) ? route.stopRefs : [])
+        .find(item => item && String(item.id) === String(id));
+    return (ref && ref.name) || String(id || '?');
+}
+
+// `rows` carry the clock at the row's From stop and the stored From/To ids (null = first/last stop).
+// `options.duties` adds the DUTIES reference list; rows may carry a `dutyId` column.
+export function timetableTemplateCsv(route, rows, choices = boundaryChoices(route), options = {}) {
+    const info = choices && choices.usable ? choices : boundaryChoices(route);
+    return sharedTimetableTemplateCsv(route, rows, info, {
+        ...options,
+        nameOf: options.nameOf || ((id) => routeStopName(id, route))
+    });
+}
+
+// Parse the run table of an Excel CSV. Returns all errors and no rows if any row is wrong, so an
+// import never applies half a timetable.
+export function parseTimetableCsv(text, route, options = {}) {
+    const choices = options.choices || boundaryChoices(route);
+    return sharedParseTimetableCsv(text, route, {
+        ...options,
+        choices,
+        nameOf: options.nameOf || ((id) => routeStopName(id, route))
+    });
+}
+
+function csvTemplateFilename(route, routeKey) {
+    return csvSafeFilename(routeTitle(route, routeKey) || routeKey || 'route', 'timetable_template');
 }
 
 // The stops a run does NOT serve, named, for the row note: before its start and after its end.
@@ -546,8 +597,13 @@ function renderDepartures(draft, ui) {
             <button type="button" data-act="add" ${locked ? 'disabled' : ''}>+ Add departure</button>
             <button type="button" data-act="sort" ${locked ? 'disabled' : ''}>Sort</button>
             <button type="button" data-act="toggle-paste" ${locked ? 'disabled' : ''}>Paste times…</button>
+            <button type="button" data-act="csv-template" ${noService || (current.spec.mode !== 'timetable' && !current.dutiesMode) ? 'disabled' : ''}>${escapeHtml(t('ui.dep.csvTemplate'))}</button>
+            <button type="button" data-act="import-csv" ${locked ? 'disabled' : ''}>${escapeHtml(t('ui.dep.importCsv'))}</button>
             <button type="button" data-act="clear" ${locked ? 'disabled' : ''}>Clear</button>
         </div>
+        <input type="file" id="departureCsvInput" accept=".csv,text/csv" style="display:none">
+        <div class="hint small" style="margin-top:4px;">${escapeHtml(t('ui.dep.csvHint'))}</div>
+        <div id="departureCsvStatus" class="hint small"></div>
         <div id="departurePasteWrap" style="display:none;margin-top:6px;">
             <div class="hint small">One time per cell, or a list: 07:05, 07:20 07:35 or 0705 0720. Colons are optional in a 3- or 4-digit time.
                 Every pasted time is applied with the current From/To of the draft shown below (it does not invent per-row spans).</div>
@@ -607,6 +663,8 @@ export function openDepartureEditor(preselect = null, options = {}) {
             // A precise service written by its duties is read-only here: the timetable is the union of
             // the runs typed in Routes › Shifts, and editing it as a flat list would disagree.
             derived: times.derived || resolved.spec.dutiesMode === true,
+            duties: (resolved.spec.duties || []).map(duty => ({ id: duty.id, runs: duty.runs.map(run => ({ ...run })) })),
+            dutiesMode: resolved.spec.dutiesMode === true,
             needsCycle: Boolean(times.needsCycle),
             cycleMinutes: times.cycleMinutes,
             // "No service on this day": a weekend route. Its own flag, so an empty table is not read
@@ -707,6 +765,67 @@ export function openDepartureEditor(preselect = null, options = {}) {
         if (cur.needsCycle) parts.push('⚠️ a fleet service needs a cycle before its times exist');
         line.textContent = parts.join(' · ');
     }
+
+    function setCsvStatus(text, error = false) {
+        const line = ui.body.querySelector('#departureCsvStatus');
+        if (!line) return;
+        line.textContent = text || '';
+        line.style.color = error ? '#842029' : '';
+    }
+
+    // Excel saves CSV in the local list separator, so accept comma, semicolon, tab and pipe. The
+    // import replaces this route's draft table only; Save still writes the service object.
+    ui.body.addEventListener('change', async (event) => {
+        const target = event.target;
+        if (!target || target.id !== 'departureCsvInput') return;
+        const file = target.files && target.files[0];
+        if (!file) return;
+        const selectedKey = draft.selectedKey;
+        let text = '';
+        try {
+            text = await file.text();
+        } catch (error) {
+            if (draft.selectedKey === selectedKey) setCsvStatus(t('ui.dep.csvImportFailed', { errors: (error && error.message) || String(error) }), true);
+            return;
+        }
+        const entry = draft.routes.find(r => r.opKey + '||' + r.routeKey === selectedKey);
+        const cur = draft.routeState[selectedKey];
+        if (!entry || !cur) return;
+        const parsed = parseTimetableCsv(text, entry.route);
+        if (!parsed.ok) {
+            if (draft.selectedKey === selectedKey) setCsvStatus(t('ui.dep.csvImportFailed', { errors: parsed.errors.slice(0, 3).join('; ') }), true);
+            return;
+        }
+        const choices = boundaryChoices(entry.route);
+        cur.slots = parsed.rows.map(row => row.minute);
+        cur.starts = parsed.rows.map(row => row.start);
+        cur.ends = parsed.rows.map(row => row.end);
+        cur.times = parsed.rows.map(row => {
+            const offset = offsetForStop(choices, row.start || choices.firstId, 'start');
+            return minutesToTime(timeAtStopOf(row.minute, offset == null ? 0 : offset));
+        });
+        if (parsed.duties && parsed.duties.length) {
+            // A whole-route CSV with a Duty column is a duty-driven precise timetable. Keep the
+            // imported duties as the source; Save writes them into the route's service, and the
+            // table becomes read-only here just like a timetable written in Routes › Shifts.
+            cur.duties = parsed.duties.map(duty => ({ id: duty.id, runs: duty.runs.map(run => ({ ...run })) }));
+            cur.dutiesMode = true;
+            cur.spec = normalizeService({
+                ...cur.spec,
+                mode: 'timetable',
+                noService: false,
+                duties: parsed.duties,
+                dutiesMode: true
+            });
+            cur.derived = true;
+        }
+        cur.edited = true;
+        cur.noService = false;
+        if (draft.selectedKey === selectedKey) {
+            redraw(parsed.rows.length ? 0 : null);
+            setCsvStatus(t('ui.dep.csvImported', { count: parsed.rows.length }));
+        }
+    });
 
     ui.body.addEventListener('change', (event) => {
         const target = event.target;
@@ -977,6 +1096,33 @@ export function openDepartureEditor(preselect = null, options = {}) {
             cur.ends = [];
             cur.edited = true;
             redraw();
+            return;
+        }
+        if (act === 'csv-template') {
+            if (typeof window !== 'undefined' && typeof window.canExportCsv === 'function' && !window.canExportCsv()) {
+                setCsvStatus(t('ui.csvNeedsAccount'), true);
+                return;
+            }
+            const entry = draft.routes.find(r => r.opKey + '||' + r.routeKey === draft.selectedKey);
+            if (!entry) return;
+            const duties = cur.dutiesMode && Array.isArray(cur.duties) ? cur.duties : [];
+            const rows = duties.length
+                ? rowsFromDuties(duties, choices)
+                : cur.times.map((time, i) => ({
+                    time,
+                    minute: cur.slots[i],
+                    fromId: (cur.starts && cur.starts[i]) || choices.firstId || null,
+                    toId: (cur.ends && cur.ends[i]) || choices.lastId || null
+                }));
+            const csv = timetableTemplateCsv(entry.route, rows, choices, { duties });
+            if (downloadCsvFile(csv, csvTemplateFilename(entry.route, entry.routeKey))) {
+                setCsvStatus(t('ui.dep.csvTemplateDownloaded'));
+            }
+            return;
+        }
+        if (act === 'import-csv') {
+            const input = ui.body.querySelector('#departureCsvInput');
+            if (input) input.click();
             return;
         }
         if (act === 'toggle-paste') {

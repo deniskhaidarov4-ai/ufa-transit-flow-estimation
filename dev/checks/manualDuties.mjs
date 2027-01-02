@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 
 const { normalizeService, validateService } = await import('../../serviceSchedule.js');
 const { parseTimeList, buildDutyGeometry, slotOfDeparture, nextDutyId, dutiesFromPlan } = await import('../../manualDuties.js');
+const { timetableTemplateCsv, parseTimetableCsv, rowsFromDuties, csvSafeFilename } = await import('../../timetableCsv.js');
 
 let passed = 0;
 function check(name, fn) {
@@ -295,6 +296,50 @@ check('a service that is not marked no-service drops a stray flag, and keeps its
     const service = after.operators.op.routes.r.service.base;
     assert(!('noService' in service));
     assert.deepEqual(service.departures, [420, 450]);
+});
+
+// ── CSV templates for duties ────────────────────────────────────
+
+check('whole-route and single-duty CSV templates round-trip every duty run', () => {
+    const route = { stopRefs: [{ id: 'a' }, { id: 'b' }] };
+    const nameOf = (id) => id === 'a' ? 'Alpha' : 'Beta';
+    const duties = [
+        { id: 'D1', runs: [{ minute: 360, from: null, to: null }, { minute: 420, from: 'a', to: 'b' }] },
+        { id: 'D2', runs: [{ minute: 390, from: 'a', to: 'b' }] }
+    ];
+    const rows = rowsFromDuties(duties, choices);
+    const csv = timetableTemplateCsv(route, rows, choices, { duties, nameOf });
+    assert(csv.includes('DUTIES — reference list') && csv.includes('Duty,From stop,Leaves From,To stop'),
+        'the whole-route template must show duties and the Duty column');
+    assert(csv.includes('D1,Alpha,06:00,Beta') && csv.includes('D2,Alpha,06:30,Beta'),
+        'both duties must be visible in the run table');
+    assert(csv.includes('Stop ID,Stop name,Can start,Can end'), 'the stop reference must be present');
+    const parsed = parseTimetableCsv(csv, route, { choices, nameOf });
+    assert(parsed.ok, `template must parse: ${parsed.errors.join('; ')}`);
+    assert(parsed.duties.length === 2 && parsed.duties[0].id === 'D1' && parsed.duties[1].id === 'D2',
+        `two duties expected, got ${JSON.stringify(parsed.duties)}`);
+    assert(parsed.duties[0].runs.length === 2 && parsed.duties[1].runs.length === 1, 'run counts must survive');
+    const single = timetableTemplateCsv(route, rowsFromDuties([duties[0]], choices), choices,
+        { duties: [duties[0]], nameOf, defaultDutyId: 'D1' });
+    assert(single.includes('D1,Alpha,06:00,Beta') && !single.includes('D2,'), 'a single-duty template must hold only D1');
+    const one = parseTimetableCsv(single, route, { choices, nameOf, fixedDutyId: 'D1' });
+    assert(one.ok && one.rows.length === 2 && one.rows[0].minute === 360, 'the single-duty file must parse into D1');
+    const wrong = parseTimetableCsv(csv, route, { choices, nameOf, fixedDutyId: 'D1' });
+    assert(!wrong.ok && /does not match D1/.test(wrong.errors[0]),
+        `a whole-route file must be refused for a single duty: ${wrong.errors[0]}`);
+    return 'whole route → 2 duties (2+1 runs); D1 template → 2 runs; D2 row refused for D1';
+});
+
+check('a missing Duty value is refused when the file names duties, and filenames stay safe', () => {
+    const route = { stopRefs: [{ id: 'a' }, { id: 'b' }] };
+    const nameOf = (id) => id === 'a' ? 'Alpha' : 'Beta';
+    const csv = 'Duty,From stop,Leaves From,To stop\nD1,Alpha,06:00,Beta\n,Alpha,06:15,Beta\n';
+    const parsed = parseTimetableCsv(csv, route, { choices, nameOf });
+    assert(!parsed.ok && /Duty is blank/.test(parsed.errors[0]),
+        `a blank duty among named ones must be refused: ${parsed.errors[0]}`);
+    assert(csvSafeFilename('Route 39 / Shift', 'duty_D1_template') === 'Route_39_Shift_duty_D1_template.csv',
+        `filename got ${csvSafeFilename('Route 39 / Shift', 'duty_D1_template')}`);
+    return 'blank Duty refused; filename Route_39_Shift_duty_D1_template.csv';
 });
 
 console.log(`\n${passed} checks passed`);

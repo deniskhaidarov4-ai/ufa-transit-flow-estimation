@@ -262,6 +262,8 @@ export function manualDutiesHtml(draft, ctx = {}) {
             <td>${status}</td>
             <td>
                 <button class="mini-btn" data-md="edit-duty" data-duty-id="${escapeHtml(duty.id)}">${selected ? 'Close' : 'Edit'}</button>
+                <button class="mini-btn" data-md="duty-csv-template" data-duty-id="${escapeHtml(duty.id)}" title="Export a CSV template for this duty">⬇ CSV</button>
+                <button class="mini-btn" data-md="duty-import-csv" data-duty-id="${escapeHtml(duty.id)}" title="Import a CSV into this duty">⬆ CSV</button>
                 <button class="mini-btn danger" data-md="delete-duty" data-duty-id="${escapeHtml(duty.id)}" title="Delete this duty">✕</button>
             </td>
         </tr>`;
@@ -336,8 +338,6 @@ export function manualDutiesHtml(draft, ctx = {}) {
                 <label class="hint small">To<br><select id="mdTo">${stopOption(choices, defaultTo, nameOf)}</select></label>
                 <button class="mini-btn" data-md="add-times" data-duty-id="${escapeHtml(editDuty.id)}" style="margin-bottom:2px;">Add times</button>
             </div>
-            ${ctx.error ? `<div class="hint small" style="color:#842029;margin:4px 0;">${escapeHtml(ctx.error)}</div>` : ''}
-            ${ctx.note ? `<div class="hint small" style="color:#664d03;margin:4px 0;">${escapeHtml(ctx.note)}</div>` : ''}
             ${runTable}
             ${timelineHtml(geometry, nameOf, choices, ctx.chartWidth, ctx.isWaypoint)}
         </div>`;
@@ -352,9 +352,17 @@ export function manualDutiesHtml(draft, ctx = {}) {
             A duty is one driver's runs for the day. In precise mode these rows ARE the timetable: the Route
             service departure list is the union of their runs. Saving makes them the timetable.
         </div>
+        ${ctx.error ? `<div class="hint small" style="color:#842029;margin:4px 0;">${escapeHtml(ctx.error)}</div>` : ''}
+        ${ctx.note ? `<div class="hint small" style="color:#664d03;margin:4px 0;">${escapeHtml(ctx.note)}</div>` : ''}
         ${table}
         <div class="editor-btn-row" style="margin-top:6px;">
             <button class="mini-btn" data-md="add-duty">＋ Add duty</button>
+            <button class="mini-btn" data-md="csv-template" title="Export every duty and run as one CSV template">⬇ Whole-route CSV template</button>
+            <button class="mini-btn" data-md="import-csv" title="Import a whole-route CSV and replace the duty list">⬆ Import whole-route CSV</button>
+        </div>
+        <input type="file" id="mdCsvInput" accept=".csv,text/csv" style="display:none">
+        <div class="hint small" style="margin-top:4px;">
+            Whole-route CSV includes a Duty column and the stop list; the duty table also gives each duty its own CSV template and import.
         </div>
         ${editor}
     </div>`;
