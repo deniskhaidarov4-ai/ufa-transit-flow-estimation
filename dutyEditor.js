@@ -69,6 +69,7 @@ import { resolveService, vehiclesForMode, findVehicle, vehicleModeProblem } from
 import { normalizeService } from './serviceSchedule.js';
 import { boundaryChoices } from './departureEditor.js';
 import { manualDutiesHtml, dutiesFromPlan, nextDutyId, parseTimeList, slotOfDeparture, MAX_MANUAL_DUTIES } from './manualDuties.js';
+import { timetableTemplateCsv, parseTimetableCsv, rowsFromDuties, downloadCsvFile, csvSafeFilename } from './timetableCsv.js';
 
 // EVERY setting THIS WORKSPACE saves (schema 21), in the engine's own reading order: the ten shift
 // settings, and nothing else. Each one is an input that Save persists through normalizeDutyRules();
@@ -1557,7 +1558,7 @@ function renderDuties(draft, context, extras) {
             error: extras.mdError,
             note: extras.mdNote,
             chartWidth: extras.chartWidth,
-            existingDepartures: context.serviceMode === 'timetable' ? (context.specDepartures || 0) : 0
+            existingDepartures: context.serviceMode === 'timetable' && !draft.dutiesTouched ? (context.specDepartures || 0) : 0
         })
         : adoptPlanHtml(context, extras, draft);
     const stopPickersBlock = `<details class="capacity-block duty-relief" style="margin-bottom:8px;">
@@ -1661,7 +1662,7 @@ export function openDutyEditor(options = {}) {
         // button then describe a PRECISE timetable, even before the save happens.
         adopted: false
     };
-    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all', editDutyId: null, mdError: null, mdNote: null };
+    const extras = { report: null, error: null, selectedDutyId: null, openRunId: null, runLegFilter: 'all', editDutyId: null, mdError: null, mdNote: null, csvDutyId: null };
 
     function problems() {
         return ruleProblems(draft.values);
@@ -1855,6 +1856,60 @@ export function openDutyEditor(options = {}) {
     ui.body.addEventListener('input', editField);
     ui.body.addEventListener('change', editField);
 
+    // CSV import for the whole route or for one duty. The hidden input replaces the file dialog;
+    // all parsing and validation goes through timetableCsv.parseTimetableCsv(), the same parser the
+    // Departures table uses. Save still writes the draft into the precise timetable.
+    ui.body.addEventListener('change', async (event) => {
+        const target = event.target;
+        if (!target || target.id !== 'mdCsvInput') return;
+        const file = target.files && target.files[0];
+        if (!file) return;
+        const fixedDutyId = extras.csvDutyId || null;
+        const route = context.route;
+        const choices = context.choices;
+        let text = '';
+        try {
+            text = await file.text();
+        } catch (error) {
+            extras.mdError = t('ui.dep.csvImportFailed', { errors: (error && error.message) || String(error) });
+            extras.mdNote = null;
+            ui.refresh();
+            return;
+        }
+        const parsed = parseTimetableCsv(text, route, { choices, nameOf: stopName, fixedDutyId });
+        if (!parsed.ok) {
+            extras.mdError = t('ui.dep.csvImportFailed', { errors: parsed.errors.slice(0, 3).join('; ') });
+            extras.mdNote = null;
+            ui.refresh();
+            return;
+        }
+        if (fixedDutyId) {
+            const duty = manualDuty(fixedDutyId);
+            if (!duty) {
+                extras.mdError = `Duty ${fixedDutyId} no longer exists.`;
+                extras.mdNote = null;
+                ui.refresh();
+                return;
+            }
+            duty.runs = parsed.rows.map(row => ({ minute: row.minute, from: row.start, to: row.end }));
+            extras.editDutyId = fixedDutyId;
+            extras.mdNote = `Imported ${parsed.rows.length} run${parsed.rows.length === 1 ? '' : 's'} into ${fixedDutyId}. Save writes the timetable.`;
+        } else {
+            if (!parsed.duties || !parsed.duties.length) {
+                extras.mdError = 'The whole-route CSV has no Duty values. Fill the Duty column or use a single-duty template.';
+                extras.mdNote = null;
+                ui.refresh();
+                return;
+            }
+            draft.duties = parsed.duties.map(duty => ({ id: duty.id, runs: duty.runs.map(run => ({ ...run })) }));
+            extras.editDutyId = draft.duties[0] ? draft.duties[0].id : null;
+            extras.mdNote = `Imported ${parsed.rows.length} run${parsed.rows.length === 1 ? '' : 's'} in ${draft.duties.length} dut${draft.duties.length === 1 ? 'y' : 'ies'}. Save writes the precise timetable.`;
+        }
+        draft.dutiesTouched = true;
+        extras.mdError = null;
+        ui.refresh();
+    });
+
     // Selecting a duty is a view filter, not a persisted choice: it changes only which runs the
     // table below shows. Clicking the selected duty again (or "Show all duties") clears it, so the
     // full plan is always one click away and a reload starts unfiltered.
@@ -1915,6 +1970,37 @@ export function openDutyEditor(options = {}) {
             extras.editDutyId = created;
             extras.mdError = null;
             ui.refresh();
+            return true;
+        }
+        if (act === 'csv-template' || act === 'duty-csv-template') {
+            if (typeof window !== 'undefined' && typeof window.canExportCsv === 'function' && !window.canExportCsv()) {
+                extras.mdError = t('ui.csvNeedsAccount');
+                extras.mdNote = null;
+                ui.refresh();
+                return true;
+            }
+            const single = act === 'duty-csv-template' ? manualDuty(id) : null;
+            if (act === 'duty-csv-template' && !single) return true;
+            const duties = single ? [single] : (draft.duties || []).slice();
+            const rows = rowsFromDuties(duties, context.choices);
+            const csv = timetableTemplateCsv(context.route, rows, context.choices, {
+                duties,
+                nameOf: stopName,
+                defaultDutyId: single ? single.id : ''
+            });
+            const base = (context.route && (context.route.name || context.routeKey)) || context.routeKey || 'route';
+            const filename = csvSafeFilename(base, single ? `duty_${single.id}_template` : 'timetable_template');
+            if (downloadCsvFile(csv, filename)) {
+                extras.mdNote = t('ui.dep.csvTemplateDownloaded');
+                extras.mdError = null;
+                ui.refresh();
+            }
+            return true;
+        }
+        if (act === 'import-csv' || act === 'duty-import-csv') {
+            const input = ui.body.querySelector('#mdCsvInput');
+            extras.csvDutyId = act === 'duty-import-csv' ? id : null;
+            if (input) input.click();
             return true;
         }
         if (act === 'close-duty') {

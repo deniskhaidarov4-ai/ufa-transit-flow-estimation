@@ -98,15 +98,17 @@ import { routeUidOf } from './schemeLibrary.js';
 import { FARE_COLLECTION_MODES, DEFAULT_FARE_COLLECTION, normalizeFareCollection, fareSeconds, dwellSeconds, dwellMinutesPerRun, perRunCounts, dwellMapFromFlows } from './dwellModel.js';
 import { localAttraction, neighbourAttraction } from './attractionMath.js';
 import { buildTourProductions, buildOriginTours, streamOriginTours, buildTourMatrix, tourMatrixToOneWay, sumMatrix, effectiveTripRate, deterrenceWeight, resolveDeterrence, DEFAULT_DETERRENCE } from './demandmodel.js';
-import { buildDemandPlaceOD, walkAccessKmInForce, setMaxAccessWalkKm } from './demandwiring.js';
+import { buildDemandPlaceOD, walkAccessKmInForce, setMaxAccessWalkKm, setDemandModelEnabled, isDemandModelEnabled, clearDemandWiringCache } from './demandwiring.js';
 import { routeLayerKey, isDemandLayer, isPopulationLayer, isPlacesLayer, gridLayerLabel } from './layerKeys.js';
 import { getInteractionMode, setInteractionModeState, onInteractionModeChange } from './interactionMode.js';
 import { baselineRowForLatitude } from './demandzones.js';
 import { demandBinThresholds, tripBin, TRIP_COLORS } from './demandBins.js';
 import { logitShares, proportionalShares, stopPairCosts, timePenalisedShares } from './allocationMath.js';
 import { cellSkew, tourFlows, partnerZoneFlows, partnerCellColour } from './desireLines.js';
-import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
-import { anchorPeakMinutes, meanTourLengthKm, calibrationReport } from './calibration.js';
+import { placeRole, placeTileColour, nearestPlaceIndex, buildPlacePartition, updatePlacePartition, buildRasterOwnership, updateRasterOwnership, placeRasterOwnershipFor, clearPlacePartitionCache, placeRowSignature, placeServed, placeRoleCounts, placeTradeFlows, placePopupHtml, PLACE_ROLE_RGB, SKEW_TOLERANCE } from './placesLayer.js';
+import { anchorPeakMinutes, meanTourLengthKm, calibrationReport,
+         buildCalibrationRows, splitCalibrationRows, calibrationResiduals,
+         solveActiveCalibration } from './calibration.js';
 import { encodeWorkspaceData, decodeWorkspaceData, encodeWorkspaceForStorage, decodeChunkedWorkspace, isChunkedManifest, sha256Hex, byteLength, describeStorageUsage, workspaceDocumentPatch, FIRESTORE_DOC_LIMIT, FIRESTORE_SAFE_BYTES, SHARD_THRESHOLD_BYTES, DEFAULT_CHUNK_CHARS } from './workspaceCodec.js';
 import { mergeEditorsIntoAccess, panelVisibility } from './rolesUsers.js';
 import { rolesTabAllowed } from './tabs.js';
@@ -118,21 +120,26 @@ import { rememberDutyRules, readPendingDutyRules, clearPendingDutyRules } from '
 import { vehicleCapacities, levelBands, assessLoad, loadLevel, maxReachableLevel,
          parseObservedLevel, formatLevel, levelBandWidths, estimateCapacity,
          capacityRuleHolds, levelLabels, isSeatsOnly, ESTIMATE_PAX_PER_M2 } from './demandLevels.js';
-import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture,
+import { perDepartureLoads, departureWeights, windowCapacity, displayDeparture, departureQueueSummary,
          ARRIVAL_ASSUMPTION, REASSIGNMENT_NOTE } from './capacityLoads.js';
 import { buildRouteCapacity, stopClockOffsets } from './routeCapacity.js';
-import { computeAllAllocations, computeRouteOD, computeRouteODInPeriod, allocationSignature, allocationIsFresh } from './allocation.js';
-import { recalculateModel, ensureAllocationFresh, allocationSolveInFlight, forceRecalculation } from './render.js';
+import { computeAllAllocations, computeFeedbackAllocations, computeRouteOD, computeRouteODInPeriod, allocationSignature, allocationIsFresh, clearAllocationCaches } from './allocation.js';
+import { generalisedCostMinutes, normalizeCostComponents, costComponentsFromRouteOption,
+         costComponentsFromTransferOption, dampCostMatrix, dampedValue, GENERALISED_COST_VERSION } from './generalisedCost.js';
+import { recalculateModel, ensureAllocationFresh, allocationSolveInFlight, forceRecalculation, capacityBlockHtml } from './render.js';
 import { runVoronoiRecompute, voronoiIsPending, waitForVoronoiIdle as realWaitForVoronoiIdle } from './voronoi.js';
-import { computePlaces } from './places.js';
-import { SLOT_MINUTES, SLOTS_PER_DAY, DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
+import { computePlaces, stablePlaceId, resolvePlaceId, placeAliases, placeKey } from './places.js';
+import { CALC_MINUTES, EDIT_MINUTES, CALC_SLOTS, EDIT_SLOTS, CALC_SLOTS_PER_EDIT,
+         DEFAULT_FLAT_WINDOW, MAX_BLOCKS_PER_DIRECTION,
          timeToMinutes, minutesToTime, snapMinutes, slotOf, flatBlocks, normalizeBlocks,
          validateBlocks, validateProfileDirections, blocksToSlots, blockBoundaries,
-         resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
+         calcSlotsToEditBins, resolvePatternBlocks, shareWithinWindow } from './demandProfiles.js';
 import { classifyRoute, legBoundaries, placeRuns } from './routeShape.js';
 import { DEFAULT_PERIODS, normalizePeriods, validatePeriods, periodSlots, periodSlotMap,
          periodSharesFromSlots, periodLength } from './periods.js';
-import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots } from './demandPeriods.js';
+import { flatPeriodShares, mixShares, departureSlotShares, journeyShiftSlots, journeyShiftMinutes, demandWindowMatrix,
+         calibrateProfileSlots, placePeriodShareTable, periodSignature } from './demandPeriods.js';
+import { scheduledWaitMinutes, resolvePlaceTravelTime, networkPlaceTravelTime, clearNetworkImpedanceCache } from './networkImpedance.js';
 import { SERVICE_MODES, MIN_HEADWAY_MIN, headwayService, normalizeService, expandDepartures,
          expectedWaitMinutes, waitWeight, waitPenaltyMinutes, runsServingStop, serviceStats, validateService, roundTripService,
          fleetService, fleetHeadwayMinutes, basicPlan, BASIC_DEFAULT_START } from './serviceSchedule.js';
@@ -165,7 +172,7 @@ import { TABS, SUBVIEWS, SUBVIEW_DEFAULTS, applyTab, applySubview, reportHtml,
          filterStatsRoutes, filterStatsRecords, statsFilterCounts, statsFilterNote,
          aggregatePivot, demandHideProposed, setDemandHideProposed, repaintSegmentLoadView, scenarioMetrics, comparisonTableHtml, scenarioComparisonCsv, addScenarioComparisonToReport, collectAnswerData,
          chartOdPairs, arcBands, ARC_HEIGHT, priceArcBands, pairRecoveryColor } from './tabs.js';
-import { GATE_ID } from './loadValidation.js';
+import { GATE_ID, validateObservations } from './loadValidation.js';
 import { buildRoutePath, tripMinutes, previewSummary, peakConcurrency, routeMinutes,
          routeFleet } from './busKinematics.js';
 import { buildTrack, positionsAt, routeRunClock, serviceDayWindow } from './vehiclePositions.js';
@@ -1866,38 +1873,41 @@ check('demand levels', 'every vehicle bands tile [0, T], and every head count la
     return `${vehicles} vehicles, ${loads} head counts, ${seatsOnlySeen} seats-only; bands tile [0,T] exactly`;
 });
 
-check('demand profiles', 'the day is 96 slots and blocks snap to them', () => {
-    assert(SLOT_MINUTES === 15 && SLOTS_PER_DAY === 96, `${SLOT_MINUTES} min / ${SLOTS_PER_DAY} slots`);
+check('demand profiles', 'the day is 1,440 calculation slots and 288 five-minute editing cells', () => {
+    assert(CALC_MINUTES === 1 && EDIT_MINUTES === 5 && CALC_SLOTS === 1440 && EDIT_SLOTS === 288,
+        `${CALC_MINUTES} min calc / ${EDIT_MINUTES} min edit`);
+    assert(CALC_SLOTS_PER_EDIT === 5, 'one editing cell must cover five calculation slots');
     assert(timeToMinutes('07:30') === 450, 'timeToMinutes(07:30)');
     assert(minutesToTime(450) === '07:30', 'minutesToTime(450)');
     assert(timeToMinutes('24:00') === 1440, '24:00 must be a legal end of day');
     assert(Number.isNaN(timeToMinutes('24:30')), '24:30 must be rejected');
-    assert(snapMinutes(8 * 60 + 53) === 9 * 60, '08:53 must snap forward to 09:00');
-    assert(snapMinutes(8 * 60 + 52) === 8 * 60 + 45, '08:52 must snap back to 08:45');
-    assert(slotOf(7 * 60) === 28, `slotOf(07:00) = ${slotOf(7 * 60)}`);
-    assert(slotOf(23 * 60 + 59) === 95, `slotOf(23:59) = ${slotOf(23 * 60 + 59)}`);
+    assert(snapMinutes(8 * 60 + 53) === 8 * 60 + 55, '08:53 must snap forward to 08:55');
+    assert(snapMinutes(8 * 60 + 52) === 8 * 60 + 50, '08:52 must snap back to 08:50');
+    assert(slotOf(7 * 60) === 420, `slotOf(07:00) = ${slotOf(7 * 60)}`);
+    assert(slotOf(23 * 60 + 59) === 1439, `slotOf(23:59) = ${slotOf(23 * 60 + 59)}`);
     const snapped = normalizeBlocks([{ from: 7 * 60 + 7, to: 8 * 60 + 52, share: 1 }]);
-    assert(snapped.blocks[0].from % SLOT_MINUTES === 0 && snapped.blocks[0].to % SLOT_MINUTES === 0,
-        'stored blocks must already be on the grid, so the editor shows what is computed');
-    return '15 min grid, entry snapping visible';
+    assert(snapped.blocks[0].from % EDIT_MINUTES === 0 && snapped.blocks[0].to % EDIT_MINUTES === 0,
+        'stored blocks must already be on the editing grid, so the editor shows what is computed');
+    return '1 min calculation grid, 5 min editing grid, entry snapping visible';
 });
 
 check('demand profiles', 'flat is one block over an explicit window, and that is not cosmetic', () => {
     assert(DEFAULT_FLAT_WINDOW[0] === 7 * 60 && DEFAULT_FLAT_WINDOW[1] === 23 * 60, 'default flat window moved');
     const slots = blocksToSlots(flatBlocks());
+    assert(slots.length === CALC_SLOTS, `profile must have ${CALC_SLOTS} calculation slots, got ${slots.length}`);
     let sum = 0;
     for (const v of slots) sum += v;
     assert(close(sum, 1, 1e-12), `profile sums to ${sum}`);
-    assert(slots[0] === 0 && slots[27] === 0 && slots[92] === 0, 'nothing outside the window');
-    assert(close(slots[28], 1 / 64, 1e-12), `inside should be uniform 1/64, got ${slots[28]}`);
+    assert(slots[0] === 0 && slots[419] === 0 && slots[1380] === 0, 'nothing outside the window');
+    assert(close(slots[420], 1 / 960, 1e-12), `inside should be uniform 1/960, got ${slots[420]}`);
     // 16 hours of flat is 6.25% of the day in the 08:00 hour, not 4.17%: the reason the
     // window is a real parameter and not a display detail.
     assert(close(shareWithinWindow(flatBlocks(), 8 * 60, 9 * 60), 0.0625, 1e-12),
         `08:00-09:00 share ${shareWithinWindow(flatBlocks(), 8 * 60, 9 * 60)}`);
     const peak = [{ from: 450, to: 540, share: 0.6 }, { from: 540, to: 1380, share: 0.4 }];
     assert(close(shareWithinWindow(peak, 450, 540), 0.6, 1e-12), 'a drawn peak must carry its stated share');
-    assert(JSON.stringify(blockBoundaries(flatBlocks())) === '[28,92]', `boundaries ${JSON.stringify(blockBoundaries(flatBlocks()))}`);
-    return 'flat 07:00-23:00 = 1/64 per slot, 6.25% in the peak hour';
+    assert(JSON.stringify(blockBoundaries(flatBlocks())) === '[420,1380]', `boundaries ${JSON.stringify(blockBoundaries(flatBlocks()))}`);
+    return 'flat 07:00-23:00 = 1/960 per calculation slot, 6.25% in the peak hour';
 });
 
 check('demand profiles', 'an unbalanced profile is refused with a number, never rescaled', () => {
@@ -1928,7 +1938,17 @@ check('demand profiles', 'an unbalanced profile is refused with a number, never 
     const empty = normalizeBlocks([]);
     assert(empty.blocks.length === 0 && empty.shareTotal === 0, 'an empty profile must stay empty');
     assert(validateBlocks([]).ok && validateBlocks([]).empty, 'empty must validate as legal-but-empty');
-    assert(validateBlocks([{ from: 420, to: 430, share: 1 }]).ok === false, 'a sub-slot block must be rejected');
+    assert(validateBlocks([{ from: 420, to: 423, share: 1 }]).ok === false, 'a block shorter than 5 minutes must be rejected');
+    assert(validateBlocks([{ from: 420, to: 427, share: 1 }]).ok === false, 'a block off the 5-minute editing grid must be rejected');
+    assert(validateBlocks([{ from: 420, to: 425, share: 1 }]).ok === true, 'a 5-minute editing cell must be accepted');
+    const fiveMinute = blocksToSlots([{ from: 450, to: 455, share: 1 }]);
+    assert(fiveMinute.length === CALC_SLOTS, 'a five-minute block must expand to the full calculation grid');
+    for (let s = 450; s < 455; s++) assert(close(fiveMinute[s], 0.2, 1e-12), `five-minute cell slot ${s} must be 0.2`);
+    assert(close(shareWithinWindow([{ from: 450, to: 455, share: 1 }], 450, 455), 1, 1e-12),
+        'a five-minute block must carry its full share inside its window');
+    const bins = calcSlotsToEditBins(blocksToSlots(flatBlocks()));
+    assert(bins.length === EDIT_SLOTS, `editor bins must be ${EDIT_SLOTS}, got ${bins.length}`);
+    assert(close(bins[84], 5 / 960, 1e-12), `07:00-07:05 edit bin must sum five slots, got ${bins[84]}`);
     assert(validateBlocks(flatBlocks()).ok === true, 'a flat day must validate clean');
     assert(validateBlocks(new Array(MAX_BLOCKS_PER_DIRECTION + 1).fill({ from: 0, to: 15, share: 1 })).ok === false,
         'more than the block cap must be rejected');
@@ -1942,19 +1962,19 @@ check('demand profiles', 'an unbalanced profile is refused with a number, never 
 });
 
 check('demand periods', 'the clock is split once, with nothing lost and nothing counted twice', () => {
-    // 2.4.2's gate rests on this: periods are a PARTITION of the 96 slots, so turning them
-    // on cannot change a daily total. If this ever fails, every per-period figure downstream
-    // is suspect. The night window wraps past midnight, which is the case most likely to be
-    // hand-waved, so the slot list is checked explicitly.
+    // 2.4.2's gate rests on this: periods are a PARTITION of the 1,440 calculation slots, so
+    // turning them on cannot change a daily total. If this ever fails, every per-period
+    // figure downstream is suspect. The night window wraps past midnight, which is the case
+    // most likely to be hand-waved, so the slot list is checked explicitly.
     const valid = validatePeriods(DEFAULT_PERIODS);
     assert(valid.ok, `default periods must tile the day: ${JSON.stringify(valid.errors)}`);
     assert(DEFAULT_PERIODS.length === 4, 'four placeholder periods, as agreed');
     assert(periodLength(19 * 60, 7 * 60) === 12 * 60, 'a window past midnight must measure forward round the clock');
     const night = periodSlots(DEFAULT_PERIODS[3]);
-    assert(night.length === 48 && night[0] === 76 && night[night.length - 1] === 27,
+    assert(night.length === 720 && night[0] === 1140 && night[night.length - 1] === 419,
         `night must run 19:00 to 07:00 across midnight, got ${night[0]}..${night[night.length - 1]} (${night.length} slots)`);
     const map = periodSlotMap(DEFAULT_PERIODS);
-    assert(map[28] === 0 && map[40] === 1 && map[64] === 2 && map[76] === 3 && map[27] === 3 && map[0] === 3,
+    assert(map.length === CALC_SLOTS && map[420] === 0 && map[600] === 1 && map[960] === 2 && map[1140] === 3 && map[419] === 3 && map[0] === 3,
         'each slot must resolve to exactly the period that owns it');
 
     // A gap is refused rather than absorbed, because trips in the gap would leave the day.
@@ -4243,14 +4263,24 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
     ];
     const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
     assert(r.ready, 'the scenario must build');
-    assert(Array.isArray(r.periods) && r.periods.length === DEFAULT_PERIODS.length,
-        `the daily result must carry one matrix per period, got ${r.periods && r.periods.length}`);
+    assert(Array.isArray(r.windows) && r.windows.length === DEFAULT_PERIODS.length,
+        `the daily result must carry one named window per period, got ${r.windows && r.windows.length}`);
+    assert(!('periods' in r), 'the daily result must not store per-period matrices');
+    assert(r.windows.every(w => !('matrix' in w) && !('tourMatrix' in w)),
+        'named windows must be views (names and clocks), not stored matrices');
 
     const rebuilt = {};
-    for (const period of r.periods) {
-        for (const from in period.matrix) {
+    const rebuiltTours = {};
+    for (const period of r.windows) {
+        const win = demandWindowMatrix(r, period.id);
+        assert(win && win.matrix, `window ${period.id} must build on demand`);
+        for (const from in win.matrix) {
             rebuilt[from] = rebuilt[from] || {};
-            for (const to in period.matrix[from]) rebuilt[from][to] = (rebuilt[from][to] || 0) + period.matrix[from][to];
+            for (const to in win.matrix[from]) rebuilt[from][to] = (rebuilt[from][to] || 0) + win.matrix[from][to];
+        }
+        for (const from in win.tourMatrix) {
+            rebuiltTours[from] = rebuiltTours[from] || {};
+            for (const to in win.tourMatrix[from]) rebuiltTours[from][to] = (rebuiltTours[from][to] || 0) + win.tourMatrix[from][to];
         }
     }
     let dailySum = 0;
@@ -4261,8 +4291,15 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
             worst = Math.max(worst, Math.abs(r.matrix[from][to] - ((rebuilt[from] && rebuilt[from][to]) || 0)));
         }
     }
+    for (const from in r.tourMatrix) {
+        for (const to in r.tourMatrix[from]) {
+            worst = Math.max(worst, Math.abs(r.tourMatrix[from][to] - ((rebuiltTours[from] && rebuiltTours[from][to]) || 0)));
+        }
+    }
     assert(dailySum > 0, 'the scenario must produce tours');
-    assert(worst <= dailySum * 1e-12, `periods must add back to the day cell by cell, worst error ${worst}`);
+    assert(worst <= dailySum * 1e-12, `windows must add back to the day cell by cell, worst error ${worst}`);
+    assert(demandWindowMatrix(r, 'daily') === null, 'daily must not build a window matrix');
+    assert(demandWindowMatrix(r, 'missing') === null, 'an unknown window must build nothing');
 
     const clock = flatPeriodShares();
     // The clock's shares are what a ZERO journey produces; the shift is what makes a peak
@@ -4275,7 +4312,7 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
     }
     const shifted = departureSlotShares('probe-four', flatSlots, 4, DEFAULT_PERIODS);
     // A UNIFORM day cannot be reshaped by a journey at period resolution: every period is full at
-    // every quarter hour, so mass leaving the front of a period is replaced from behind it. Pinned
+    // every minute, so mass leaving the front of a period is replaced from behind it. Pinned
     // because it is the reason the shift is invisible today and will only show once a profile is
     // not flat — which is the data the department still owes us, not something to invent.
     for (let i = 0; i < DEFAULT_PERIODS.length; i++) {
@@ -4283,15 +4320,30 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
     }
     // A concentrated window just behind a boundary DOES move, and must move into the night: a peak
     // of arrivals at 07:00-08:00 with a one-hour ride leaves at 06:00-07:00.
-    const peakSlots = new Float64Array(SLOTS_PER_DAY);
-    for (let s = 28; s < 32; s++) peakSlots[s] = 0.25;
-    const peakShifted = departureSlotShares('probe-peak', peakSlots, 4, DEFAULT_PERIODS);
+    const peakSlots = new Float64Array(CALC_SLOTS);
+    for (let s = 420; s < 480; s++) peakSlots[s] = 1 / 60;
+    const peakShifted = departureSlotShares('probe-peak', peakSlots, 60, DEFAULT_PERIODS);
     assert(peakShifted[0] < 1e-12 && peakShifted[3] > 0.999,
         `a 07:00-08:00 arrival peak with a one-hour ride must leave in the night, got am ${peakShifted[0]} night ${peakShifted[3]}`);
     assert(Math.abs(Array.from(peakShifted).reduce((a, b) => a + b, 0) - 1) < 1e-9,
         'shifting a concentrated peak must not lose or invent trips');
-    assert(journeyShiftSlots(0) === 0, 'a journey with no distance is only the wait');
-    assert(journeyShiftSlots(18) === 4, `18 km at the model speed plus the wait is 4 slots, got ${journeyShiftSlots(18)}`);
+    const mc = state.modelConstants || (state.modelConstants = {});
+    const prevSpeed = mc.speedKmH, prevWait = mc.waitTimeMin;
+    try {
+        mc.speedKmH = 60; mc.waitTimeMin = 0;
+        assert(journeyShiftMinutes(22.4) === 22, '22.4 minutes must round to 22 under Phase 4');
+        assert(journeyShiftMinutes(22.5) === 23, '22.5 minutes must round up to 23 under Phase 4');
+        assert(journeyShiftMinutes(0) === 0, 'zero distance and zero wait must shift 0');
+        assert(journeyShiftMinutes(-5) === 0, 'a negative distance must shift 0');
+        assert(journeyShiftMinutes(null) === 0, 'a missing distance must shift 0');
+        mc.speedKmH = 18;
+        mc.waitTimeMin = 1.5;
+        assert(journeyShiftMinutes(18) === 62, `18 km at 18 km/h plus 1.5-min wait rounds to 62 minutes, got ${journeyShiftMinutes(18)}`);
+        assert(journeyShiftSlots(18) === 62, 'a 62-minute shift moves 62 one-minute calculation slots');
+    } finally {
+        if (prevSpeed === undefined) delete mc.speedKmH; else mc.speedKmH = prevSpeed;
+        if (prevWait === undefined) delete mc.waitTimeMin; else mc.waitTimeMin = prevWait;
+    }
 
     // The mixture is how a place holding two kinds of activity gets one timing. It is pure
     // arithmetic, so it can be pinned without inventing a city: 3 parts morning to 1 part
@@ -4307,16 +4359,177 @@ check('demand periods', 'the split day adds back up to the whole day', () => {
     assert(mixShares([{ shares: morningOnly, weight: 0 }], 4) === null,
         'a mixture with no positive weight must say so, so the caller falls back instead of getting zeros');
 
-    const periodTotal = r.periods.reduce((a, p) => a + p.matrixSum, 0);
+    const periodTotal = r.windows.reduce((a, p) => a + demandWindowMatrix(r, p.id).matrixSum, 0);
     assert(Math.abs(periodTotal - dailySum) <= dailySum * 1e-12,
-        `the periods must add up to the day in total too: ${periodTotal} vs ${dailySum}`);
+        `the windows must add up to the day in total too: ${periodTotal} vs ${dailySum}`);
 
     // A place with no POI records cannot mix a profile, so it falls back to the flat day and is
     // counted - never dropped, which would take its legs out of every period.
     assert(r.stats.periodFallbacks >= 0 && Number.isFinite(r.stats.periodFallbacks),
         'the number of places that could not be timed must be reported');
-    return `4 periods add back to ${dailySum.toFixed(1)} tours, worst cell error ${worst.toExponential(1)}; an 07:00-08:00 peak with a one-hour ride leaves in the night (${peakShifted[3].toFixed(3)}), a uniform day cannot be reshaped`;
+    return `4 windows add back to ${dailySum.toFixed(1)} tours, worst cell error ${worst.toExponential(1)}; an 07:00-08:00 peak with a one-hour ride leaves in the night (${peakShifted[3].toFixed(3)}), a uniform day cannot be reshaped`;
 });
+
+check('demand periods', 'phase 5 window matrices match the old materialised non-flat periods', () => {
+    const keys = ['patterns', 'dayTypes', 'defaultPatternId', 'activeDayTypeId', 'stopDatabase', 'modelConstants', 'periods'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        state.activeDayTypeId = 'dt1';
+        state.dayTypes = [{
+            id: 'dt1', name: 'Day', categoryPattern: { office: 'commute' }, categoryEnabled: {},
+            defaultPatternId: null, provenance: { source: null, date: null, placeholder: true }
+        }];
+        state.defaultPatternId = 'commute';
+        state.patterns = [{
+            id: 'commute', name: 'Commute',
+            profiles: { office: { in: [{ from: 480, to: 600, share: 1 }], out: [{ from: 1020, to: 1140, share: 1 }] } },
+            cellOverrides: {}
+        }];
+        state.periods = null;
+        state.stopDatabase = {
+            sA: { id: 'sA', lat: 54.70, lon: 55.90, name: 'A', population: 1000, pois_attraction_office: 10, dataVersion: 0 },
+            sB: { id: 'sB', lat: 54.73, lon: 55.94, name: 'B', population: 500, pois_attraction_office: 50, dataVersion: 0 },
+            sC: { id: 'sC', lat: 54.76, lon: 55.98, name: 'C', population: 200, pois_attraction_office: 90, dataVersion: 0 }
+        };
+        state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5 };
+        const zones = { ready: true, signature: 'phase5-ref', zones: [
+            { id: 'zA', population: 1000, attractionMass: 100, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'zB', population: 500, attractionMass: 500, centroid: { lat: 54.73, lon: 55.94 } },
+            { id: 'zC', population: 200, attractionMass: 900, centroid: { lat: 54.76, lon: 55.98 } }
+        ] };
+        const places = [
+            { id: 'pA', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 100, memberStopIds: ['sA'], name: 'A' },
+            { id: 'pB', centroid: { lat: 54.73, lon: 55.94 }, population: 500, pois: 500, memberStopIds: ['sB'], name: 'B' },
+            { id: 'pC', centroid: { lat: 54.76, lon: 55.98 }, population: 200, pois: 900, memberStopIds: ['sC'], name: 'C' }
+        ];
+        const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+        assert(r.ready, 'non-flat fixture must build');
+        assert(!('periods' in r), 'the daily result must not carry stored period matrices');
+        assert(r.windows.length === DEFAULT_PERIODS.length, 'named windows must stay listed for the UI');
+        assert(r.periodProfiles && r.periodProfiles.byPlace && r.placeCentroids, 'daily profile and centroid inputs must be present');
+        const storedProfile = r.periodProfiles.byPlace.get('pA');
+        assert(storedProfile && storedProfile.inSlots && storedProfile.outSlots
+            && !('in' in storedProfile) && !('out' in storedProfile),
+            'period profiles must store slot vectors only, not precomputed period shares');
+        const expected = {
+            am: { leg: 86.02760138619843, tour: 76.65265738740005 },
+            day: { leg: 172.0552027723967, tour: 153.3053147748 },
+            pm: { leg: 86.02760138619843, tour: 76.65265738740005 },
+            night: { leg: 114.70346851493119, tour: 102.20354318320003 }
+        };
+        const rebuilt = {};
+        const rebuiltTours = {};
+        for (const id in expected) {
+            const win = demandWindowMatrix(r, id);
+            assert(win && win.matrix && win.tourMatrix, `window ${id} must build on demand`);
+            assert(Math.abs(win.matrix.pA.pB - expected[id].leg) <= Math.max(1e-9, expected[id].leg * 1e-9),
+                `${id} leg pA→pB must match the old materialised ${expected[id].leg}, got ${win.matrix.pA.pB}`);
+            assert(Math.abs(win.tourMatrix.pA.pB - expected[id].tour) <= Math.max(1e-9, expected[id].tour * 1e-9),
+                `${id} tour pA→pB must match the old materialised ${expected[id].tour}, got ${win.tourMatrix.pA.pB}`);
+            for (const from in win.matrix) {
+                rebuilt[from] = rebuilt[from] || {};
+                for (const to in win.matrix[from]) rebuilt[from][to] = (rebuilt[from][to] || 0) + win.matrix[from][to];
+            }
+            for (const from in win.tourMatrix) {
+                rebuiltTours[from] = rebuiltTours[from] || {};
+                for (const to in win.tourMatrix[from]) rebuiltTours[from][to] = (rebuiltTours[from][to] || 0) + win.tourMatrix[from][to];
+            }
+        }
+        let dailySum = 0;
+        let worst = 0;
+        for (const from in r.matrix) {
+            for (const to in r.matrix[from]) {
+                dailySum += r.matrix[from][to];
+                worst = Math.max(worst, Math.abs(r.matrix[from][to] - ((rebuilt[from] && rebuilt[from][to]) || 0)));
+            }
+        }
+        for (const from in r.tourMatrix) {
+            for (const to in r.tourMatrix[from]) {
+                worst = Math.max(worst, Math.abs(r.tourMatrix[from][to] - ((rebuiltTours[from] && rebuiltTours[from][to]) || 0)));
+            }
+        }
+        assert(worst <= dailySum * 1e-12, `non-flat windows must add back to the day cell by cell, worst ${worst}`);
+        return `non-flat am/day/pm/night match old cells; windows add back to ${dailySum.toFixed(0)} trips, worst ${worst.toExponential(1)}`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+    }
+});
+
+function phase5AllocationSuite() {
+check('demand periods', 'phase 5 selected-window allocation matches the old materialised period solves', () => {
+    const keys = ['operators', 'stopDatabase', 'periods', 'period', 'modelConstants', 'patterns', 'dayTypes',
+        'activeDayTypeId', 'defaultPatternId', 'placeCache', 'rawODCache', 'allocatedCache', 'vehicleLibrary',
+        'segmentTimes', 'trackLines', 'dutyRules', 'dutyRulesByMode', 'transferRouting', 'placeNameOverrides'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    const prevEnabled = isDemandModelEnabled();
+    try {
+        setDemandModelEnabled(true);
+        state.activeDayTypeId = 'dt1';
+        state.dayTypes = [{
+            id: 'dt1', name: 'Day', categoryPattern: { office: 'commute' }, categoryEnabled: {},
+            defaultPatternId: null, provenance: { source: null, date: null, placeholder: true }
+        }];
+        state.defaultPatternId = 'commute';
+        state.patterns = [{
+            id: 'commute', name: 'Commute',
+            profiles: { office: { in: [{ from: 480, to: 600, share: 1 }], out: [{ from: 1020, to: 1140, share: 1 }] } },
+            cellOverrides: {}
+        }];
+        state.periods = null;
+        state.stopDatabase = {
+            sA: { id: 'sA', lat: 54.70, lon: 55.90, name: 'A', population: 1000, pois_attraction_office: 10, dataVersion: 0 },
+            sB: { id: 'sB', lat: 54.73, lon: 55.94, name: 'B', population: 500, pois_attraction_office: 50, dataVersion: 0 },
+            sC: { id: 'sC', lat: 54.76, lon: 55.98, name: 'C', population: 200, pois_attraction_office: 90, dataVersion: 0 }
+        };
+        state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5, walkAccessKm: 1 };
+        state.operators = { Op: { visible: true, routes: { R: {
+            number: '1', name: '1', color: '0d6efd', mode: 'bus', category: 'current',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sB', isEndStop: false }, { id: 'sC', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sC'],
+            service: { base: {
+                mode: 'headway', headwayMin: 5, span: [0, 1440], vehicleId: 'v1', headwayBands: [],
+                peakBands: [], fleetSize: null, departures: [], departureStarts: [], departureEnds: []
+            }, byDayType: {} }
+        } } } };
+        state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 40, capacity: 80 }];
+        state.segmentTimes = {};
+        state.trackLines = [];
+        state.dutyRules = null;
+        state.dutyRulesByMode = null;
+        state.transferRouting = { enabled: false };
+        state.placeNameOverrides = {};
+        state.placeCache = null;
+        state.rawODCache = null;
+        state.allocatedCache = null;
+        clearDemandWiringCache();
+        clearAllocationCaches();
+        const expected = {
+            daily: 1145.820149764882,
+            am: 214.84127808091,
+            day: 429.6825561618197,
+            pm: 214.84127808091,
+            night: 286.4550374412132
+        };
+        for (const id of ['daily', 'am', 'day', 'pm', 'night']) {
+            state.period = id;
+            state.allocatedCache = null;
+            clearAllocationCaches();
+            const result = computeAllAllocations(null, { skipDwell: true, constraints: false });
+            const total = Object.values(result.perRoute).reduce((sum, entry) => sum + entry.totalBoardingsFloat, 0);
+            assert(Math.abs(total - expected[id]) <= Math.max(1e-6, expected[id] * 1e-9),
+                `${id} boardings must match the old materialised solve ${expected[id]}, got ${total}`);
+        }
+        return 'daily, am, day, pm and night allocations match the old materialised period solves';
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        setDemandModelEnabled(prevEnabled);
+        clearDemandWiringCache();
+        clearAllocationCaches();
+    }
+});
+}
 
 check('demand wiring', 'zone tours become two directed place legs', () => {
     const zones = {
@@ -4393,6 +4606,716 @@ check('demand wiring', 'attraction-end access also spreads tours across places',
     assert((r.matrix.p3?.p4 || 0) === 0 && (r.matrix.p4?.p3 || 0) === 0,
         'same-zone places should not create an intra-zone pair');
     return `p3 ${(r.matrix.p1.p3 + r.matrix.p2.p3).toFixed(1)}, p4 ${(r.matrix.p1.p4 + r.matrix.p2.p4).toFixed(1)}`;
+});
+
+// ── Phase 3: place-level grouped destination choice ────────────────────────────────
+// Complete routed network: two opposite routes give every ordered place pair a finite
+// travel time (the network matrix has no diagonal, so zones in one first-choice group
+// are placed at one centroid in this gate). With that, the compressed place-group path
+// must match the old zone×zone path: totals, place cells, zone attraction and exclusions.
+check('demand wiring', 'phase 3 place groups match the zone loop on a complete routed network', () => {
+    const saved = {
+        stopDatabase: state.stopDatabase, operators: state.operators,
+        modelConstants: state.modelConstants, activeDayTypeId: state.activeDayTypeId,
+        segmentTimes: state.segmentTimes
+    };
+    try {
+        state.segmentTimes = {};
+        state.activeDayTypeId = 'default';
+        state.modelConstants = { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+        const places = [0, 1, 2, 3, 4].map(i => ({
+            id: 'p' + i, name: 'p' + i,
+            centroid: { lat: 54.70 + i * 0.01, lon: 55.90 },
+            memberStopIds: ['s' + i], population: 0, pois: 100
+        }));
+        const stops = {};
+        for (const p of places) {
+            stops[p.memberStopIds[0]] = { id: p.memberStopIds[0], name: p.id, lat: p.centroid.lat, lon: p.centroid.lon };
+        }
+        const service = { mode: 'headway', headwayMin: 10, span: [420, 1200], vehicleId: 'v1' };
+        const mkRoute = (num, ids) => ({
+            number: num, name: num, mode: 'bus', category: 'current', color: '0d6efd',
+            stopRefs: ids.map((id, i) => ({ id, isEndStop: i === ids.length - 1 })),
+            service: { base: service, byDayType: {} }
+        });
+        state.stopDatabase = stops;
+        state.operators = { Op: { visible: true, routes: {
+            R1: mkRoute('1', ['s0', 's1', 's2', 's3', 's4']),
+            R2: mkRoute('2', ['s4', 's3', 's2', 's1', 's0'])
+        } } };
+        const Z = (id, lat, pop, attr) => ({ id, population: pop, attractionMass: attr, centroid: { lat, lon: 55.90 } });
+        const zones = { ready: true, signature: 'phase3-gate-network', zones: [
+            Z('z0a', 54.700, 1000, 100), Z('z0b', 54.700, 500, 50),
+            Z('zMid', 54.715, 600, 50), Z('zMid2', 54.715, 400, 70),
+            Z('z2', 54.720, 0, 300), Z('z3', 54.730, 400, 150), Z('z4', 54.740, 300, 250)
+        ] };
+        const args = { places, zones, rate: 2.0, maxAccessWalkKm: 1.0 };
+        const oldR = buildDemandPlaceOD({ ...args, legacyZoneLoop: true });
+        const newR = buildDemandPlaceOD(args);
+        assert(oldR.ready && newR.ready, 'both builds must be ready');
+        assert(oldR.stats.path === 'legacy-zone-loop', 'the comparison build must report the legacy zone loop');
+        assert(newR.stats.path === 'grouped-places', 'the default build must report the grouped place path');
+        assert(newR.stats.originGroupCount < zones.zones.length, `expected fewer origin groups than zones, got ${newR.stats.originGroupCount}`);
+        assert(newR.stats.destinationGroupCount < zones.zones.length, `expected fewer destination groups than zones, got ${newR.stats.destinationGroupCount}`);
+        const rel = (a, b) => Math.max(1, Math.abs(a), Math.abs(b)) * 1e-9;
+        for (const key of ['totalProductionTours', 'totalAllocatedTours', 'totalExcludedTours']) {
+            assert(close(oldR.summary[key], newR.summary[key], rel(oldR.summary[key], newR.summary[key])),
+                `${key}: old ${oldR.summary[key]} vs new ${newR.summary[key]}`);
+        }
+        assert(oldR.summary.excludedOrigins === newR.summary.excludedOrigins,
+            `excludedOrigins: old ${oldR.summary.excludedOrigins} vs new ${newR.summary.excludedOrigins}`);
+        let worstMatrix = 0;
+        const placeKeys = new Set([...Object.keys(oldR.matrix), ...Object.keys(newR.matrix)]);
+        for (const from of placeKeys) {
+            const toKeys = new Set([...Object.keys(oldR.matrix[from] || {}), ...Object.keys(newR.matrix[from] || {})]);
+            for (const to of toKeys) {
+                const a = oldR.matrix[from]?.[to] || 0, b = newR.matrix[from]?.[to] || 0;
+                const diff = Math.abs(a - b);
+                worstMatrix = Math.max(worstMatrix, diff);
+                assert(close(a, b, rel(a, b)), `place cell ${from}->${to}: old ${a} vs new ${b}`);
+                const ta = oldR.tourMatrix[from]?.[to] || 0, tb = newR.tourMatrix[from]?.[to] || 0;
+                assert(close(ta, tb, rel(ta, tb)), `tour cell ${from}->${to}: old ${ta} vs new ${tb}`);
+            }
+        }
+        for (let i = 0; i < zones.zones.length; i++) {
+            const a = oldR.zoneAttractionTours[i] || 0, b = newR.zoneAttractionTours[i] || 0;
+            assert(close(a, b, rel(a, b)), `zone attraction ${i}: old ${a} vs new ${b}`);
+            const aa = oldR.zoneAttractionToursAll[i] || 0, ba = newR.zoneAttractionToursAll[i] || 0;
+            assert(close(aa, ba, rel(aa, ba)), `latent attraction ${i}: old ${aa} vs new ${ba}`);
+        }
+        for (const key of ['samePlaceExcludedOneWayTrips', 'shortTripExcludedOneWayTrips']) {
+            assert(close(oldR.stats[key], newR.stats[key], rel(oldR.stats[key], newR.stats[key])),
+                `${key}: old ${oldR.stats[key]} vs new ${newR.stats[key]}`);
+        }
+        assertWiringConservation(newR);
+        return `${newR.stats.zoneCount} zones → ${newR.stats.originGroupCount} origin groups / ${newR.stats.destinationGroupCount} place groups · worst cell ${worstMatrix.toExponential(1)}`;
+    } finally {
+        Object.assign(state, saved);
+    }
+});
+
+check('demand wiring', 'phase 7 grouped path ignores the removed eligible hook; the zone loop is opt-in', () => {
+    const zones = {
+        ready: true, signature: 'phase7-compat', zones: [
+            { id: 'z1', population: 1000, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'z2', population: 0, attractionMass: 100, centroid: { lat: 54.74, lon: 55.97 } }
+        ]
+    };
+    const places = [
+        { id: 'p1', centroid: { lat: 54.70, lon: 55.90 } },
+        { id: 'p2', centroid: { lat: 54.74, lon: 55.97 } }
+    ];
+    const args = { places, zones, rate: 2.0, maxAccessWalkKm: 1.0 };
+    const normal = buildDemandPlaceOD(args);
+    const withOldHook = buildDemandPlaceOD({ ...args, eligible: () => false });
+    assert(normal.ready && normal.stats.path === 'grouped-places', 'the default path must be grouped places');
+    assert(withOldHook.stats.path === 'grouped-places', 'the old eligible hook must not select the zone loop');
+    assert(withOldHook.summary.totalAllocatedTours > 0, 'the default grouped path must still allocate tours');
+    assert(JSON.stringify(withOldHook.matrix) === JSON.stringify(normal.matrix),
+        'an ignored old eligible hook must not change the grouped result');
+    const legacy = buildDemandPlaceOD({ ...args, legacyZoneLoop: true });
+    assert(legacy.stats.path === 'legacy-zone-loop', 'the explicit comparison flag must select the old loop');
+    assert(!('originGroupCount' in legacy.stats), 'the comparison loop must not claim grouped counts');
+    return 'default grouped; eligible hook ignored; legacyZoneLoop opt-in';
+});
+
+check('demand wiring', 'phase 8 scheduled journey time reports scheduled and fallback place pairs', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        state.segmentTimes = {};
+        state.activeDayTypeId = 'default';
+        state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5, walkAccessKm: 1 };
+        state.stopDatabase = {
+            sA: { id: 'sA', name: 'A', lat: 54.70, lon: 55.90, population: 1000, pois_attraction_office: 0, dataVersion: 0 },
+            sB: { id: 'sB', name: 'B', lat: 54.71, lon: 55.90, population: 100, pois_attraction_office: 100, dataVersion: 0 },
+            sC: { id: 'sC', name: 'C', lat: 54.74, lon: 55.96, population: 1000, pois_attraction_office: 0, dataVersion: 0 }
+        };
+        state.operators = { Op: { visible: true, routes: { R: {
+            number: '1', name: '1', mode: 'bus', category: 'current', color: '0d6efd',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sB', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sB'],
+            service: { base: {
+                mode: 'timetable', headwayMin: 15, span: [480, 600],
+                departures: [480, 482, 500], departureStarts: [], departureEnds: [],
+                vehicleId: 'v1', headwayBands: [], peakBands: [], fleetSize: null
+            }, byDayType: {} }
+        } } } };
+        assert(scheduledWaitMinutes([480, 482, 500], 483) === 17, 'wait must use the next timetable departure at the requested minute');
+        assert(scheduledWaitMinutes([10], 1430) === 20, 'wait must wrap over midnight');
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        const places = [
+            { id: 'pA', name: 'A', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 0, memberStopIds: ['sA'] },
+            { id: 'pB', name: 'B', centroid: { lat: 54.71, lon: 55.90 }, population: 100, pois: 100, memberStopIds: ['sB'] },
+            { id: 'pC', name: 'C', centroid: { lat: 54.74, lon: 55.96 }, population: 1000, pois: 0, memberStopIds: ['sC'] }
+        ];
+        const zones = { ready: true, signature: 'phase8-network-browser', zones: [
+            { id: 'zA', population: 1000, attractionMass: 0, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'zB', population: 0, attractionMass: 100, centroid: { lat: 54.71, lon: 55.90 } },
+            { id: 'zC', population: 1000, attractionMass: 0, centroid: { lat: 54.74, lon: 55.96 } }
+        ] };
+        const request = { places, zones, rate: 2.0, maxAccessWalkKm: 1.0, atMinute: 483 };
+        const scheduled = buildDemandPlaceOD(request);
+        assert(scheduled.ready, scheduled.reason || 'scheduled build must be ready');
+        assert(scheduled.network.atMinute === 483, 'the requested minute must be reported');
+        assert(scheduled.stats.networkScheduledPairs > 0, 'the routed pair must be reported as scheduled');
+        assert(scheduled.stats.networkFallbackPairs > 0, 'the unserved pair must be reported as fallback');
+        assert(scheduled.network.sources.pA.pB === 'scheduled', 'the A→B pair must record the scheduled path');
+        assert(scheduled.network.sources.pC.pB === 'fallback', 'the C→B pair must record the straight-line fallback');
+        const scheduledNet = networkPlaceTravelTime(places, { atMinute: 483 });
+        const averageNet = networkPlaceTravelTime(places, { atMinute: null });
+        const routed = resolvePlaceTravelTime(scheduledNet, places[0], places[1], { speedKmH: 18, waitTimeMin: 1.5 });
+        assert(routed.source === 'scheduled', 'a routed pair must resolve to scheduled time');
+        assert(scheduledNet.matrix.pA.pB > averageNet.matrix.pA.pB, 'waiting 17 min at 08:03 must exceed the 5 min average wait');
+        state.operators = {};
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        const fallback = buildDemandPlaceOD(request);
+        assert(fallback.ready, 'missing service must still build via fallback');
+        assert(fallback.stats.networkScheduledPairs === 0, 'no route means no scheduled pairs');
+        assert(fallback.stats.networkFallbackPairs > 0, 'missing service must use the fallback path');
+        assert(fallback.network.sources.pA.pB === 'fallback', 'missing timetable must record the fallback path');
+        return `${scheduled.stats.networkScheduledPairs} scheduled / ${scheduled.stats.networkFallbackPairs} fallback; missing service falls back cleanly`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+    }
+});
+
+check('demand periods', 'phase 8 profile calibration preserves 100% sums and day totals', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes',
+        'observations', 'patterns', 'dayTypes', 'defaultPatternId', 'periods', 'placeCache'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        const flat = blocksToSlots(flatBlocks());
+        const total = slots => Array.from(slots).reduce((a, b) => a + b, 0);
+        const calibrated = calibrateProfileSlots(flat, [{ minute: 360, weight: 100 }], { priorWeight: 0 });
+        assert(calibrated.applied, 'usable observations must calibrate the profile');
+        assert(Math.abs(total(calibrated.slots) - 1) < 1e-12, 'calibrated profile must sum to 100%');
+        assert(Math.abs(total(calcSlotsToEditBins(calibrated.slots)) - 1) < 1e-12, '5-minute block sums must still total 100%');
+        assert(calibrated.slots[360] > 0.99, 'observed minute must shape the profile');
+        assert(calibrated.fitPct > calibrated.baseFitPct, 'fit must improve over the base profile');
+        const empty = calibrateProfileSlots(flat, [], {});
+        assert(empty.applied === false, 'no observations must keep the base profile');
+        assert(empty.fitPct === null, 'no observations means no fit claim');
+        assert(Math.abs(total(empty.slots) - 1) < 1e-12, 'fallback profile must still sum to 100%');
+
+        state.activeDayTypeId = 'dt1';
+        state.dayTypes = [{
+            id: 'dt1', name: 'Day', categoryPattern: { office: 'commute' }, categoryEnabled: {},
+            defaultPatternId: null, provenance: { source: null, date: null, placeholder: true }
+        }];
+        state.defaultPatternId = 'commute';
+        state.patterns = [{
+            id: 'commute', name: 'Commute',
+            profiles: { office: { in: [{ from: 480, to: 600, share: 1 }], out: [{ from: 1020, to: 1140, share: 1 }] } },
+            cellOverrides: {}
+        }];
+        state.periods = null;
+        state.stopDatabase = {
+            sA: { id: 'sA', lat: 54.70, lon: 55.90, name: 'A', population: 1000, pois_attraction_office: 10, dataVersion: 0 },
+            sB: { id: 'sB', lat: 54.71, lon: 55.90, name: 'B', population: 100, pois_attraction_office: 100, dataVersion: 0 }
+        };
+        state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5, walkAccessKm: 1 };
+        state.observations = {
+            [observationKey('op', 'R', 0, 'sA', 360)]: { level: 2, passUp: false, boardings: 40, alightings: 25, provenance: 'observed' }
+        };
+        const places = [
+            { id: 'pA', name: 'A', centroid: { lat: 54.70, lon: 55.90 }, population: 1000, pois: 10, memberStopIds: ['sA'] },
+            { id: 'pB', name: 'B', centroid: { lat: 54.71, lon: 55.90 }, population: 100, pois: 100, memberStopIds: ['sB'] }
+        ];
+        const table = placePeriodShareTable(places);
+        const profile = table.byPlace.get('pA');
+        assert(profile.calibration.applied && profile.calibration.in.applied && profile.calibration.out.applied,
+            'observed boardings and alightings must calibrate both directions');
+        assert(table.calibration.calibratedPlaces >= 1 && table.calibration.appliedIn >= 1, 'calibration summary must report applied profiles');
+        assert(profile.calibration.in.fitPct > profile.calibration.in.baseFitPct, 'calibration must report the fit gain');
+        assert(Math.abs(total(profile.inSlots) - 1) < 1e-12 && Math.abs(total(profile.outSlots) - 1) < 1e-12,
+            'each direction must sum to 100% after calibration');
+        assert(Math.abs(total(calcSlotsToEditBins(profile.inSlots)) - 1) < 1e-12
+            && Math.abs(total(calcSlotsToEditBins(profile.outSlots)) - 1) < 1e-12,
+            'block sums must stay at 100% after calibration');
+        assert(profile.inSlots[360] > 0 && profile.outSlots[360] > 0, 'observed 06:00 count must appear in both profiles');
+
+        state.operators = {};
+        state.segmentTimes = {};
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        const zones = { ready: true, signature: 'phase8-profile-browser', zones: [
+            { id: 'zA', population: 1000, attractionMass: 10, centroid: { lat: 54.70, lon: 55.90 } },
+            { id: 'zB', population: 100, attractionMass: 100, centroid: { lat: 54.71, lon: 55.90 } }
+        ] };
+        const r = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+        assert(r.ready, r.reason || 'calibrated wiring must build');
+        assert(r.stats.profileCalibration && r.stats.profileCalibration.calibratedPlaces >= 1,
+            'the demand result must report calibrated profiles');
+        let dailySum = 0, windowSum = 0;
+        for (const from in r.matrix) for (const to in r.matrix[from]) dailySum += r.matrix[from][to];
+        for (const period of DEFAULT_PERIODS) {
+            const win = demandWindowMatrix(r, period.id);
+            for (const from in win.matrix) for (const to in win.matrix[from]) windowSum += win.matrix[from][to];
+        }
+        assert(Math.abs(windowSum - dailySum) <= Math.max(1, dailySum) * 1e-9,
+            `calibrated windows must preserve the day total: ${windowSum} vs ${dailySum}`);
+        const sigWithObservations = periodSignature();
+        state.observations = {};
+        assert(periodSignature() !== sigWithObservations, 'changing observations must invalidate the period/demand cache signature');
+        const uncalibrated = placePeriodShareTable(places);
+        assert(uncalibrated.calibration.calibratedPlaces === 0, 'no observations must leave every profile uncalibrated');
+        return `fit ${profile.calibration.in.fitPct.toFixed(1)}% window sum ${windowSum.toFixed(3)} = day ${dailySum.toFixed(3)}`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+    }
+});
+
+function phase9Fixture() {
+    state.stopDatabase = {
+        sA: { id: 'sA', name: 'A', lat: 54.70, lon: 55.90, population: 1000, pois_attraction_office: 0, dataVersion: 0 },
+        sB: { id: 'sB', name: 'B', lat: 54.71, lon: 55.90, population: 0, pois_attraction_office: 0, dataVersion: 0 },
+        sC: { id: 'sC', name: 'C', lat: 54.72, lon: 55.90, population: 0, pois_attraction_office: 0, dataVersion: 0 }
+    };
+    state.activeDayTypeId = 'default';
+    state.defaultPatternId = 'flat';
+    state.dayTypes = [{ id: 'default', name: 'Day', categoryPattern: {}, categoryEnabled: {}, defaultPatternId: 'flat' }];
+    state.patterns = [{ id: 'flat', name: 'Flat', profiles: {}, cellOverrides: {} }];
+    state.periods = null;
+    state.period = 'daily';
+    state.observations = {};
+    state.segmentTimes = {};
+    state.transferRouting = { enabled: false };
+    state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5, walkAccessKm: 1 };
+    state.tripPenalty = { ...(state.tripPenalty || {}), placeKm: 0.2, minKm: 0.4, fullKm: 1.0 };
+    state.placeCache = null;
+    state.rawODCache = null;
+    state.allocatedCache = null;
+    const service = { base: { mode: 'headway', headwayMin: 10, span: [0, 1440], vehicleId: 'v1', headwayBands: [], peakBands: [], fleetSize: null }, byDayType: {} };
+    state.operators = { Op: { visible: true, routes: {
+        R1: {
+            number: '1', name: '1', mode: 'bus', category: 'current', color: '0d6efd',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sB', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sB'], service
+        },
+        R2: {
+            number: '2', name: '2', mode: 'bus', category: 'current', color: 'dc3545',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sC', isEndStop: false }, { id: 'sB', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sB'], service
+        }
+    } } };
+    state.vehicleLibrary = [{ id: 'v1', name: 'Bus', mode: 'bus', seated: 40, capacity: 80 }];
+    state.placeNameOverrides = {};
+    clearNetworkImpedanceCache();
+    clearDemandWiringCache();
+    const places = computePlaces();
+    const byId = Object.fromEntries(places.map(p => [p.id, p]));
+    const a = byId.place_sA, b = byId.place_sB, c = byId.place_sC;
+    const zone = (id, point, population, attractionMass) => ({
+        id, population, attractionMass,
+        centroid: { lat: point.centroid.lat, lon: point.centroid.lon }
+    });
+    const zones = { ready: true, signature: 'phase9-feedback-browser', zones: [
+        zone('zA', a, 1000, 0), zone('zB', b, 0, 100), zone('zC', c, 0, 100)
+    ] };
+    return { places, zones };
+}
+
+check('demand wiring', 'phase 9 shared generalised cost components drive destination choice and assignment', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes',
+        'transferRouting', 'vehicleLibrary', 'placeCache', 'rawODCache', 'allocatedCache',
+        'tripPenalty', 'periods', 'period', 'patterns', 'dayTypes', 'defaultPatternId', 'observations', 'placeNameOverrides'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        assert(generalisedCostMinutes(normalizeCostComponents({
+            walkMin: 2, waitMin: 3, inVehicleMin: 10, transferMin: 1, crowdingMin: 0.5, fareMin: 0
+        })) === 16.5, 'all six shared cost components must add in minutes');
+        assert(generalisedCostMinutes(costComponentsFromRouteOption({ T: 10, waitPenalty: 3, crowdingPenalty: 1 })) === 14,
+            'route choice cost must come from the shared component definition');
+        const transferComponents = costComponentsFromTransferOption({
+            legs: [{ T: 4, wait: 2, walkBefore: 0 }, { T: 5, wait: 3, walkBefore: 1 }]
+        });
+        assert(generalisedCostMinutes(transferComponents) === 15, 'transfer walk, wait and ride must use the same components');
+        assert(GENERALISED_COST_VERSION === 1, 'shared cost version must be reported');
+
+        const { places, zones } = phase9Fixture();
+        const demand = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+        assert(demand.ready, demand.reason || 'fixture demand must build');
+        assert(demand.costComponents.place_sA?.place_sB && demand.costMatrix.place_sA?.place_sB,
+            'destination choice must expose its shared cost components');
+        assert(Math.abs(generalisedCostMinutes(demand.costComponents.place_sA.place_sB)
+            - demand.costMatrix.place_sA.place_sB) < 1e-9,
+            'destination-choice cost must equal the summed shared components');
+        const assignment = computeAllAllocations(demand.matrix, { constraints: false, skipDwell: true, crowding: false });
+        assert(assignment.skims && assignment.skims.pairs > 0, 'assignment must return place-pair skims');
+        const skimMinutes = assignment.skims.minutes.place_sA.place_sB;
+        const skimComponents = assignment.skims.components.place_sA.place_sB;
+        assert(Math.abs(generalisedCostMinutes(skimComponents) - skimMinutes) < 1e-9,
+            'assignment skim minutes must equal the summed shared components');
+        assert(skimMinutes > demand.costMatrix.place_sA.place_sB,
+            'flow-weighted assignment skim must exceed the fastest route cost when a slower route carries flow');
+        return `shared components total ${skimMinutes.toFixed(2)} min; skim pairs ${assignment.skims.pairs}`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        clearAllocationCaches();
+    }
+});
+
+check('demand wiring', 'phase 9 damped feedback converges, keeps total tours fixed and reports iteration limits', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes',
+        'transferRouting', 'vehicleLibrary', 'placeCache', 'rawODCache', 'allocatedCache',
+        'tripPenalty', 'periods', 'period', 'patterns', 'dayTypes', 'defaultPatternId', 'observations', 'placeNameOverrides'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        const { places, zones } = phase9Fixture();
+        const allocationOptions = { constraints: false, skipDwell: true, crowding: false };
+        const loop = computeFeedbackAllocations({
+            places, zones, rate: 2.0, maxAccessWalkKm: 1.0,
+            damping: 0.5, maxIterations: 8, tolerance: 0.001,
+            allocationOptions
+        });
+        assert(loop.ready, loop.reason || 'feedback loop must build');
+        assert(loop.converged, `damped feedback should converge: ${loop.failure || 'no reason'}`);
+        assert(loop.iterations >= 1 && loop.iterations <= loop.maxIterations, 'iterations must stay within the cap');
+        assert(loop.toursFixed && loop.productionFixed && loop.allocatedFixed,
+            'total production and allocated tours must stay fixed through feedback');
+        assert(loop.demand && loop.assignment && loop.assignment.skims && loop.assignment.skims.pairs > 0,
+            'the loop must return the final demand and assignment skims');
+        assert(loop.relativeFlowChange <= loop.tolerance,
+            `converged loop must end within tolerance, got ${loop.relativeFlowChange}`);
+        assert(loop.feedbackCosts.place_sA?.place_sB > 0, 'feedback must produce a damped cost matrix');
+        assert(loop.demand.costPaths.place_sA?.place_sB === 'feedback', 'rebuilt destination choice must report the feedback cost path');
+        const changes = loop.history.map(item => item.relativeFlowChange);
+        assert(changes.length === loop.iterations, 'history must record every feedback pass');
+        for (let i = 1; i < changes.length; i++) {
+            assert(changes[i] <= changes[i - 1] + 1e-12,
+                `damping must not oscillate: pass ${i + 1} changed ${changes[i]} vs ${changes[i - 1]}`);
+        }
+        assert(dampedValue(10, 20, 0.5) === 15, 'damping must use old + damping × (target − old)');
+        const damped = dampCostMatrix({ pA: { pB: 10 } }, { pA: { pB: 20 } }, 0.5);
+        assert(damped.matrix.pA.pB === 15, 'damped cost matrix must blend toward the skim');
+        assert(dampedValue(15, 20, 0.5) < 20 && dampedValue(15, 20, 0.5) > 15,
+            'a damped update must not overshoot or oscillate around the target');
+
+        const capped = computeFeedbackAllocations({
+            places, zones, rate: 2.0, maxAccessWalkKm: 1.0,
+            damping: 0.5, maxIterations: 1, tolerance: 1e-12,
+            allocationOptions
+        });
+        assert(capped.ready, 'capped feedback loop must still return its result');
+        assert(capped.converged === false, 'hitting the iteration limit must be reported as not converged');
+        assert(String(capped.failure || '').includes('iteration limit'), 'capped loop must name the iteration limit');
+        assert(capped.iterations === 1 && capped.maxIterations === 1, 'capped loop must report its iteration count');
+        assert(capped.toursFixed, 'even a capped loop must keep total tours fixed');
+        return `converged in ${loop.iterations} passes (${loop.relativeFlowChange.toExponential(1)}); capped pass reports failure; ${loop.totalProductionTours} tours fixed`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        clearAllocationCaches();
+    }
+});
+
+function phase10Fixture() {
+    state.stopDatabase = {
+        sA: { id: 'sA', name: 'A', lat: 54.70, lon: 55.90, population: 1000, pois_attraction_office: 0, dataVersion: 0 },
+        sB: { id: 'sB', name: 'B', lat: 54.71, lon: 55.90, population: 0, pois_attraction_office: 0, dataVersion: 0 },
+        sC: { id: 'sC', name: 'C', lat: 54.72, lon: 55.90, population: 0, pois_attraction_office: 0, dataVersion: 0 }
+    };
+    state.activeDayTypeId = 'default';
+    state.defaultPatternId = 'flat';
+    state.dayTypes = [{ id: 'default', name: 'Day', categoryPattern: {}, categoryEnabled: {}, defaultPatternId: 'flat' }];
+    state.patterns = [{ id: 'flat', name: 'Flat', profiles: {}, cellOverrides: {} }];
+    state.periods = null;
+    state.period = 'daily';
+    state.observations = {};
+    state.segmentTimes = {};
+    state.transferRouting = { enabled: false };
+    state.modelConstants = { ...(state.modelConstants || {}), speedKmH: 18, waitTimeMin: 1.5, walkAccessKm: 1 };
+    state.tripPenalty = { ...(state.tripPenalty || {}), placeKm: 0.2, minKm: 0.4, fullKm: 1.0 };
+    state.placeCache = null;
+    state.rawODCache = null;
+    state.allocatedCache = null;
+    const service = vehicleId => ({
+        base: { mode: 'headway', headwayMin: 30, span: [480, 600], vehicleId, headwayBands: [], peakBands: [], fleetSize: null },
+        byDayType: {}
+    });
+    state.operators = { Op: { visible: true, routes: {
+        R1: {
+            number: '1', name: '1', mode: 'bus', category: 'current', color: '0d6efd',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sB', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sB'], service: service('vSmall')
+        },
+        R2: {
+            number: '2', name: '2', mode: 'bus', category: 'current', color: 'dc3545',
+            stopRefs: [{ id: 'sA', isEndStop: false }, { id: 'sC', isEndStop: false }, { id: 'sB', isEndStop: true }],
+            startBoundaries: ['sA'], endBoundaries: ['sB'], service: service('vBig')
+        }
+    } } };
+    state.vehicleLibrary = [
+        { id: 'vSmall', name: 'Small bus', mode: 'bus', seated: 8, capacity: 12 },
+        { id: 'vBig', name: 'Big bus', mode: 'bus', seated: 200, capacity: 400 }
+    ];
+    state.placeNameOverrides = {};
+    clearNetworkImpedanceCache();
+    clearDemandWiringCache();
+    const places = computePlaces();
+    const byId = Object.fromEntries(places.map(p => [p.id, p]));
+    const a = byId.place_sA, b = byId.place_sB, c = byId.place_sC;
+    const zone = (id, point, population, attractionMass) => ({
+        id, population, attractionMass,
+        centroid: { lat: point.centroid.lat, lon: point.centroid.lon }
+    });
+    const zones = { ready: true, signature: 'phase10-queues-browser', zones: [
+        zone('zA', a, 1000, 0), zone('zB', b, 0, 100), zone('zC', c, 0, 0)
+    ] };
+    return { places, zones };
+}
+
+check('demand wiring', 'phase 10 departure queues stay within capacity, report pass-up and use the shared load scale', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes',
+        'transferRouting', 'vehicleLibrary', 'placeCache', 'rawODCache', 'allocatedCache',
+        'tripPenalty', 'periods', 'period', 'patterns', 'dayTypes', 'defaultPatternId', 'observations', 'placeNameOverrides'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        const { places, zones } = phase10Fixture();
+        const demand = buildDemandPlaceOD({ places, zones, rate: 2.0, maxAccessWalkKm: 1.0 });
+        assert(demand.ready, demand.reason || 'fixture demand must build');
+        const assignment = computeAllAllocations(demand.matrix, {
+            skipDwell: true, crowding: false, captureQueues: true, queueWeightMin: 4
+        });
+        const queues = assignment.queues;
+        assert(queues && queues.rows.length > 0, 'assignment must report departure-level queue rows');
+        assert(queues.queuesWithinCapacity, `no departure queue may exceed capacity, excess ${queues.maxQueueExcess}`);
+        assert(queues.passUps > 0, 'a capacity-binding route must report pass-ups');
+        assert(queues.rows.some(row => row.passUp && row.unmet > 0), 'pass-up rows must state refused riders');
+        assert(queues.penalties['Op||R1'] > 0, 'a loaded departure must set a crowding penalty');
+        const vehicleFor = { 'Op||R1': state.vehicleLibrary[0], 'Op||R2': state.vehicleLibrary[1] };
+        for (const row of queues.rows) {
+            assert(row.onboard <= row.capacity + 1e-9, 'queue onboard cannot exceed departure capacity');
+            const expected = assessLoad(row.onboard, vehicleFor[row.routeKey]);
+            assert(row.level === expected.level, 'queue level must match the shared demandLevels scale');
+            assert(row.passUp === (row.unmet > 0), 'pass-up must mean at least one rider was refused');
+        }
+
+        const loads = perDepartureLoads({
+            legs: [{ legIndex: 0, stops: ['a', 'b'], board: { a: 80 }, alight: { b: 80 } }],
+            departures: [480],
+            window: { startMin: 420, lengthMin: 120 },
+            vehicle: { id: 'v', name: 'Test bus', seated: 10, capacity: 20 }
+        });
+        const summary = departureQueueSummary(loads, { weightMin: 4 });
+        assert(summary.departurePassUps === 1, 'the saturated departure must report one pass-up');
+        const row = summary.rows[0];
+        assert(row.passUp && row.unmet > 0 && row.onboard === row.capacity, 'queue refusals must be capped at capacity');
+        assert(row.level === assessLoad(row.onboard, { seated: 10, capacity: 20 }).level, 'queue level must match assessLoad');
+        assert(summary.totalUnmet === loads.totals.unmet, 'queue totalUnmet must match the route final unmet');
+        assert(summary.totalRefused >= summary.totalUnmet, 'cumulative refusals must cover final unmet');
+        const shownQueue = displayDeparture(loads.departures[0], { seated: 10, capacity: 20 });
+        assert(shownQueue.legs[0].stops[0].queueAfter === 20, 'displayDeparture must carry the rounded queue after the stop');
+        const displayReport = {
+            available: true, capacityKnown: loads.capacityKnown, capacityPerRun: loads.capacityPerRun,
+            capacityWindow: loads.capacityPerRun * loads.runs, loads,
+            vehicle: { seated: 10, total: 20 },
+            window: { label: 'Window', clock: '07:00–09:00' },
+            fleet: { vehicles: 1, cycleMinutes: 30, busHours: 1, note: 'test fleet' },
+            provenance: {
+                capacity: { badge: 'vehicle library', detail: 'test bus' },
+                arrival: 'uniform arrivals', reassignment: 'same-route queues'
+            }
+        };
+        const panelHtml = capacityBlockHtml(displayReport, null);
+        assert(/Pass-up departures/.test(panelHtml) && /Crowding cost/.test(panelHtml),
+            'capacity panel must show pass-up and crowding cost cards');
+        assert(/Waiting before/.test(panelHtml) && /Left waiting/.test(panelHtml) && /Crowding min/.test(panelHtml),
+            'capacity table must show queue and crowding columns');
+        assert(panelHtml.includes(summary.crowdingPenaltyMinutes.toFixed(1)),
+            'capacity panel must print the same crowding cost the queue summary reports');
+        const report = {
+            available: true, routeKey: '39', capacityKnown: loads.capacityKnown,
+            capacityPerRun: loads.capacityPerRun,
+            service: { departuresInWindow: 1, departuresPerDay: 1 },
+            loads, fleet: { vehicles: 1, cycleMinutes: 30 },
+            window: { id: 'period', label: 'Window', clock: '07:00–09:00', startMin: 420, lengthMin: 120 }
+        };
+        const observations = {};
+        observations[observationKey('op', '39', row.legIndex, row.stopId, row.departureMin)] = {
+            level: null, passUp: true, provenance: 'observed'
+        };
+        const validation = validateObservations({
+            observations,
+            routes: { 39: { stopRefs: [{ id: 'a' }, { id: 'b' }] } },
+            capacityReports: { 39: report }
+        });
+        assert(validation.ready, validation.reason || 'validation must read the shared queue report');
+        assert(validation.agreement.scored === 1, 'the refused departure must score');
+        assert(validation.agreement.exact === 1, 'model pass-up must agree with observed 5+');
+        assert(validation.passUp.matched === 1, 'validation must match the reported pass-up');
+        return `${queues.rows.length} departure rows within capacity, ${queues.passUps} pass-ups, level ${row.level} shared with validation`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        clearAllocationCaches();
+    }
+});
+
+check('demand wiring', 'phase 10 crowding feedback enters shared cost, converges and keeps total tours fixed', () => {
+    const keys = ['stopDatabase', 'operators', 'modelConstants', 'activeDayTypeId', 'segmentTimes',
+        'transferRouting', 'vehicleLibrary', 'placeCache', 'rawODCache', 'allocatedCache',
+        'tripPenalty', 'periods', 'period', 'patterns', 'dayTypes', 'defaultPatternId', 'observations', 'placeNameOverrides'];
+    const saved = {};
+    for (const key of keys) saved[key] = state[key];
+    try {
+        const { places, zones } = phase10Fixture();
+        const loop = computeFeedbackAllocations({
+            places, zones, rate: 2.0, maxAccessWalkKm: 1.0,
+            damping: 0.5, maxIterations: 14, tolerance: 0.001,
+            crowdingDamping: 0.5, crowdingToleranceMin: 0.05,
+            allocationOptions: { skipDwell: true }
+        });
+        assert(loop.ready, loop.reason || 'feedback loop must build');
+        assert(loop.converged, `crowding feedback should converge: ${loop.failure || 'no reason'}`);
+        assert(loop.crowding.enabled && loop.crowding.applied, 'crowding must be enabled and applied');
+        assert(loop.crowding.converged, 'crowding penalties must settle within tolerance');
+        assert(loop.crowding.penalties['Op||R1'] > 0, 'the crowded route must carry a damping penalty');
+        assert(loop.crowding.penalties['Op||R1'] > loop.crowding.penalties['Op||R2'],
+            'the small crowded bus must be penalised more than the large spare bus');
+        assert(loop.queues && loop.queues.passUps > 0, 'feedback must report departure pass-ups');
+        assert(loop.queueRowsWithinCapacity && loop.queues.queuesWithinCapacity,
+            'feedback queues must never exceed departure capacity');
+        for (const row of loop.queues.rows) {
+            assert(row.onboard <= row.capacity + 1e-9, 'final queue rows cannot exceed capacity');
+        }
+        const crowdComponent = loop.skims.components.place_sA.place_sB.crowdingMin;
+        assert(crowdComponent > 0, `crowding must change the shared route cost, got ${crowdComponent}`);
+        assert(loop.toursFixed && loop.productionFixed && loop.allocatedFixed,
+            'crowding feedback must keep total production and allocated tours fixed');
+        assert(loop.history.some(item => item.crowdingChangeMinutes > 0), 'history must record crowding changes');
+        assert(loop.history.some(item => item.passUps > 0 && item.queuesWithinCapacity),
+            'history must record the queue gate each pass');
+        assert(loop.assignment && loop.assignment.crowding && loop.assignment.crowding.applied === false,
+            'outer loop must own crowding; inner assignment must not run a second crowding pass');
+
+        const capped = computeFeedbackAllocations({
+            places, zones, rate: 2.0, maxAccessWalkKm: 1.0,
+            damping: 0.5, maxIterations: 1, tolerance: 1e-12, crowdingToleranceMin: 0,
+            allocationOptions: { skipDwell: true }
+        });
+        assert(capped.ready, 'capped crowding loop must still return its result');
+        assert(capped.converged === false, 'hitting the iteration limit must report not converged');
+        assert(String(capped.failure || '').includes('iteration limit'), 'capped loop must name the iteration limit');
+        assert(capped.toursFixed, 'capped crowding loop must still keep tours fixed');
+
+        const hidden = computeFeedbackAllocations({
+            places, zones, rate: 2.0, maxAccessWalkKm: 1.0,
+            maxIterations: 1, queues: false,
+            allocationOptions: { skipDwell: true }
+        });
+        assert(hidden.ready, 'queues:false loop must return its result');
+        assert(hidden.queues === null && hidden.queueRowsWithinCapacity === null,
+            'queues:false must suppress the returned queue report even when crowding runs');
+        return `converged in ${loop.iterations} passes; R1 penalty ${loop.crowding.penalties['Op||R1'].toFixed(2)} > R2 ${loop.crowding.penalties['Op||R2'].toFixed(2)}; crowd cost ${crowdComponent.toFixed(2)} min; ${loop.queues.passUps} pass-ups`;
+    } finally {
+        for (const key of keys) state[key] = saved[key];
+        clearNetworkImpedanceCache();
+        clearDemandWiringCache();
+        clearAllocationCaches();
+    }
+});
+
+check('demand wiring', 'phase 3 uses place-centroid fallback, so a shared access profile does not depend on zone centroids', () => {
+    const saved = {
+        stopDatabase: state.stopDatabase, operators: state.operators,
+        modelConstants: state.modelConstants, activeDayTypeId: state.activeDayTypeId,
+        segmentTimes: state.segmentTimes
+    };
+    try {
+        state.stopDatabase = {};
+        state.operators = {};
+        state.activeDayTypeId = 'default';
+        state.modelConstants = { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+        const places = [
+            { id: 'p0', centroid: { lat: 54.70, lon: 55.90 }, memberStopIds: ['s0'], name: 'p0' },
+            { id: 'p1', centroid: { lat: 54.72, lon: 55.90 }, memberStopIds: ['s1'], name: 'p1' }
+        ];
+        const baseZones = [
+            { id: 'zA', population: 1000, attractionMass: 80, centroid: { lat: 54.700, lon: 55.90 } },
+            { id: 'z1', population: 200, attractionMass: 120, centroid: { lat: 54.720, lon: 55.90 } }
+        ];
+        const make = (zB) => ({
+            ready: true, signature: 'phase3-fallback-' + zB.centroid.lat, zones: [
+                baseZones[0], zB, baseZones[1]
+            ]
+        });
+        const zB1 = { id: 'zB', population: 500, attractionMass: 50, centroid: { lat: 54.704, lon: 55.90 } };
+        const zB2 = { id: 'zB', population: 500, attractionMass: 50, centroid: { lat: 54.706, lon: 55.90 } };
+        const args = (zB) => ({ places, zones: make(zB), rate: 2.0, maxAccessWalkKm: 1.0 });
+        const new1 = buildDemandPlaceOD(args(zB1));
+        const new2 = buildDemandPlaceOD(args(zB2));
+        assert(new1.ready && new2.ready, 'fallback builds must be ready');
+        assert(JSON.stringify(new1.matrix) === JSON.stringify(new2.matrix),
+            'place-centroid fallback must not move place flows when two zones keep the same access profile');
+        assert(JSON.stringify(new1.zoneAttractionTours) === JSON.stringify(new2.zoneAttractionTours),
+            'zone attraction must not move when only the zone centroid moves inside one access profile');
+        assertWiringConservation(new1);
+        const old1 = buildDemandPlaceOD({ ...args(zB1), legacyZoneLoop: true });
+        const old2 = buildDemandPlaceOD({ ...args(zB2), legacyZoneLoop: true });
+        assert(JSON.stringify(old1.matrix) !== JSON.stringify(old2.matrix),
+            'the old zone-centroid fallback did depend on the moved zone centroid');
+        return 'same access profile gives identical place flows after a centroid move; the old zone-centroid fallback moved';
+    } finally {
+        Object.assign(state, saved);
+    }
+});
+
+check('demand wiring', 'phase 3 keeps the singleton-same-place eligibility split', () => {
+    const saved = {
+        stopDatabase: state.stopDatabase, operators: state.operators,
+        modelConstants: state.modelConstants, activeDayTypeId: state.activeDayTypeId,
+        segmentTimes: state.segmentTimes
+    };
+    try {
+        state.stopDatabase = {};
+        state.operators = {};
+        state.activeDayTypeId = 'default';
+        state.modelConstants = { speedKmH: 18, waitTimeMin: 1.5, gravityScale: 0.01, observedTripKm: null, walkAccessKm: null };
+        const places = [
+            { id: 'p0', centroid: { lat: 54.70, lon: 55.90 }, memberStopIds: ['s0'], name: 'p0' },
+            { id: 'p1', centroid: { lat: 54.72, lon: 55.90 }, memberStopIds: ['s1'], name: 'p1' }
+        ];
+        const Z = (id, lat, pop, attr) => ({ id, population: pop, attractionMass: attr, centroid: { lat, lon: 55.90 } });
+        const args = { places, rate: 2.0, maxAccessWalkKm: 1.5 };
+        // z0a/z0b reach only p0; zMid reaches p0 and p1 with first choice p0; z1 only p1.
+        const zonesWithSameSingleton = { ready: true, signature: 'phase3-elig-a', zones: [
+            Z('z0a', 54.700, 1000, 100), Z('z0b', 54.704, 500, 100), Z('zMid', 54.708, 500, 150), Z('z1', 54.720, 300, 200)
+        ] };
+        const zonesNoSameSingleton = { ready: true, signature: 'phase3-elig-b', zones: [
+            Z('z0a', 54.700, 1000, 100), Z('zMid', 54.708, 500, 150), Z('z1', 54.720, 300, 200)
+        ] };
+        const withPair = buildDemandPlaceOD({ ...args, zones: zonesWithSameSingleton });
+        const withoutPair = buildDemandPlaceOD({ ...args, zones: zonesNoSameSingleton });
+        assert(withPair.ready && withoutPair.ready, 'eligibility fixtures must build');
+        assert(withoutPair.summary.totalExcludedTours === 0,
+            `without a same-place singleton destination, nothing should be excluded, got ${withoutPair.summary.totalExcludedTours}`);
+        assert(withPair.summary.totalExcludedTours > 0,
+            'a singleton origin must not send tours to a singleton destination at the same place');
+        assert(withPair.summary.totalAllocatedTours > 0, 'the multi-access destination at the same first place must stay eligible');
+        assert(withPair.stats.samePlaceExcludedOneWayTrips > 0,
+            'the multi-access destination can still lose the p0 buckets to same-place exclusion');
+        assertWiringConservation(withPair);
+        return `excluded ${withPair.summary.totalExcludedTours.toFixed(1)} tours with the singleton pair, 0 without it`;
+    } finally {
+        Object.assign(state, saved);
+    }
 });
 
 check('demand wiring', 'short trips below the access ramp become walk/other', () => {
@@ -5076,21 +5999,22 @@ async function tabShellSuites() {
     check('tab shell', 'a place can be renamed from its row and from its map popup, through one mutation', async () => {
         const places = await import('./places.js');
         const place = { id: 'place_3', memberStopIds: ['stop_12', 'stop_7'] };
-        assert(places.placeKey(place) === 'stop_7|stop_12',
-            'a place key is not its sorted member set: ' + places.placeKey(place));
+        assert(places.placeKey(place) === 'place_3',
+            'a place key must be its stable ID: ' + places.placeKey(place));
         // The row carries the key the pencil writes under, and the popup carries the same one.
         const tabHtml = placeTableHtml({ ready: true, period: { label: 'Whole day', clock: 'all day' }, reachKm: 1,
-            notes: { routes: '', trade: '' }, rows: [{ id: 'place_3', key: 'stop_7|stop_12', name: 'Old name',
+            notes: { routes: '', trade: '' }, rows: [{ id: 'place_3', key: 'place_3', name: 'Old name',
                 stopIds: ['stop_7', 'stop_12'], stopNames: ['A', 'B'], stopCount: 2, toursOut: 1, toursIn: 2,
                 routes: ['R1'], routeCount: 1, cellsServed: 1, residentsServed: 1, attractionServed: 1,
                 toursNote: '', coverageNote: '', part: null }], total: 1 });
-        assert(tabHtml.includes('place-rename-btn') && tabHtml.includes('data-place-key="stop_7|stop_12"'),
+        assert(tabHtml.includes('place-rename-btn') && tabHtml.includes('data-place-key="place_3"'),
             'the Places table has no pencil carrying the place key');
-        const popupHtml = placePopupHtml({ name: 'Old name', key: 'stop_7|stop_12', stopCount: 2,
+        const popupHtml = placePopupHtml({ name: 'Old name', key: 'place_3', stopCount: 2,
             stopNames: ['A', 'B'], population: 10, attraction: 2, role: 'both', row: {}, totals: null });
-        assert(popupHtml.includes('place-popup-rename') && popupHtml.includes('data-place-key="stop_7|stop_12"'),
+        assert(popupHtml.includes('place-popup-rename') && popupHtml.includes('data-place-key="place_3"'),
             'the place popup has no pencil carrying the place key');
-        // One write: the override is stored under the member-set key, and every reader sees it.
+        // One write: the override is stored under the stable ID, and every reader sees it. A saved
+        // member-set override from before Phase 6 still resolves as the fallback name.
         const prevStops = state.stopDatabase;
         const prevOverrides = state.placeNameOverrides;
         try {
@@ -5098,15 +6022,18 @@ async function tabShellSuites() {
             state.placeNameOverrides = {};
             const renamed = places.renamePlace(place, '  Renamed place  ');
             assert(renamed === 'Renamed place', 'renamePlace did not return the trimmed name: ' + renamed);
-            assert(state.placeNameOverrides['stop_7|stop_12'] === 'Renamed place',
-                'the override is not stored under the member-set key');
+            assert(state.placeNameOverrides.place_3 === 'Renamed place',
+                'the override is not stored under the stable place ID');
             assert(places.getPlaceName(place) === 'Renamed place', 'getPlaceName does not read the override');
+            state.placeNameOverrides = { 'stop_7|stop_12': 'Legacy name' };
+            assert(places.getPlaceName(place) === 'Legacy name',
+                'a legacy member-set override must still resolve');
             assert(places.renamePlace(place, '   ') === null, 'a blank name was accepted');
         } finally {
             state.stopDatabase = prevStops;
             state.placeNameOverrides = prevOverrides;
         }
-        return 'key = sorted members · pencil in row and popup · one mutator, trimmed, blank refused';
+        return 'key = stable ID · legacy member-set rename still reads · pencil in row and popup · blank refused';
     });
 
     check('tab shell', 'Demand diagnostics shows proposed routes by default, for their coverage', () => {
@@ -6342,6 +7269,7 @@ async function accessorSuites() {
         check('golden', 'baseline accessor available', () => { throw new Error('golden has baseline values but the baseline grid failed to load here'); });
     }
 
+    phase5AllocationSuite();
     await codecSuites();
     pendingDutyRulesSuite();
     await tabShellSuites();
@@ -6517,6 +7445,108 @@ check('places layer', 'a place only serves the cells within walking distance of 
     return `1 of 3 cells beyond 1 km; nearest ${part.totals.nearestKm[2].toFixed(1)} km`;
 });
 
+check('places layer', 'stable place IDs survive a move, merge alias, split and reload', () => {
+    const saved = {
+        stopDatabase: state.stopDatabase,
+        placeCache: state.placeCache,
+        placeNameOverrides: state.placeNameOverrides,
+        tripPenalty: state.tripPenalty
+    };
+    try {
+        state.placeNameOverrides = {};
+        state.placeCache = null;
+        state.tripPenalty = { ...(state.tripPenalty || {}), placeKm: 0.2 };
+        state.stopDatabase = {
+            s1: { id: 's1', name: 'One', lat: 54.70, lon: 55.90, population: 100, pois_attraction_office: 1, dataVersion: 0 },
+            s2: { id: 's2', name: 'Two', lat: 54.7033, lon: 55.90, population: 50, pois_attraction_office: 2, dataVersion: 0 }
+        };
+        assert(stablePlaceId(['s2', 's1']) === 'place_s1', 'the sorted anchor stop must give the ID');
+        const split0 = computePlaces();
+        assert(split0.map(p => p.id).sort().join(',') === 'place_s1,place_s2', 'separate stops must get stable IDs');
+        assert(placeKey(split0[0]) === split0[0].id, 'placeKey must be the stable ID');
+
+        state.stopDatabase.s1.lat = 54.7005;
+        state.placeCache = null;
+        const moved = computePlaces();
+        assert(moved.find(p => p.memberStopIds.includes('s1')).id === 'place_s1',
+            'moving a stop must keep its place ID');
+
+        state.tripPenalty.placeKm = 0.5;
+        state.placeCache = { result: split0, sig: null, aliases: {} };
+        const merged = computePlaces();
+        assert(merged.length === 1 && merged[0].id === 'place_s1', 'a merge must keep the surviving anchor ID');
+        assert(resolvePlaceId('place_s2', merged) === 'place_s1', 'the merged-away ID must resolve to the survivor');
+        assert(resolvePlaceId('s1|s2', merged) === 'place_s1', 'the old member-set key must resolve');
+        assert(placeAliases().place_s2 === 'place_s1', 'the alias map must carry the merged ID');
+
+        state.tripPenalty.placeKm = 0.2;
+        state.placeCache = { result: merged, sig: null, aliases: placeAliases() };
+        const split = computePlaces();
+        assert(split.map(p => p.id).sort().join(',') === 'place_s1,place_s2',
+            'a split must keep the old anchor and give the new part its own ID');
+
+        const payload = JSON.parse(JSON.stringify(buildWorkspacePayload()));
+        const idsBefore = split.map(p => p.id).sort().join(',');
+        state.placeCache = null;
+        state.stopDatabase = JSON.parse(JSON.stringify(payload.stopDatabase));
+        const reloaded = computePlaces();
+        assert(reloaded.map(p => p.id).sort().join(',') === idsBefore, 'reload must keep the same place IDs');
+        assert(resolvePlaceId('place_s2', reloaded) === 'place_s2', 'a current ID must not be redirected after reload');
+        return 'move · merge alias · split · save/reload keep stable place IDs';
+    } finally {
+        Object.assign(state, saved);
+        clearPlacePartitionCache();
+    }
+});
+
+check('places layer', 'a local place edit matches a full rebuild and keeps untouched cells and rows', () => {
+    const zones = [
+        { id: 'z0', population: 10, attractionMass: 1, areaKm2: 0.04, centroid: { lat: 0, lon: 0.002 }, cells: { row0: 0, row1: 0, col0: 0, col1: 1 } },
+        { id: 'z1', population: 20, attractionMass: 2, areaKm2: 0.04, centroid: { lat: 0, lon: 0.018 }, cells: { row0: 1, row1: 1, col0: 0, col1: 1 } },
+        { id: 'z2', population: 30, attractionMass: 3, areaKm2: 0.04, centroid: { lat: 0, lon: 0.004 }, cells: { row0: 2, row1: 2, col0: 0, col1: 1 } },
+        { id: 'z3', population: 40, attractionMass: 4, areaKm2: 0.04, centroid: { lat: 1, lon: 0.01 }, cells: { row0: 3, row1: 3, col0: 0, col1: 1 } }
+    ];
+    const places = [
+        { id: 'place_a', centroid: { lat: 0, lon: 0 }, population: 60, pois: 6, memberStopIds: ['a'] },
+        { id: 'place_b', centroid: { lat: 0, lon: 0.02 }, population: 40, pois: 4, memberStopIds: ['b'] },
+        { id: 'place_c', centroid: { lat: 1, lon: 0.01 }, population: 50, pois: 5, memberStopIds: ['c'] }
+    ];
+    const moved = places.map(p => p.id === 'place_a' ? { ...p, centroid: { lat: 0, lon: 0.03 } } : p);
+    const prior = buildPlacePartition(zones, places, { maxAccessKm: 50 });
+    const next = updatePlacePartition(prior, zones, moved, { maxAccessKm: 50 });
+    const full = buildPlacePartition(zones, moved, { maxAccessKm: 50 });
+    assert(Array.from(next.assignment).join(',') === Array.from(full.assignment).join(','),
+        'local assignment must equal the full rebuild');
+    assert(next.rows.map(placeRowSignature).join('|') === full.rows.map(placeRowSignature).join('|'),
+        'local row signatures must equal the full rebuild');
+    const reused = next.rows.find(row => row.id === 'place_c');
+    assert(reused === prior.rows.find(row => row.id === 'place_c'), 'the untouched row must keep its object');
+    assert(!next.dirtyPlaceIds.includes('place_c'), 'the untouched place must not be dirty');
+    for (const row of next.rows) {
+        const a = placeServed(row), b = placeServed(full.rows.find(r => r.id === row.id));
+        assert(a.cells === b.cells && a.population === b.population && a.attraction === b.attraction,
+            `served totals must match the full rebuild for ${row.id}`);
+    }
+    const priorOwner = buildRasterOwnership(zones, prior, { width: 2, height: 4 });
+    const updated = updateRasterOwnership(priorOwner, prior, zones, next, { width: 2, height: 4 });
+    const fullOwner = buildRasterOwnership(zones, full, { width: 2, height: 4 });
+    assert(Array.from(updated.owner).join(',') === Array.from(fullOwner).join(','),
+        'the local raster owner map must equal the full rebuild');
+    assert(updated.changedCells > 0 && updated.changedCells < updated.owner.length,
+        'a local edit must write some cells, not all cells');
+    for (let col = 0; col < 2; col++) {
+        assert(updated.owner[6 + col] === priorOwner[6 + col], 'cells of the untouched place must keep their owner');
+    }
+    clearPlacePartitionCache();
+    const first = placeRasterOwnershipFor(zones, places, { width: 2, height: 4 }, { maxAccessKm: 50 });
+    const second = placeRasterOwnershipFor(zones, moved, { width: 2, height: 4 }, { maxAccessKm: 50 });
+    assert(Array.from(second.owner).join(',') === Array.from(fullOwner).join(','),
+        'the cached local owner map must equal the full rebuild');
+    assert(second.updatedCells > 0, 'the cached local update must report changed cells');
+    clearPlacePartitionCache();
+    return `${updated.changedCells} cells changed · untouched row ${reused.id} kept signature`;
+});
+
 check('places layer', 'a place is classified by what it does, and the layer key is its own family', () => {
     // The three roles carry the same meanings as the partner palette, so a place that draws
     // residents in and a zone that does the same are the same colour for the same reason.
@@ -6603,34 +7633,54 @@ check('places layer', 'neighbouring tiles of the same role differ in shade but n
 });
 
 check('places layer', 'trade is read from the matrix the view is using, and a window is not the day', () => {
-    // The partner view had the same trap: the daily tour matrix holds one entry per tour, a period
-    // matrix holds the legs, and reading the wrong one would report double the tours or the wrong
-    // ones. Inside a window a leg's direction IS the traveller's direction, so the period matrix is
-    // read as-is, and the totals must close either way.
+    // The whole day and a window must use ONE unit: tours. A window's leg matrix double-counts
+    // every tour (one entry per direction) and is symmetric, so it is never what Places reads;
+    // the on-demand window query returns its tourMatrix (the tours whose outbound leg departs in
+    // that window), which sums to the day's tourMatrix.
+    const slotAt = slot => {
+        const slots = new Float64Array(CALC_SLOTS);
+        slots[slot] = 1;
+        return slots;
+    };
+    const amSlot = slotAt(100);
+    const pmSlot = slotAt(1000);
     const wiring = {
         ready: true,
+        signature: 'places-window-test',
         tourMatrix: {
             a: { b: 10, c: 5 },
             b: { a: 2 }
         },
-        periods: [
-            { id: 'am', label: 'AM', matrix: { a: { b: 6 }, b: { a: 1 } } },
-            { id: 'pm', label: 'PM', matrix: { a: { c: 9 }, c: { a: 3 } } }
-        ]
+        placeCentroids: {},
+        periodProfiles: {
+            periods: [
+                { id: 'am', label: 'AM', from: 0, to: 720 },
+                { id: 'pm', label: 'PM', from: 720, to: 1440 }
+            ],
+            byPlace: new Map([
+                ['a', { inSlots: pmSlot, outSlots: pmSlot }],
+                ['b', { inSlots: amSlot, outSlots: pmSlot }],
+                ['c', { inSlots: pmSlot, outSlots: amSlot }]
+            ])
+        }
     };
     const day = placeTradeFlows(wiring);
     assert(day.get('a').out === 15 && day.get('a').inbound === 2, 'the day must read the tour matrix');
     assert(day.size === 3, 'every place with a flow must appear');
 
     const am = placeTradeFlows(wiring, 'am');
-    assert(am.get('a').out === 6 && am.get('a').inbound === 1, 'a window must read that window');
-    assert(am.size === 2, 'a window must not smuggle in the day');
+    assert(am.get('a').out === 10 && am.get('a').inbound === 0, 'a window must read its tour matrix, not its legs');
+    assert(am.get('b').inbound === 10 && am.size === 2, 'a window must not smuggle in the day');
 
     const pm = placeTradeFlows(wiring, 'pm');
-    assert(pm.get('c').inbound === 9 && pm.get('c').out === 3, 'the second window must be its own matrix');
+    assert(pm.get('c').inbound === 5 && pm.get('c').out === 0, 'the second window must be its own tour matrix');
+    assert(pm.get('b').out === 2 && pm.get('a').out === 5, 'the second window carries its own tours');
     assert(placeTradeFlows(wiring, 'daily').get('a').out === 15, 'the day must be the day, not a window');
     assert(placeTradeFlows({ ready: false }, 'am').size === 0, 'no model must mean no flows, not an error');
     assert(placeTradeFlows(wiring, 'nope').size === 0, 'an unknown window must report nothing rather than guess');
+    // A window without daily profiles must not silently switch units.
+    const noProfiles = { ...wiring, periodProfiles: null };
+    assert(placeTradeFlows(noProfiles, 'am').size === 0, 'a window with no tour matrix must not fall back to legs');
 
     // A place the model does not touch must be reported as untouched rather than described by its
     // raw magnitudes; the caller passes 'neither' explicitly for that case, so the fallback must not
@@ -6725,6 +7775,91 @@ check('calibration', 'the report separates agreement, a wrong shape, and no meas
     // An empty model must not divide by zero on its way to a verdict.
     const empty = meanTourLengthKm({ ready: true, tourMatrix: {} }, places);
     assert(empty.ready === false && empty.meanKm === 0 && empty.tours === 0, 'an empty matrix must report nothing, not NaN');
+});
+
+await checkAsync('calibration', 'the active-model rate solver fits totals and reports held-out residuals', async () => {
+    const operators = { op: { routes: {
+        r1: { category: 'current', number: '1', name: 'One', annualRidership: 365000 },
+        r2: { category: 'current', number: '2', name: 'Two', annualRidership: 182500 },
+        r3: { category: 'current', number: '3', name: 'Three', annualRidership: 109500 },
+        rp: { category: 'proposed', number: 'P', name: 'Proposed', annualRidership: 999999 }
+    } } };
+    const rows = buildCalibrationRows(operators);
+    assert(rows.length === 3, `only Current routes are calibratable, got ${rows.length}`);
+    assert(Math.abs(rows.find(r => r.rte === 'r1').observed - 1000) < 1e-9, 'annual / 365 is the average-day target');
+    const draft = new Map([['op||r1', 730000]]);
+    const drafted = buildCalibrationRows(operators, draft);
+    assert(Math.abs(drafted.find(r => r.rte === 'r1').observed - 2000) < 1e-9, 'a draft value must override the saved value');
+    assert(operators.op.routes.r1.annualRidership === 365000, 'building a draft must not mutate the route');
+
+    const split = splitCalibrationRows(rows);
+    assert(split.holdout === true && split.validation.length === 1 && split.validation[0].rte === 'r3',
+        'every third observed route (by key) must be held out');
+    assert(split.calibration.length === 2 && split.calibration.every(r => r.rte !== 'r3'),
+        'held-out routes must be excluded from the fit');
+    const solo = splitCalibrationRows(rows.slice(0, 1));
+    assert(solo.holdout === false && solo.validation.length === 0 && solo.calibration.length === 1,
+        'one observed route has no hold-out');
+
+    // A synthetic active model with known linear response: r1 100/unit, r2 60, r3 40.
+    const predict = async (rate) => ({ 'op||r1': 100 * rate, 'op||r2': 60 * rate, 'op||r3': 40 * rate });
+    const result = await solveActiveCalibration({ rows, baseRate: 2, predictBoardings: predict, tolerance: 0.001, maxIterations: 5 });
+    assert(result && result.converged, 'the solver must converge on a monotone linear model');
+    assert(Math.abs(result.solved - 9.375) < 1e-6, `expected rate 9.375, got ${result.solved}`);
+    assert(Math.abs(result.calibration.totals.observed - 1500) < 1e-6, 'fit target must be the non-held-out total');
+    assert(Math.abs(result.calibration.totals.predicted - 1500) < 1e-6, 'fit total must match at the solved rate');
+    assert(result.validation && result.validation.rows.length === 1, 'validation must report the held-out route');
+    assert(Math.abs(result.validation.totals.predicted - 375) < 1e-6,
+        'the held-out predicted total must be included in validation, not the fit');
+    assert(Math.abs(result.all.totals.observed - 1800) < 1e-6, 'all-route report must include every observed route');
+
+    const residuals = calibrationResiduals(rows, await predict(5));
+    assert(residuals.rows.length === 3, 'residual report must have one row per observed route');
+    assert(Math.abs(residuals.totals.predicted - 1000) < 1e-9, `total predicted should be 1000, got ${residuals.totals.predicted}`);
+    assert(Math.abs(residuals.rows[0].pctError + 50) < 1e-6,
+        'per-route error must be (predicted - observed) / observed');
+
+    const exact = await solveActiveCalibration({ rows, baseRate: 9.375, predictBoardings: predict });
+    assert(exact.iterations === 1 && exact.converged === true && Math.abs(exact.solved - 9.375) < 1e-9,
+        'when observed equals predicted, the solved rate must stay unchanged in one pass');
+    const capped = await solveActiveCalibration({ rows, baseRate: 2, predictBoardings: predict, maxIterations: 1 });
+    assert(capped.iterations === 1 && capped.converged === false, 'iteration cap must be reported, never hidden');
+    assert(await solveActiveCalibration({ rows: [], predictBoardings: predict }) === null, 'no observed rows must solve to null');
+    return `rate ${result.solved.toFixed(3)} · fit ${result.calibration.totals.predicted.toFixed(0)}/1500 · holdout ${result.validation.totals.predicted.toFixed(0)}/300`;
+});
+
+check('demand periods', 'phase 4 exact-minute shift moves only trips that cross a window edge', () => {
+    const mc = state.modelConstants || (state.modelConstants = {});
+    const prevSpeed = mc.speedKmH, prevWait = mc.waitTimeMin;
+    try {
+        mc.speedKmH = 60;
+        mc.waitTimeMin = 0;
+        assert(journeyShiftMinutes(22.4) === 22, '22.4 minutes must keep 22 whole minutes');
+        assert(journeyShiftMinutes(22.5) === 23, '22.5 minutes must round up to 23 whole minutes');
+        assert(journeyShiftMinutes(0) === 0 && journeyShiftMinutes(-5) === 0 && journeyShiftMinutes(null) === 0,
+            'zero, negative and missing distances must shift 0 minutes');
+
+        // One arrival at 07:10 (slot 430). A 10-minute shift leaves at 07:00 (am); an
+        // 11-minute shift leaves at 06:59 (night). Further shifts stay in night until they
+        // reach another window edge, so only the crossing changes the period split.
+        const arrival = new Float64Array(CALC_SLOTS);
+        arrival[430] = 1;
+        const at10 = departureSlotShares('edge-10', arrival, 10, DEFAULT_PERIODS);
+        const at11 = departureSlotShares('edge-11', arrival, 11, DEFAULT_PERIODS);
+        const at15 = departureSlotShares('edge-15', arrival, 15, DEFAULT_PERIODS);
+        const at16 = departureSlotShares('edge-16', arrival, 16, DEFAULT_PERIODS);
+        assert(at10[0] === 1 && at10[3] === 0, `a 10-minute shift must keep 07:10 arrival in am, got am ${at10[0]} night ${at10[3]}`);
+        assert(at11[0] === 0 && at11[3] === 1, `an 11-minute shift must cross into night, got am ${at11[0]} night ${at11[3]}`);
+        assert(at15[3] === 1 && at16[3] === 1, 'shifts on the same side of the edge keep the same period split');
+        for (const [label, shares] of [['10', at10], ['11', at11], ['15', at15], ['16', at16]]) {
+            const total = Array.from(shares).reduce((sum, value) => sum + value, 0);
+            assert(Math.abs(total - 1) < 1e-12, `shift ${label} must keep the day sum at 1, got ${total}`);
+        }
+        return '22.4→22, 22.5→23; 07:10 arrival moves am→night only at the 07:00 edge; all sums stay 1';
+    } finally {
+        if (prevSpeed === undefined) delete mc.speedKmH; else mc.speedKmH = prevSpeed;
+        if (prevWait === undefined) delete mc.waitTimeMin; else mc.waitTimeMin = prevWait;
+    }
 });
 
 // ── 2.5.0: the shift rules are workspace data (v17) ─────────────
@@ -7535,6 +8670,74 @@ check('duties', 'a generated day’s duties can be taken over and become a preci
         assert(again.draft.duties.length === planDuties, 'the saved duties must come back');
         again.close();
         return 'adopt → duties copied, every run kept, precise on Save, the card is gone when reopened';
+    } finally {
+        fixture.restore();
+    }
+});
+
+await checkAsync('duties', 'precise duties export whole-route and single-duty CSV templates and import them back', async () => {
+    const fixture = dutyFixture();
+    try {
+        const service = {
+            base: {
+                mode: 'timetable', span: [360, 700], vehicleId: null, dutiesMode: true,
+                duties: [
+                    { id: 'D1', runs: [{ minute: 360, from: 'a', to: 'a' }, { minute: 420, from: 'a', to: 'a' }] },
+                    { id: 'D2', runs: [{ minute: 390, from: 'a', to: 'a' }] }
+                ]
+            },
+            byDayType: {}
+        };
+        fixture.install({ service });
+        const ui = openDutyEditor();
+        assert(ui, 'the Shifts editor must open');
+        const modal = document.querySelector('#dutyEditorModal');
+        const wholeTemplate = modal.querySelector('[data-md="csv-template"]');
+        const wholeImport = modal.querySelector('[data-md="import-csv"]');
+        const dutyTemplate = modal.querySelector('[data-md="duty-csv-template"][data-duty-id="D1"]');
+        const dutyImport = modal.querySelector('[data-md="duty-import-csv"][data-duty-id="D1"]');
+        const input = modal.querySelector('#mdCsvInput');
+        assert(wholeTemplate && wholeImport && dutyTemplate && dutyImport && input,
+            'whole-route and per-duty CSV buttons and the file input must be present');
+
+        // Whole-route import replaces the duty list. The parser groups rows by the Duty column.
+        const wholeCsv = 'Duty,From stop,Leaves From,To stop\r\nD1,A,06:30,C\r\nD1,A,07:00,C\r\nD2,A,06:45,C\r\n';
+        const wholeTransfer = new DataTransfer();
+        wholeTransfer.items.add(new File([wholeCsv], 'whole.csv', { type: 'text/csv' }));
+        input.files = wholeTransfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        for (let i = 0; i < 100 && !/Imported 3 runs in 2 duties/.test(dutyModalText()); i++) await new Promise(resolve => setTimeout(resolve, 10));
+        assert(ui.draft.duties.length === 2 && ui.draft.duties[0].id === 'D1' && ui.draft.duties[1].id === 'D2',
+            `whole-route import must rebuild both duties, got ${JSON.stringify(ui.draft.duties)}`);
+        assert(ui.draft.duties[0].runs.length === 2 && ui.draft.duties[1].runs.length === 1,
+            'whole-route import must keep the run counts (2 + 1)');
+        assert(/Imported 3 runs in 2 duties/.test(dutyModalText()), 'the import note must count runs and duties');
+
+        // Single-duty import writes only the named duty. Clicking the row's import button arms its id.
+        const dutyImportNow = document.querySelector('#dutyEditorModal [data-md="duty-import-csv"][data-duty-id="D1"]');
+        assert(dutyImportNow, 'the refreshed duty row must still offer its CSV import');
+        dutyImportNow.click();
+        const input2 = document.querySelector('#dutyEditorModal #mdCsvInput');
+        const dutyCsv = 'Duty,From stop,Leaves From,To stop\r\nD1,A,07:10,C\r\nD1,C,07:40,A\r\n';
+        const dutyTransfer = new DataTransfer();
+        dutyTransfer.items.add(new File([dutyCsv], 'd1.csv', { type: 'text/csv' }));
+        input2.files = dutyTransfer.files;
+        input2.dispatchEvent(new Event('change', { bubbles: true }));
+        for (let i = 0; i < 100 && !(ui.draft.duties[0].runs[0] && ui.draft.duties[0].runs[0].minute === 430); i++) await new Promise(resolve => setTimeout(resolve, 10));
+        const d1 = ui.draft.duties.find(duty => duty.id === 'D1');
+        const d2 = ui.draft.duties.find(duty => duty.id === 'D2');
+        assert(d1 && d1.runs.length === 2, `D1 must take the two imported runs, got ${JSON.stringify(d1)}`);
+        const d1FromA = d1.runs.find(run => run.from === null && run.to === 'c');
+        const d1FromC = d1.runs.find(run => run.from === 'c' && run.to === null);
+        assert(d1FromA && d1FromA.minute === 430, `D1 must keep A→C at 07:10 (430), got ${JSON.stringify(d1.runs)}`);
+        assert(d1FromC && d1FromC.minute < 430, `D1 must keep C→A at 07:40 (an earlier slot), got ${JSON.stringify(d1.runs)}`);
+        assert(d2 && d2.runs.length === 1, 'D2 must stay untouched by a D1 import');
+        assert(!ui.commit(), 'Save must accept the imported duties');
+        const saved = state.operators.Op.routes.R.service.base;
+        assert(saved.dutiesMode === true && saved.duties.length === 2, 'the saved service must keep the imported duties');
+        assert(saved.duties.find(duty => duty.id === 'D1').runs.length === 2, 'saved D1 must keep its two runs');
+        ui.close();
+        return 'whole-route import rebuilt D1(2)+D2(1); D1 single import replaced D1 only; Save kept both';
     } finally {
         fixture.restore();
     }
